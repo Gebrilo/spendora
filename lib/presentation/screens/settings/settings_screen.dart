@@ -30,6 +30,21 @@ class SettingsScreen extends ConsumerWidget {
             title: 'Account',
             children: [
               _SettingsTile(
+                icon: Icons.person_outline,
+                title: 'Your Name',
+                // The onboarding step framed the name as optional, so "not
+                // set" has to read as a normal state here rather than as
+                // something missing.
+                subtitle: preferences?.displayName ?? 'Not set',
+                onTap: preferences == null
+                    ? null
+                    : () => _editDisplayName(
+                          context,
+                          ref,
+                          preferences.displayName,
+                        ),
+              ),
+              _SettingsTile(
                 icon: Icons.account_balance,
                 title: 'Bank Accounts',
                 subtitle: 'Manage your accounts',
@@ -155,6 +170,34 @@ class SettingsScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  /// Changes or clears the name the home screen greets the user by.
+  ///
+  /// A name picked in a hurry during onboarding should not be permanent, so
+  /// clearing is a first-class outcome rather than a separate destructive
+  /// action: submitting the field empty stores null and the greeting drops
+  /// back to its nameless form.
+  ///
+  /// That makes this the one row whose dialog result cannot be a plain bool.
+  /// Cancelling and submitting an empty field are different intents that both
+  /// look like "nothing entered", so cancel pops null and Save pops the text —
+  /// including the empty string.
+  Future<void> _editDisplayName(
+    BuildContext context,
+    WidgetRef ref,
+    String? current,
+  ) async {
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (_) => _DisplayNameDialog(initialName: current),
+    );
+
+    if (submitted == null) return;
+
+    // Passed untrimmed on purpose: `setDisplayName` trims and reads blank as
+    // "clear the name", the same contract the onboarding step relies on.
+    await ref.read(preferencesActionsProvider).setDisplayName(submitted);
   }
 
   /// Explains a Data feature that is not built yet rather than doing nothing.
@@ -324,6 +367,66 @@ class SettingsScreen extends ConsumerWidget {
         SnackBar(content: Text('Could not load demo data: $error')),
       );
     }
+  }
+}
+
+/// The name prompt behind the Settings "Your Name" row.
+///
+/// A widget rather than an inline `AlertDialog` so the controller's lifetime is
+/// tied to the dialog's: `showDialog` returns the moment `pop` is called, while
+/// the route is still building through its exit transition, so disposing the
+/// controller at the await site throws "used after being disposed".
+class _DisplayNameDialog extends StatefulWidget {
+  /// The stored name, or null when none is set.
+  final String? initialName;
+
+  const _DisplayNameDialog({required this.initialName});
+
+  @override
+  State<_DisplayNameDialog> createState() => _DisplayNameDialogState();
+}
+
+class _DisplayNameDialogState extends State<_DisplayNameDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialName ?? '');
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Pops the text, empty string included — the caller reads that as "clear".
+  void _submit() => Navigator.of(context).pop(_controller.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Your name'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        decoration: const InputDecoration(
+          labelText: 'Name',
+          helperText: 'Leave empty to be greeted without a name.',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          // Pops null, which the caller distinguishes from an empty string.
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Save'),
+        ),
+      ],
+    );
   }
 }
 

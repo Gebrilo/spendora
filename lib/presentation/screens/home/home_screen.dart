@@ -22,6 +22,15 @@ class HomeScreen extends ConsumerWidget {
     final totalSpent = ref.watch(totalSpentProvider);
     final envelopesAsync = ref.watch(currentEnvelopesProvider);
     final needsReviewAsync = ref.watch(needsReviewCountProvider);
+    // `valueOrNull` rather than `when`: the only frame where preferences are
+    // genuinely absent is a cold read with no startup preload, and a nameless
+    // greeting is a better thing to show for that frame than an empty app bar.
+    // `main()` installs `preloadedUserPreferencesOverride`, which resolves
+    // synchronously, and Riverpod carries the previous value through the
+    // `AsyncLoading` that follows an invalidation — so neither app start nor a
+    // rename from Settings actually reaches that frame.
+    final displayName =
+        ref.watch(userPreferencesProvider).valueOrNull?.displayName;
 
     return Scaffold(
       body: CustomScrollView(
@@ -33,7 +42,7 @@ class HomeScreen extends ConsumerWidget {
             pinned: true,
             flexibleSpace: FlexibleSpaceBar(
               title: Text(
-                _getGreeting(),
+                homeGreeting(now: DateTime.now(), displayName: displayName),
                 style: theme.textTheme.titleLarge,
               ),
               titlePadding: const EdgeInsets.only(
@@ -146,13 +155,31 @@ class HomeScreen extends ConsumerWidget {
       ),
     );
   }
+}
 
-  String _getGreeting() {
-    final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good morning';
-    if (hour < 17) return 'Good afternoon';
-    return 'Good evening';
+/// Builds the home greeting, naming the user when they gave a name.
+///
+/// A top-level function taking [now] rather than a method reading the clock:
+/// the time-of-day branches and the exact greeting strings are otherwise only
+/// assertable by pumping the whole screen at the right hour of the day.
+///
+/// [displayName] arrives from `UserPreferences.displayName`, which
+/// `PreferencesActions.setDisplayName` has already trimmed and reduced to null
+/// when blank. It is deliberately not re-trimmed or re-tested for emptiness
+/// here: that rule has one home, and copying it would let the two drift.
+@visibleForTesting
+String homeGreeting({required DateTime now, String? displayName}) {
+  final String timeOfDay;
+  if (now.hour < 12) {
+    timeOfDay = 'Good morning';
+  } else if (now.hour < 17) {
+    timeOfDay = 'Good afternoon';
+  } else {
+    timeOfDay = 'Good evening';
   }
+
+  if (displayName == null) return timeOfDay;
+  return '$timeOfDay, $displayName';
 }
 
 class _BudgetSummaryCard extends StatelessWidget {
