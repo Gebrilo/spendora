@@ -78,16 +78,22 @@ class _EnvelopesStepState extends ConsumerState<EnvelopesStep> {
 
   /// The amount typed into [name], or null if it is blank, zero or unparseable.
   ///
-  /// Unparseable is deliberately silent rather than an error: the field only
-  /// admits digits and a separator, so the remaining cases are a lone `.` or an
-  /// empty string mid-edit, neither of which is worth a red message during
-  /// onboarding.
+  /// Unparseable is deliberately silent rather than an error: [_AmountFormatter]
+  /// admits digits and at most one separator, so the only residue that fails to
+  /// parse is a lone `.` or an empty string mid-edit, neither of which is worth
+  /// a red message during onboarding.
   Money? _amountFor(String name) {
     final String text = _amounts[name]?.text.trim() ?? '';
     if (text.isEmpty) return null;
     final double? value = double.tryParse(text);
-    if (value == null || value <= 0) return null;
-    return Money.egpMajor(value);
+    if (value == null) return null;
+
+    // Judged after the conversion to piastres, not before it. `0.004` is a
+    // positive double that rounds to nothing, and an envelope allocated nothing
+    // is exactly the empty row this step refuses to create — the guard has to
+    // ask about the amount that would actually be stored.
+    final Money amount = Money.egpMajor(value);
+    return amount.isPositive ? amount : null;
   }
 
   Money get _total => _selected
@@ -199,6 +205,84 @@ class _EnvelopesStepState extends ConsumerState<EnvelopesStep> {
   }
 }
 
+/// Keeps an amount field to one parseable number, in whichever digits the
+/// user's keyboard produces.
+///
+/// ## Arabic digits are translated, not thrown away
+///
+/// This app is for Egypt, and an Arabic keyboard on either platform emits
+/// U+0660–U+0669 for its digits and U+066B for the decimal comma; a Persian or
+/// Urdu layout emits the extended range at U+06F0–U+06F9. A plain
+/// `FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))` matches none of them,
+/// so typing `٣٠٠` used to leave the field empty: the envelope was silently not
+/// created and the only hint was a running total that refused to move. Every
+/// one of those code points means a digit, so the formatter maps them to ASCII
+/// and lets [double.tryParse] see the number the user typed.
+///
+/// ## Only one separator
+///
+/// A second `.` is refused rather than admitted, because `1.2.3` parses to
+/// nothing at all — which, under this step's "no amount, no envelope" rule,
+/// loses the amount with no error to explain it. Refusing the keystroke keeps
+/// the field always parseable and always visibly reflecting what will be saved.
+class _AmountFormatter extends TextInputFormatter {
+  const _AmountFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final int cursor = newValue.selection.baseOffset;
+    final StringBuffer kept = StringBuffer();
+    int keptBeforeCursor = 0;
+    bool hasSeparator = false;
+
+    for (int i = 0; i < newValue.text.length; i++) {
+      final String? char = _asciiFor(newValue.text.codeUnitAt(i));
+      if (char == null) continue;
+      if (char == '.') {
+        if (hasSeparator) continue;
+        hasSeparator = true;
+      }
+      kept.write(char);
+      if (i < cursor) keptBeforeCursor++;
+    }
+
+    // Handed back untouched when nothing was rewritten, so the engine's own
+    // selection and composing region survive the common keystroke. Rebuilding
+    // the string is what forces a new offset, and that offset is the count of
+    // surviving characters that were before the caret — anything else sends the
+    // caret to the end and makes editing mid-number impossible.
+    final String text = kept.toString();
+    if (text == newValue.text) return newValue;
+
+    return TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(
+        offset: cursor < 0 ? text.length : keptBeforeCursor,
+      ),
+    );
+  }
+
+  /// The ASCII character [code] stands for in an amount, or null if it does not
+  /// belong in one.
+  static String? _asciiFor(int code) {
+    if (code >= 0x30 && code <= 0x39) return String.fromCharCode(code);
+    // Arabic-Indic ٠..٩
+    if (code >= 0x0660 && code <= 0x0669) {
+      return String.fromCharCode(code - 0x0660 + 0x30);
+    }
+    // Extended Arabic-Indic ۰..۹, from Persian and Urdu layouts.
+    if (code >= 0x06F0 && code <= 0x06F9) {
+      return String.fromCharCode(code - 0x06F0 + 0x30);
+    }
+    // `.` and the Arabic decimal separator ٫ are the same instruction.
+    if (code == 0x2E || code == 0x066B) return '.';
+    return null;
+  }
+}
+
 /// A default envelope, its checkbox, and the amount field it reveals.
 class _EnvelopeRow extends StatelessWidget {
   const _EnvelopeRow({
@@ -244,9 +328,7 @@ class _EnvelopeRow extends StatelessWidget {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-              ],
+              inputFormatters: const [_AmountFormatter()],
               decoration: const InputDecoration(
                 labelText: 'Monthly amount',
                 prefixText: 'EGP ',
