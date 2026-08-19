@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +49,29 @@ class _ThrowingNotificationService extends FakeNotificationService {
   Future<bool> requestPermission() async {
     throw StateError('permission channel unavailable');
   }
+}
+
+/// A permission request that never answers, standing in for the OEM builds
+/// where the plugin's callback simply never arrives. Distinct from throwing:
+/// nothing is raised for a catch to see, the future just stays pending.
+class _HangingNotificationService extends FakeNotificationService {
+  final Completer<bool> never = Completer<bool>();
+
+  @override
+  Future<bool> requestPermission() {
+    permissionRequests++;
+    return never.future;
+  }
+}
+
+/// An `init()` that never completes. `readyNotificationServiceProvider`'s
+/// future *is* that call, so this hangs one step earlier than
+/// [_HangingNotificationService] and strands the user just as thoroughly.
+class _HangingInitNotificationService extends FakeNotificationService {
+  final Completer<void> never = Completer<void>();
+
+  @override
+  Future<void> init() => never.future;
 }
 
 /// Never reaches the platform: onboarding is walked on a desktop test host.
@@ -265,6 +290,58 @@ void main() {
 
       expect(repository.completions, 1);
       expect(gate.isCompleted, isTrue);
+      expect(find.text('Home stub'), findsOneWidget);
+    });
+
+    testWidgets('a permission request that never answers still completes',
+        (tester) async {
+      final service = _HangingNotificationService();
+      await tester.pumpWidget(flow(service: service));
+      await tester.pumpAndSettle();
+
+      for (final label in const ['Get started', 'Continue', 'Skip for now']) {
+        await tester.tap(find.text(label).hitTestable());
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Finish').hitTestable());
+      await tester.pumpAndSettle();
+
+      // The request is out and will never come back, so Finish is disabled and
+      // there is no way off this page.
+      expect(service.permissionRequests, 1);
+      expect(repository.completions, 0);
+      expect(find.text('Choose your alerts'), findsOneWidget);
+
+      // Fake time, so the ceiling costs the suite nothing to wait for.
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pumpAndSettle();
+
+      expect(repository.completions, 1);
+      expect(gate.isCompleted, isTrue);
+      expect(find.text('Home stub'), findsOneWidget);
+    });
+
+    testWidgets('an init that never completes still lets onboarding finish',
+        (tester) async {
+      final service = _HangingInitNotificationService();
+      await tester.pumpWidget(flow(service: service));
+      await tester.pumpAndSettle();
+
+      for (final label in const ['Get started', 'Continue', 'Skip for now']) {
+        await tester.tap(find.text(label).hitTestable());
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Finish').hitTestable());
+      await tester.pumpAndSettle();
+
+      expect(repository.completions, 0);
+
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pumpAndSettle();
+
+      // Never got as far as asking, and finished anyway.
+      expect(service.permissionRequests, 0);
+      expect(repository.completions, 1);
       expect(find.text('Home stub'), findsOneWidget);
     });
 

@@ -22,9 +22,10 @@ import '../../../../domain/entities/user_preferences.dart';
 ///
 /// ## Refusal is not an error
 ///
-/// A denied permission, or a request that throws on some unusual OS build, is
-/// handled by doing nothing about it: the preferences are still recorded, no
-/// message is shown, and onboarding completes. Someone who says no to
+/// A denied permission, a request that throws on some unusual OS build, or one
+/// that never answers at all, is handled by doing nothing about it: the
+/// preferences are still recorded, no message is shown, and onboarding
+/// completes. Someone who says no to
 /// notifications has said no to notifications, not to the budgeting app, and
 /// stranding them on the last page over it would be the worse failure.
 ///
@@ -103,18 +104,35 @@ class _AlertsStepState extends ConsumerState<AlertsStep> {
     widget.onContinue();
   }
 
+  /// How long the platform gets before onboarding stops waiting on it.
+  ///
+  /// Generous, because a system permission dialog is a thing the user can sit
+  /// and think in front of. It is not there for the slow case, it is there for
+  /// the case where the plugin never calls back at all — which some OEM builds
+  /// do. Without a ceiling `_finishing` never clears, `Finish` stays disabled,
+  /// and the user is stranded on the last page of onboarding: exactly the
+  /// failure the rest of this step is written to prevent. The existing catch
+  /// does not help, because a hang is not a throw.
+  static const Duration _permissionTimeout = Duration(seconds: 30);
+
   Future<void> _requestPermission() async {
     try {
       // `readyNotificationServiceProvider`, never the raw one: its future *is*
       // the `init()` call, and asking an uninitialized `LocalNotificationService`
       // for anything fails silently in release and trips an assert in debug.
-      final NotificationService service =
-          await ref.read(readyNotificationServiceProvider.future);
+      // Being the `init()` call is also why it gets the same ceiling; it times
+      // out into the catch below, which is where a failed init already lands.
+      final NotificationService service = await ref
+          .read(readyNotificationServiceProvider.future)
+          .timeout(_permissionTimeout);
 
-      // The answer is deliberately not inspected. There is nothing to do about
+      // The answer is deliberately not inspected, and a timeout answers `false`
+      // rather than throwing for the same reason: there is nothing to do about
       // a refusal beyond what the app already does, and treating it as a
       // failure is exactly the trap this step exists to avoid.
-      await service.requestPermission();
+      await service
+          .requestPermission()
+          .timeout(_permissionTimeout, onTimeout: () => false);
     } catch (error, stackTrace) {
       // `requestPermission` is documented never to throw, but `init()` can, and
       // a plugin can surprise us on an OEM build. Whatever happened, it must

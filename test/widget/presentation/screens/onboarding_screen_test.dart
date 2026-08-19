@@ -11,6 +11,7 @@ import 'package:spendora/domain/repositories/user_preferences_repository.dart';
 import 'package:spendora/presentation/navigation/app_router.dart';
 import 'package:spendora/presentation/navigation/onboarding_gate.dart';
 import 'package:spendora/presentation/screens/onboarding/onboarding_screen.dart';
+import 'package:spendora/presentation/screens/onboarding/steps/envelopes_step.dart';
 
 /// In-memory stand-in so the flow never reaches SQLite.
 class _FakeUserPreferencesRepository implements UserPreferencesRepository {
@@ -126,6 +127,49 @@ void main() {
       expect(repository.stored.onboardingCompleted, isTrue);
       expect(gate.isCompleted, isTrue);
       expect(find.text('Home stub'), findsOneWidget);
+    });
+
+    testWidgets('the keyboard does not follow the user to the next step',
+        (tester) async {
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get started'));
+      await tester.pumpAndSettle();
+
+      await tester.showKeyboard(
+        find.byKey(EnvelopesStep.amountKey('Groceries')),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      await tester.tap(find.text('Continue').hitTestable());
+      await tester.pumpAndSettle();
+
+      // The messages step has no text field at all, so the numeric keyboard
+      // raised by the amount fields would be sitting over a page with nothing
+      // to type into. The container drops focus because it owns the PageView:
+      // one fix for four steps.
+      expect(tester.testTextInput.isVisible, isFalse);
+    });
+
+    testWidgets('going back puts the keyboard away as well', (tester) async {
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get started'));
+      await tester.pumpAndSettle();
+
+      await tester.showKeyboard(
+        find.byKey(EnvelopesStep.amountKey('Groceries')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(find.text('Welcome to Spendora'), findsOneWidget);
     });
 
     testWidgets('a failed write keeps the user in onboarding',

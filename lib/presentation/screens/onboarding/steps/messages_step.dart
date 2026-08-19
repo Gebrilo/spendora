@@ -64,16 +64,18 @@ class _MessagesStepState extends ConsumerState<MessagesStep> {
     final SmsPermissionStatus status =
         await ref.read(smsPermissionServiceProvider).requestPermission();
     if (!mounted) return;
+    // No branch advances by itself, granted included. The page has an answer
+    // for every outcome — the confirmation note, or the copy explaining what a
+    // denial means — and moving on the instant the system dialog dismisses
+    // replaces that answer with a different page before it can be read. It
+    // also means the tap that dismissed the dialog is the last thing the user
+    // did before the screen changed, which reads as the app reacting to a
+    // mis-hit. `_canAsk` turns the grant button into `Continue` once the answer
+    // is in, so leaving is still one tap, on their own timing.
     setState(() {
       _status = status;
       _requesting = false;
     });
-
-    // Granting is the answer this page was asking for, so it moves on by
-    // itself. A denial deliberately stays put for a moment: the copy changes to
-    // explain what that means, and the user leaves via Skip on their own terms
-    // rather than being swept forward by a tap they may have mis-hit.
-    if (status == SmsPermissionStatus.granted) widget.onContinue();
   }
 
   /// Whether asking would actually put a dialog in front of the user.
@@ -168,9 +170,11 @@ class _StatusNote extends StatelessWidget {
     final theme = Theme.of(context);
 
     final (IconData icon, String message)? note = switch (status) {
+      // Phrased for both readings of it: the user who arrives already granted,
+      // and the user who granted a second ago and is being told it worked.
       SmsPermissionStatus.granted => (
           Icons.check_circle_outline,
-          'SMS access is already granted. Nothing more to do here.',
+          'SMS access is granted. Nothing more to do here.',
         ),
       SmsPermissionStatus.permanentlyDenied => (
           Icons.info_outline,

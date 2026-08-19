@@ -75,14 +75,24 @@ void main() {
       expect(find.textContaining('on this device'), findsWidgets);
     });
 
-    testWidgets('granting asks the service and advances', (tester) async {
+    testWidgets('granting confirms, and waits to be told to move on',
+        (tester) async {
       await tester.pumpWidget(subject(isIos: false));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Grant SMS access'));
       await tester.pumpAndSettle();
 
+      // The page does not leave under the user the instant the system dialog
+      // closes: the confirmation they just earned is on screen, and Continue
+      // is theirs to press.
       expect(permissions.requests, 1);
+      expect(advanced, 0);
+      expect(find.textContaining('granted'), findsOneWidget);
+
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
       expect(advanced, 1);
     });
 
@@ -104,7 +114,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Grant SMS access'), findsNothing);
-      expect(find.textContaining('already'), findsOneWidget);
+      expect(find.textContaining('granted'), findsOneWidget);
 
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();

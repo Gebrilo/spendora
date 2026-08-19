@@ -56,7 +56,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     super.dispose();
   }
 
+  /// Drops focus before the page changes.
+  ///
+  /// The amount fields on the envelopes step raise a numeric keyboard, and
+  /// without this it stays up over the messages step, which has no field for it
+  /// to belong to. It lives here rather than in the steps because the container
+  /// owns the `PageView`: one call covers every step, including the next one
+  /// somebody adds.
+  void _dismissKeyboard() => FocusScope.of(context).unfocus();
+
   void _advance() {
+    _dismissKeyboard();
+
     if (_index >= _steps.length - 1) {
       _complete();
       return;
@@ -73,6 +84,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   void _back() {
     if (_index == 0) return;
+    _dismissKeyboard();
 
     final previous = _index - 1;
     setState(() => _index = previous);

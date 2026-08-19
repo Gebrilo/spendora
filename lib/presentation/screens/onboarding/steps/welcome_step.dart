@@ -77,9 +77,9 @@ class _WelcomeStepState extends ConsumerState<WelcomeStep> {
           ),
           const SizedBox(height: Spacing.md),
           Text(
-            'Give every pound a job. Spendora keeps your budget on this '
-            'device only, nothing is uploaded, and there is no account to '
-            'create.',
+            'Give every pound a job. Split your month into envelopes and '
+            'spend from them. Your budget stays on this device, nothing is '
+            'uploaded, and there is no account to create.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
@@ -90,7 +90,14 @@ class _WelcomeStepState extends ConsumerState<WelcomeStep> {
             controller: _nameController,
             textCapitalization: TextCapitalization.words,
             textInputAction: TextInputAction.done,
-            onFieldSubmitted: (_) => _continue(),
+            // Done closes the keyboard, it does not advance. Plenty of people
+            // press it for no reason beyond getting the keyboard out of the
+            // way, and answering that by skipping to step 2 moves them past a
+            // page they were still reading. `Get started` is right underneath
+            // and visible the moment the keyboard drops, so the deliberate
+            // version of the gesture costs one tap; the accidental version
+            // costs nothing at all.
+            onFieldSubmitted: (_) => FocusScope.of(context).unfocus(),
             decoration: const InputDecoration(
               labelText: 'Your name (optional)',
               helperText: 'Only used to greet you on this device.',

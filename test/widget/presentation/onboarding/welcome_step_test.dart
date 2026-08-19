@@ -58,6 +58,10 @@ void main() {
 
       expect(find.text('Welcome to Spendora'), findsOneWidget);
       expect(find.byType(TextFormField), findsOneWidget);
+      // Envelope budgeting is what the app *is*. A first screen that describes
+      // only the privacy promise leaves the reader without the concept every
+      // later step assumes.
+      expect(find.textContaining('envelopes'), findsOneWidget);
     });
 
     testWidgets('stores the entered name before advancing', (tester) async {
@@ -70,6 +74,22 @@ void main() {
 
       expect(repository.stored.displayName, 'Ahmed');
       expect(advanced, 1);
+    });
+
+    testWidgets('the Done key puts the keyboard away without advancing',
+        (tester) async {
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextFormField), 'Ahmed');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      // Done is how most people dismiss a keyboard. Reading it as "leave this
+      // page" moves them past a step they may still have been reading.
+      expect(advanced, 0);
+      expect(repository.stored.displayName, isNull);
+      expect(tester.testTextInput.isVisible, isFalse);
     });
 
     testWidgets('an empty name advances and stores nothing', (tester) async {
