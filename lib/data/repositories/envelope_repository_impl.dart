@@ -230,6 +230,15 @@ class EnvelopeRepositoryImpl implements EnvelopeRepository {
     return (rows.first['last_alert_level'] as num?)?.toInt() ?? 0;
   }
 
+  /// Writes the bookkeeping column and nothing else.
+  ///
+  /// Two deliberate departures from every other mutator in this class: it
+  /// does not bump `updated_at`, because announcing a notification is not a
+  /// user edit of the envelope; and it does not call [_notifyListeners],
+  /// because the level is absent from [Envelope], so a push would emit a
+  /// list with identical content plus a redundant full-table query. (Dart
+  /// list equality is identity-based, so subscribers would not dedupe it.)
+  /// Please do not "restore consistency" by adding either one.
   @override
   Future<void> setAlertLevel(EnvelopeId id, int level) async {
     final db = await _db;

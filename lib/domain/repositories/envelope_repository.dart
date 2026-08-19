@@ -43,12 +43,31 @@ abstract class EnvelopeRepository {
 
   /// The alert level already announced for an envelope this period.
   ///
-  /// 0 = nothing announced, 80 = warned near budget, 100 = warned overspent.
+  /// The value is a fixed *tier marker*, not a percentage: 0 = nothing
+  /// announced, 80 = warned nearing budget, 100 = warned overspent. Those
+  /// three constants are the whole domain of the column.
+  ///
+  /// The tiers are deliberately independent of the user's configurable
+  /// `envelopeWarnPercent` (clamped 50-95, default 80). A user who warns at
+  /// 70% still stores 80 when that warning fires, so callers test the tier
+  /// (`level >= 80`) and never compare the stored value against the
+  /// configured percentage. This keeps the meaning of a stored value stable
+  /// when the threshold is changed mid-period: an already-announced warning
+  /// stays announced rather than replaying at the new percentage.
+  ///
   /// Stored per envelope, and envelopes are per budget period, so this resets
-  /// naturally each month.
+  /// naturally each month because a new period gets new envelope rows. If
+  /// rollover is ever implemented by repointing existing rows at the new
+  /// period instead of inserting new ones, this column must be reset there.
+  ///
+  /// Returns 0 for an unknown envelope: something that does not exist has
+  /// announced nothing.
   Future<int> getAlertLevel(EnvelopeId id);
 
   /// Records the alert level announced for an envelope.
+  ///
+  /// [level] is a tier marker as documented on [getAlertLevel] - one of 0, 80
+  /// or 100 - not the user's configured warn percentage.
   Future<void> setAlertLevel(EnvelopeId id, int level);
 
   /// Watch envelopes for a budget period.
