@@ -20,6 +20,13 @@ import 'sms_inbox_reader.dart';
 /// Service that orchestrates the message ingestion pipeline.
 ///
 /// Flow: RawMessage → Parse → Categorize → Store
+///
+/// Events worth telling the user about leave through injected callbacks -
+/// [onSalaryDetected] here, `EnvelopeSpendSync.onAlert` for budget thresholds -
+/// so this service keeps no dependency on the notification subsystem. Whether
+/// a notification is sent at all, and whether its body may name amounts (see
+/// the `genericNotifications` privacy preference), is the wiring caller's
+/// decision, not the pipeline's.
 class MessageIngestionService {
   final MessageParserRegistry _parserRegistry;
   final CategorizationEngine _categorizationEngine;
@@ -27,6 +34,21 @@ class MessageIngestionService {
   final AccountRepository _accountRepository;
   final BudgetPeriodRepository _budgetPeriodRepository;
   final EnvelopeSpendSync _envelopeSpendSync;
+
+  /// Called when an ingested message is classified as salary and a new
+  /// transaction was created for it.
+  ///
+  /// Fires after the transaction is stored, and only on the path past the
+  /// duplicate check, so re-scanning an inbox cannot announce the same payday
+  /// twice: the source hash covers the message body, amount, sender and date,
+  /// so the second sighting of one SMS is recognized and returns
+  /// [IngestionDuplicate] before this is reached. No separate "already
+  /// announced" bookkeeping is therefore needed.
+  ///
+  /// Exceptions thrown here are swallowed, matching
+  /// `EnvelopeSpendSync.onAlert`: delivering a notification is a side effect of
+  /// saving a transaction, never a reason to fail one.
+  final Future<void> Function(ParsedTransaction parsed)? onSalaryDetected;
 
   /// Minimum confidence required for auto-confirmation.
   static const autoConfirmThreshold = 0.90;
@@ -41,6 +63,7 @@ class MessageIngestionService {
     required AccountRepository accountRepository,
     required BudgetPeriodRepository budgetPeriodRepository,
     required EnvelopeSpendSync envelopeSpendSync,
+    this.onSalaryDetected,
   })  : _parserRegistry = parserRegistry,
         _categorizationEngine = categorizationEngine,
         _transactionRepository = transactionRepository,
@@ -93,6 +116,11 @@ class MessageIngestionService {
     if (envelopeId != null) {
       await _envelopeSpendSync.sync(envelopeId);
     }
+
+    // Step 7: Announce a salary credit. Deliberately last: the habit loop this
+    // drives ("tap to fund your envelopes") only makes sense once the income
+    // transaction actually exists.
+    await _notifySalaryDetected(message, parsed);
 
     return IngestionSuccess(
       transactionId: transaction.id.value,
@@ -187,6 +215,31 @@ class MessageIngestionService {
       errors: batchResult.errors,
       duration: duration,
     );
+  }
+
+  /// Invokes [onSalaryDetected] when [message] was a salary credit.
+  ///
+  /// Classification is re-derived from the message rather than read off
+  /// [parsed], because the classification is what the notification decision is
+  /// about; the parsed transaction only records that it was income. The
+  /// registry call is skipped entirely when no callback is wired up.
+  Future<void> _notifySalaryDetected(
+    RawFinancialMessage message,
+    ParsedTransaction parsed,
+  ) async {
+    final callback = onSalaryDetected;
+    if (callback == null) return;
+
+    final classification = _parserRegistry.classifyMessage(message);
+    if (classification != MessageClassification.salary) return;
+
+    try {
+      await callback(parsed);
+    } catch (_) {
+      // Deliberately swallowed: see [onSalaryDetected]. The transaction is
+      // already stored and must still be reported as ingested; the caller owns
+      // delivery and its own error reporting.
+    }
   }
 
   /// Checks if a parsed transaction is a duplicate.

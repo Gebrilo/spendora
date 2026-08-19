@@ -4,9 +4,11 @@ import 'package:mocktail/mocktail.dart';
 import 'package:spendora/application/services/budget/envelope_spend_sync.dart';
 import 'package:spendora/application/services/categorization/categorization_engine.dart';
 import 'package:spendora/application/services/message_ingestion/message_ingestion_service.dart';
+import 'package:spendora/application/services/message_ingestion/message_source.dart';
 import 'package:spendora/application/services/parsing/message_parser_registry.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/budget_period.dart';
+import 'package:spendora/domain/entities/parsed_transaction.dart';
 import 'package:spendora/domain/entities/raw_financial_message.dart';
 import 'package:spendora/domain/entities/transaction.dart';
 import 'package:spendora/domain/enums/enums.dart';
@@ -146,7 +148,9 @@ void main() {
     when(() => spendSync.sync(any())).thenAnswer((_) async {});
   });
 
-  MessageIngestionService buildService() {
+  MessageIngestionService buildService({
+    Future<void> Function(ParsedTransaction parsed)? onSalaryDetected,
+  }) {
     return MessageIngestionService(
       parserRegistry: MessageParserRegistry(),
       categorizationEngine: categorizationEngine,
@@ -154,6 +158,7 @@ void main() {
       accountRepository: accountRepo,
       budgetPeriodRepository: periodRepo,
       envelopeSpendSync: spendSync,
+      onSalaryDetected: onSalaryDetected,
     );
   }
 
@@ -211,6 +216,87 @@ void main() {
       );
 
       expect(result.needsReview, 0);
+    });
+  });
+
+  group('MessageIngestionService onSalaryDetected', () {
+    test('fires once with the parsed salary transaction', () async {
+      final detected = <ParsedTransaction>[];
+
+      final result = await buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      ).processMessage(salarySms);
+
+      expect(result, isA<IngestionSuccess>());
+      expect(detected, hasLength(1));
+      expect(detected.single.merchantRaw, 'Salary');
+      expect(detected.single.amount, Money.egp(3500000));
+      expect(detected.single.metadata['income_type'], 'salary');
+    });
+
+    test('does not fire for a purchase', () async {
+      final detected = <ParsedTransaction>[];
+
+      await buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      ).processMessage(carrefourSms);
+
+      expect(detected, isEmpty);
+    });
+
+    test('does not fire for a message that was skipped', () async {
+      final detected = <ParsedTransaction>[];
+
+      final result = await buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      ).processMessage(otpSms);
+
+      expect(result, isA<IngestionSkipped>());
+      expect(detected, isEmpty);
+    });
+
+    // The source hash covers bank, sender, amount, date and the normalized
+    // message body, so a re-scanned salary SMS hashes identically and is
+    // caught by the duplicate check *before* the callback is reached. This is
+    // the whole deduplication story for salary notifications: no separate
+    // "already announced this month" bookkeeping is needed.
+    test('does not fire again when the same salary SMS is re-ingested',
+        () async {
+      final detected = <ParsedTransaction>[];
+      final service = buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      );
+
+      final first = await service.processMessage(salarySms);
+      final second = await service.processMessage(salarySms);
+
+      expect(first, isA<IngestionSuccess>());
+      expect(second, isA<IngestionDuplicate>());
+      expect(detected, hasLength(1));
+    });
+
+    test('a throwing callback still persists the transaction', () async {
+      var called = 0;
+
+      final result = await buildService(
+        onSalaryDetected: (parsed) async {
+          called++;
+          throw StateError('notification channel unavailable');
+        },
+      ).processMessage(salarySms);
+
+      expect(called, 1);
+      expect(result, isA<IngestionSuccess>());
+      expect(stored, hasLength(1));
+      expect(stored.values.single.merchantRaw, 'Salary');
+      verify(() => transactionRepo.create(any())).called(1);
+    });
+
+    test('omitting the callback leaves salary ingestion working', () async {
+      final result = await buildService().processMessage(salarySms);
+
+      expect(result, isA<IngestionSuccess>());
+      expect(stored, hasLength(1));
     });
   });
 }
