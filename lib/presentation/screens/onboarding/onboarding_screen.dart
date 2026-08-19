@@ -6,7 +6,7 @@ import '../../../application/providers/preferences_providers.dart';
 import '../../../core/theme/spacing.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/onboarding_gate.dart';
-import '../../widgets/spendora_logo.dart';
+import 'steps/welcome_step.dart';
 
 /// How every onboarding step is built.
 ///
@@ -38,9 +38,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   int _index = 0;
   bool _completing = false;
 
-  /// The steps, in order. Tasks 16-18 append the real ones here.
+  /// The steps, in order.
   late final List<OnboardingStepBuilder> _steps = [
-    (context, onContinue) => _WelcomeStep(onContinue: onContinue),
+    (context, onContinue) => WelcomeStep(onContinue: onContinue),
   ];
 
   @override
@@ -185,51 +185,6 @@ class _OnboardingHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 48),
-        ],
-      ),
-    );
-  }
-}
-
-/// Placeholder first step. Tasks 16-18 replace and extend the sequence.
-class _WelcomeStep extends StatelessWidget {
-  const _WelcomeStep({required this.onContinue});
-
-  final VoidCallback onContinue;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.all(Spacing.screenPadding),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Center because this Column stretches its children.
-          const Center(child: SpendoraLogo(size: 72)),
-          const SizedBox(height: Spacing.xxl),
-          Text(
-            'Welcome to Spendora',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall,
-          ),
-          const SizedBox(height: Spacing.md),
-          Text(
-            'Give every pound a job. Spendora keeps your budget on this '
-            'device only, nothing is uploaded, and there is no account to '
-            'create.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: Spacing.section),
-          FilledButton(
-            onPressed: onContinue,
-            child: const Text('Get started'),
-          ),
         ],
       ),
     );
