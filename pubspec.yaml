@@ -40,6 +40,12 @@ dependencies:
   # Share Intent Handling
   share_handler: ^0.0.21
 
+  # Local Notifications
+  flutter_local_notifications: ^22.3.0
+
+  # Background Tasks (Android SMS scan)
+  workmanager: ^0.10.8
+
   # Icons
   cupertino_icons: ^1.0.8
 
@@ -54,6 +60,9 @@ dev_dependencies:
 
   # Testing
   mocktail: ^1.0.3
+
+  # App Icon Generation
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
