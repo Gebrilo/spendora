@@ -772,7 +772,12 @@ void main() {
         notifications.scheduleCalls.first,
         RecordedSchedule.weekly(
           notifications.scheduleCalls.first.notification,
-          weekday: DateTime.sunday,
+          // Kept in step with SummaryScheduler._weeklyWeekday deliberately.
+          // Spelling the day out here rather than importing the private
+          // constant is what makes this a check on the delivered schedule
+          // instead of a tautology, so a change to the weekday has to be
+          // made in both places on purpose.
+          weekday: DateTime.thursday,
           hour: 18,
         ),
       );
