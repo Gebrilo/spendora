@@ -1,0 +1,114 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:spendora/application/providers/preferences_providers.dart';
+import 'package:spendora/domain/entities/user_preferences.dart';
+import 'package:spendora/domain/repositories/user_preferences_repository.dart';
+import 'package:spendora/presentation/navigation/app_router.dart';
+import 'package:spendora/presentation/navigation/onboarding_gate.dart';
+import 'package:spendora/presentation/screens/onboarding/onboarding_screen.dart';
+
+/// In-memory stand-in so the flow never reaches SQLite.
+class _FakeUserPreferencesRepository implements UserPreferencesRepository {
+  UserPreferences stored = UserPreferences.defaults();
+  int completions = 0;
+  bool failCompletion = false;
+
+  @override
+  Future<UserPreferences> get() async => stored;
+
+  @override
+  Future<UserPreferences> update(UserPreferences preferences) async =>
+      stored = preferences;
+
+  @override
+  Future<void> completeOnboarding() async {
+    completions++;
+    if (failCompletion) throw Exception('write failed');
+    stored = stored.copyWith(onboardingCompleted: true);
+  }
+
+  @override
+  Future<UserPreferences> reset() async => stored = UserPreferences.defaults();
+
+  @override
+  Stream<UserPreferences> watch() => Stream.value(stored);
+}
+
+void main() {
+  late _FakeUserPreferencesRepository repository;
+  late OnboardingGate gate;
+
+  setUp(() {
+    repository = _FakeUserPreferencesRepository();
+    gate = OnboardingGate(completed: false);
+  });
+
+  tearDown(() => gate.dispose());
+
+  /// A miniature router: the flow's job is to leave onboarding for home, and
+  /// that needs somewhere to land without pulling in the database-backed
+  /// screens of the real router.
+  Widget subject() {
+    final router = GoRouter(
+      initialLocation: AppRoutes.onboarding,
+      routes: [
+        GoRoute(
+          path: AppRoutes.onboarding,
+          builder: (context, state) => const OnboardingScreen(),
+        ),
+        GoRoute(
+          path: AppRoutes.home,
+          builder: (context, state) => const Scaffold(body: Text('Home stub')),
+        ),
+      ],
+    );
+
+    return ProviderScope(
+      overrides: [
+        userPreferencesRepositoryProvider.overrideWithValue(repository),
+        onboardingGateProvider.overrideWithValue(gate),
+      ],
+      child: MaterialApp.router(routerConfig: router),
+    );
+  }
+
+  group('OnboardingScreen', () {
+    testWidgets('opens on the welcome step', (tester) async {
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      expect(find.text('Welcome to Spendora'), findsOneWidget);
+      expect(find.text('Get started'), findsOneWidget);
+    });
+
+    testWidgets('finishing persists completion, opens the gate, and goes home',
+        (tester) async {
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get started'));
+      await tester.pumpAndSettle();
+
+      expect(repository.completions, 1);
+      expect(repository.stored.onboardingCompleted, isTrue);
+      expect(gate.isCompleted, isTrue);
+      expect(find.text('Home stub'), findsOneWidget);
+    });
+
+    testWidgets('a failed write keeps the user in onboarding',
+        (tester) async {
+      repository.failCompletion = true;
+      await tester.pumpWidget(subject());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get started'));
+      await tester.pumpAndSettle();
+
+      expect(gate.isCompleted, isFalse);
+      expect(find.text('Welcome to Spendora'), findsOneWidget);
+      expect(find.textContaining('Could not save your setup'), findsOneWidget);
+    });
+  });
+}

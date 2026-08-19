@@ -18,6 +18,31 @@ final userPreferencesProvider = FutureProvider<UserPreferences>((ref) async {
   return ref.watch(userPreferencesRepositoryProvider).get();
 });
 
+/// Serves preferences that `main()` already loaded before `runApp`.
+///
+/// Startup loads preferences ahead of the first frame so the router can gate
+/// first-run users synchronously; without this override the same row would be
+/// read from the database a second time and the first frame would render
+/// without it.
+///
+/// The preloaded value is handed out **once**. Every setter in
+/// [PreferencesActions] invalidates [userPreferencesProvider] to publish a
+/// write, so a plain `overrideWith((ref) => preferences)` would replay the
+/// stale startup snapshot forever and every toggle would appear to revert.
+Override preloadedUserPreferencesOverride(UserPreferences preferences) {
+  UserPreferences? pending = preferences;
+
+  return userPreferencesProvider.overrideWith((ref) {
+    final preloaded = pending;
+    if (preloaded != null) {
+      pending = null;
+      // Returned synchronously, so the provider is AsyncData on the first read.
+      return preloaded;
+    }
+    return ref.watch(userPreferencesRepositoryProvider).get();
+  });
+}
+
 /// Write operations on user preferences.
 ///
 /// Toggles previously only changed local widget state, so they reverted on
@@ -52,6 +77,15 @@ class PreferencesActions {
         clearDisplayName: trimmed.isEmpty,
       ),
     );
+  }
+
+  /// Marks the first-run flow as finished so the router stops gating the app.
+  ///
+  /// Not routed through [_apply]: completion is a one-way latch the repository
+  /// writes directly, rather than a field copied off the current snapshot.
+  Future<void> completeOnboarding() async {
+    await _ref.read(userPreferencesRepositoryProvider).completeOnboarding();
+    _ref.invalidate(userPreferencesProvider);
   }
 
   Future<void> setNotifyEnvelopeThreshold({required bool enabled}) =>

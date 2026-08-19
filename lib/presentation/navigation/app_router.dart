@@ -11,9 +11,11 @@ import '../screens/envelopes/envelopes_screen.dart';
 import '../screens/envelopes/envelope_detail_screen.dart';
 import '../screens/envelopes/envelope_form_screen.dart';
 import '../screens/insights/insights_screen.dart';
+import '../screens/onboarding/onboarding_screen.dart';
 import '../screens/settings/settings_screen.dart';
 import '../screens/import/import_messages_screen.dart';
 import '../screens/import/ios_setup_screen.dart';
+import 'onboarding_gate.dart';
 import 'shell_scaffold.dart';
 
 /// Application route paths.
@@ -23,6 +25,10 @@ abstract class AppRoutes {
   static const String envelopes = '/envelopes';
   static const String insights = '/insights';
   static const String settings = '/settings';
+
+  /// First-run flow. Deliberately outside the navigation shell: onboarding
+  /// must not show the bottom navigation bar.
+  static const String onboarding = '/onboarding';
 
   // Sub-routes
   static const String addTransaction = '/transactions/add';
@@ -35,11 +41,46 @@ abstract class AppRoutes {
   static const String iosSetup = '/settings/ios-setup';
 }
 
+/// Decides where the onboarding gate should send a navigation.
+///
+/// Extracted as a pure function of ([onboardingCompleted], [location]) because
+/// that pair *is* the gating rule; the router only supplies the arguments.
+/// Returns null to let the navigation proceed untouched.
+///
+/// [location] is `GoRouterState.matchedLocation`.
+String? resolveOnboardingRedirect({
+  required bool onboardingCompleted,
+  required String location,
+}) {
+  final atOnboarding = location == AppRoutes.onboarding;
+
+  if (!onboardingCompleted) {
+    // Nothing in the app means anything before a budget exists, so every route
+    // funnels into onboarding until it is finished.
+    return atOnboarding ? null : AppRoutes.onboarding;
+  }
+
+  // Onboarding is a one-shot flow: once done it is not somewhere to go back to,
+  // whether via a stale deep link or a back gesture.
+  return atOnboarding ? AppRoutes.home : null;
+}
+
 /// Creates the application router.
-GoRouter createRouter() {
+///
+/// [onboardingGate] is passed in rather than read from a provider inside the
+/// router: `redirect` runs on every navigation, so it must resolve the flag
+/// synchronously and without touching the database.
+GoRouter createRouter({required OnboardingGate onboardingGate}) {
   return GoRouter(
     initialLocation: AppRoutes.home,
     debugLogDiagnostics: true,
+    // Re-runs `redirect` when onboarding completes, which is what moves the
+    // user off /onboarding.
+    refreshListenable: onboardingGate,
+    redirect: (context, state) => resolveOnboardingRedirect(
+      onboardingCompleted: onboardingGate.isCompleted,
+      location: state.matchedLocation,
+    ),
     routes: [
       // Shell route for bottom navigation
       ShellRoute(
@@ -82,6 +123,10 @@ GoRouter createRouter() {
       // Routes outside of shell navigation (full-screen)
       // Registered before envelopeDetail so '/envelopes/new' is not
       // swallowed by the '/envelopes/:id' pattern.
+      GoRoute(
+        path: AppRoutes.onboarding,
+        builder: (context, state) => const OnboardingScreen(),
+      ),
       GoRoute(
         path: AppRoutes.reviewInbox,
         builder: (context, state) => const ReviewInboxScreen(),
