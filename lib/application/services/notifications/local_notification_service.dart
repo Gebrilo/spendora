@@ -3,6 +3,11 @@ library;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+// The full database, not `latest_10y.dart`. The 10-year variant is 66 KB
+// against 253 KB, but it carries only five years of *future* transitions, and
+// these alarms are meant to keep repeating on an install nobody updates.
+// Losing a transition years from now would shift the weekly summary by an hour
+// with nothing on the device to explain why.
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -33,6 +38,12 @@ const String _androidNotificationIcon = '@mipmap/ic_launcher';
 /// `timezone` package's location database — that a background isolate does not
 /// inherit. A WorkManager task must construct its own instance and await [init]
 /// before showing anything.
+///
+/// Skipping it fails silently in both directions, which is why the delivery
+/// methods assert on it: Android *discards* a notification posted to a channel
+/// that was never created, with no exception and nothing the app can observe,
+/// and an uninitialised `tz.local` is `Etc/UTC`, which puts every schedule two
+/// or three hours early in Egypt.
 class LocalNotificationService implements NotificationService {
   /// Creates the service.
   ///
@@ -56,13 +67,23 @@ class LocalNotificationService implements NotificationService {
   final void Function(String? deepLink)? onDeepLink;
 
   bool _initialized = false;
+  Future<void>? _initInFlight;
 
   /// Whether [init] has completed successfully in this isolate.
   bool get isInitialized => _initialized;
 
   @override
-  Future<void> init() async {
-    if (_initialized) return;
+  Future<void> init() {
+    if (_initialized) return Future<void>.value();
+    // Two overlapping callers must await the *same* work rather than both slip
+    // past a plain boolean guard and run it twice. Duplicate channel creation
+    // would be harmless here, but that `_x ??= await _init()` shape is the one
+    // that left the encrypted database undecryptable earlier today, and "safe
+    // to call repeatedly" ought to mean concurrently too.
+    return _initInFlight ??= _init();
+  }
+
+  Future<void> _init() async {
 
     // Before any scheduling: zonedSchedule takes a TZDateTime, and until a
     // local location is set `tz.local` is Etc/UTC, which would fire the weekly
@@ -85,7 +106,11 @@ class LocalNotificationService implements NotificationService {
 
       // One channel per category, so muting summaries in system settings does
       // not also mute an overspent envelope. Creating a channel that already
-      // exists is a no-op on Android, which is what makes init repeatable.
+      // exists is a no-op on Android, which is what makes init repeatable --
+      // and the no-op is total: importance, sound and vibration are fixed at
+      // first creation and belong to the user from then on. Changing
+      // `summaries` to a different Importance in a later release would have no
+      // effect on any device that has already run this code once.
       for (final NotificationChannelId channel in NotificationChannelId.values) {
         await android?.createNotificationChannel(
           AndroidNotificationChannel(
@@ -106,6 +131,10 @@ class LocalNotificationService implements NotificationService {
     // POST_NOTIFICATIONS is an Android 13+ runtime permission. A denial is a
     // normal outcome, not an error: the app keeps working, silently.
     try {
+      // Reporting a denial off Android is deliberate rather than a stub: with
+      // initialization gated to Android below, a non-Android build genuinely
+      // has no permission to hold. Spendora is Android-only because its
+      // alerting is driven by bank SMS.
       if (defaultTargetPlatform != TargetPlatform.android) return false;
 
       final AndroidFlutterLocalNotificationsPlugin? android = _plugin
@@ -113,6 +142,10 @@ class LocalNotificationService implements NotificationService {
             AndroidFlutterLocalNotificationsPlugin
           >();
 
+      // The `await` belongs *inside* the try: it is what turns a rejected
+      // future into a catchable throw. Hoisting it out of the block -- the
+      // obvious-looking cleanup -- would let the rejection escape and quietly
+      // break the never-throws guarantee this method advertises.
       return await android?.requestNotificationsPermission() ?? false;
     } catch (_) {
       // Also covers the pre-init case, where the platform instance is unset.
@@ -121,59 +154,88 @@ class LocalNotificationService implements NotificationService {
   }
 
   @override
-  Future<void> show(AppNotification notification) => _plugin.show(
-    id: notification.id,
-    title: notification.title,
-    body: notification.body,
-    notificationDetails: _detailsFor(notification.channel),
-    payload: notification.deepLink,
-  );
+  Future<void> show(AppNotification notification) {
+    _assertInitialized('show');
+    return _plugin.show(
+      id: notification.id,
+      title: notification.title,
+      body: notification.body,
+      notificationDetails: _detailsFor(notification.channel),
+      payload: notification.deepLink,
+    );
+  }
 
   @override
   Future<void> scheduleWeekly(
     AppNotification notification, {
     required int weekday,
     required int hour,
-  }) => _plugin.zonedSchedule(
-    id: notification.id,
-    title: notification.title,
-    body: notification.body,
-    scheduledDate: nextWeeklyInstance(
-      tz.TZDateTime.from(_now(), tz.local),
-      weekday: weekday,
-      hour: hour,
-    ),
-    notificationDetails: _detailsFor(notification.channel),
-    // Exact alarms need SCHEDULE_EXACT_ALARM, a permission Google Play only
-    // grants alarm-and-calendar apps. A summary that lands within the hour is
-    // fine, so the app stays out of that review process entirely.
-    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-    matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
-    payload: notification.deepLink,
-  );
+  }) {
+    _assertInitialized('scheduleWeekly');
+    return _plugin.zonedSchedule(
+      id: notification.id,
+      title: notification.title,
+      body: notification.body,
+      scheduledDate: nextWeeklyInstance(
+        tz.TZDateTime.from(_now(), tz.local),
+        weekday: weekday,
+        hour: hour,
+      ),
+      notificationDetails: _detailsFor(notification.channel),
+      // Exact alarms need SCHEDULE_EXACT_ALARM, a permission Google Play only
+      // grants alarm-and-calendar apps. A summary that lands within the hour is
+      // fine, so the app stays out of that review process entirely.
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
+      payload: notification.deepLink,
+    );
+  }
 
   @override
   Future<void> scheduleMonthly(
     AppNotification notification, {
     required int dayOfMonth,
     required int hour,
-  }) => _plugin.zonedSchedule(
-    id: notification.id,
-    title: notification.title,
-    body: notification.body,
-    scheduledDate: nextMonthlyInstance(
-      tz.TZDateTime.from(_now(), tz.local),
-      dayOfMonth: dayOfMonth,
-      hour: hour,
-    ),
-    notificationDetails: _detailsFor(notification.channel),
-    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-    matchDateTimeComponents: DateTimeComponents.dayOfMonthAndTime,
-    payload: notification.deepLink,
-  );
+  }) {
+    _assertInitialized('scheduleMonthly');
+    return _plugin.zonedSchedule(
+      id: notification.id,
+      title: notification.title,
+      body: notification.body,
+      scheduledDate: nextMonthlyInstance(
+        tz.TZDateTime.from(_now(), tz.local),
+        dayOfMonth: dayOfMonth,
+        hour: hour,
+      ),
+      notificationDetails: _detailsFor(notification.channel),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      matchDateTimeComponents: DateTimeComponents.dayOfMonthAndTime,
+      payload: notification.deepLink,
+    );
+  }
 
   @override
-  Future<void> cancel(int id) => _plugin.cancel(id: id);
+  Future<void> cancel(int id) {
+    _assertInitialized('cancel');
+    return _plugin.cancel(id: id);
+  }
+
+  /// Fails loudly in debug builds when [init] has not run in this isolate.
+  ///
+  /// Both consequences of skipping it are silent in release: `tz.local` is
+  /// still `Etc/UTC`, so a schedule lands two or three hours early in Egypt,
+  /// and the channel does not exist, so Android discards the post without
+  /// raising anything. An assert turns the Task 13 background-isolate hazard --
+  /// where init has to run *again* because none of this state is inherited --
+  /// into a test failure rather than a field report about missing alerts.
+  void _assertInitialized(String method) {
+    assert(
+      _initialized,
+      'LocalNotificationService.$method called before init() completed. '
+      'Channels would not exist and tz.local would still be UTC. '
+      'A background isolate must call init() of its own.',
+    );
+  }
 
   void _handleResponse(NotificationResponse response) =>
       onDeepLink?.call(response.payload);
@@ -220,8 +282,21 @@ class LocalNotificationService implements NotificationService {
 /// clamped rather than rejected, because a corrupt preference row should still
 /// produce a schedulable date.
 ///
-/// Returns a time in `from.location`, so the caller's chosen hour is the local
-/// wall-clock hour on both sides of a daylight-saving transition.
+/// Returns a time in `from.location` and keeps [hour] as the *local wall-clock*
+/// hour: the calendar is walked in UTC and each candidate rebuilt from calendar
+/// fields, so an autumn 25-hour day cannot slide the result to 12:00 or 14:00.
+///
+/// ## Spring-forward gaps are skipped, not absorbed
+///
+/// Egypt moves its clocks at midnight, so on that one date `hour: 0` is a
+/// wall-clock time that does not exist and `TZDateTime` resolves it forward to
+/// 01:00. Accepting that is worse than it looks: Android's repeat loop reads the
+/// hour off the anchor date it was originally handed, so a user who picked
+/// midnight in that window would get 01:00 *every week from then on*. A gap
+/// candidate is therefore passed over in favour of the following week — one
+/// missed delivery, once a year, in exchange for a recurrence that stays on the
+/// requested hour. If no clean candidate turns up, the shifted one is returned
+/// anyway, because a late alert still beats silence.
 tz.TZDateTime nextWeeklyInstance(
   tz.TZDateTime from, {
   required int weekday,
@@ -230,28 +305,69 @@ tz.TZDateTime nextWeeklyInstance(
   final int targetWeekday = weekday.clamp(DateTime.monday, DateTime.sunday);
   final int targetHour = hour.clamp(0, 23);
 
-  tz.TZDateTime candidate = tz.TZDateTime(
-    from.location,
-    from.year,
-    from.month,
-    from.day,
-    targetHour,
-  );
+  // Walked in UTC on purpose: adding 24 hours to a local midnight lands back on
+  // the same date when the day is 25 hours long.
+  DateTime date = DateTime.utc(from.year, from.month, from.day);
+  date = date.add(Duration(days: (targetWeekday - date.weekday) % 7));
 
-  // Seven steps is the worst case: today already matched but the hour passed.
-  for (int step = 0; step < 7; step++) {
-    if (candidate.weekday == targetWeekday && candidate.isAfter(from)) {
-      return candidate;
+  tz.TZDateTime? gapCandidate;
+
+  // Worst case is three tries: today's slot has already passed, and next week's
+  // falls inside a daylight-saving gap.
+  for (int week = 0; week < 3; week++) {
+    final tz.TZDateTime candidate = tz.TZDateTime(
+      from.location,
+      date.year,
+      date.month,
+      date.day,
+      targetHour,
+    );
+    if (candidate.isAfter(from)) {
+      if (_isRequestedWallClock(candidate, date.day, targetHour)) {
+        return candidate;
+      }
+      gapCandidate ??= candidate;
     }
-    candidate = _atHourOnDayAfter(candidate, targetHour);
+    date = date.add(const Duration(days: 7));
   }
-  return candidate;
+
+  // Unreachable: week 1 is always after `from`, so it either returned or filled
+  // `gapCandidate`. `date` is still on `targetWeekday`, so even this path obeys
+  // the contract above.
+  return gapCandidate ??
+      tz.TZDateTime(
+        from.location,
+        date.year,
+        date.month,
+        date.day,
+        targetHour,
+      );
 }
 
 /// The next moment at [hour] on day [dayOfMonth], strictly after [from].
 ///
 /// A [dayOfMonth] the month is too short for is pulled back to that month's
-/// last day, so 31 means "the 28th" in February rather than rolling into March.
+/// last day, so day 31 in February means 28 February rather than rolling into
+/// March. Spring-forward gaps are skipped in favour of the following month, for
+/// the reason [nextWeeklyInstance] spells out.
+///
+/// ## A day above 28 does not repeat the way it reads
+///
+/// The clamp only governs the *first* delivery. Android's repeat loop walks
+/// forward a day at a time until the day-of-month matches the day-of-month of
+/// the anchor date it was originally handed, and never re-derives it, so:
+///
+/// * anchored in a short month, the clamp becomes permanent — a "31st" schedule
+///   set up in February goes on firing on the 28th of every month;
+/// * anchored in a 31-day month, February has no matching day at all, so the
+///   loop walks straight past it and the alert lands roughly every *other*
+///   month.
+///
+/// Neither is "the last day of every month", and no argument to this function
+/// can make it so. A caller exposing a user-chosen day must therefore either
+/// restrict the choice to 1-28, or re-schedule on every app launch so the
+/// anchor is refreshed before it can drift. Task 11's month-start summary uses
+/// day 1, where none of this applies.
 tz.TZDateTime nextMonthlyInstance(
   tz.TZDateTime from, {
   required int dayOfMonth,
@@ -262,13 +378,12 @@ tz.TZDateTime nextMonthlyInstance(
 
   int year = from.year;
   int month = from.month;
+  tz.TZDateTime? gapCandidate;
 
-  // Two steps is the worst case: this month's slot has passed, so it is next
-  // month's. The third iteration exists only so a bug cannot loop forever.
+  // Worst case is three tries: this month's slot has passed, and next month's
+  // falls inside a daylight-saving gap.
   for (int step = 0; step < 3; step++) {
-    final int day = targetDay <= _daysInMonth(year, month)
-        ? targetDay
-        : _daysInMonth(year, month);
+    final int day = _dayInMonth(year, month, targetDay);
     final tz.TZDateTime candidate = tz.TZDateTime(
       from.location,
       year,
@@ -276,7 +391,10 @@ tz.TZDateTime nextMonthlyInstance(
       day,
       targetHour,
     );
-    if (candidate.isAfter(from)) return candidate;
+    if (candidate.isAfter(from)) {
+      if (_isRequestedWallClock(candidate, day, targetHour)) return candidate;
+      gapCandidate ??= candidate;
+    }
 
     month++;
     if (month > 12) {
@@ -284,7 +402,17 @@ tz.TZDateTime nextMonthlyInstance(
       year++;
     }
   }
-  return tz.TZDateTime(from.location, year, month, targetDay, targetHour);
+
+  // Unreachable, for the same reason as in [nextWeeklyInstance]. Clamped like
+  // every other path so it cannot contradict the contract above.
+  return gapCandidate ??
+      tz.TZDateTime(
+        from.location,
+        year,
+        month,
+        _dayInMonth(year, month, targetDay),
+        targetHour,
+      );
 }
 
 /// Best guess at the device's IANA time zone.
@@ -322,25 +450,18 @@ tz.Location resolveLocalLocation(DateTime now) {
   return offsetOnlyMatch ?? tz.UTC;
 }
 
-/// [from]'s calendar day plus one, rebuilt at [hour] in the same location.
+/// Whether [candidate] really is [hour] on day [day].
 ///
-/// The day is advanced in UTC on purpose. Adding 24 hours to a local time is
-/// wrong across a daylight-saving boundary — on a 25-hour day, midnight plus a
-/// day is 23:00 of the *same* date — and rebuilding from the calendar fields
-/// also keeps the wall-clock hour fixed instead of letting it drift by one.
-tz.TZDateTime _atHourOnDayAfter(tz.TZDateTime from, int hour) {
-  final DateTime nextDay = DateTime.utc(
-    from.year,
-    from.month,
-    from.day,
-  ).add(const Duration(days: 1));
-  return tz.TZDateTime(
-    from.location,
-    nextDay.year,
-    nextDay.month,
-    nextDay.day,
-    hour,
-  );
+/// It is not when the wall-clock time asked for does not exist — the hour a
+/// spring-forward skips — because `TZDateTime` resolves such a time forward to
+/// the next real instant instead of reporting the problem.
+bool _isRequestedWallClock(tz.TZDateTime candidate, int day, int hour) =>
+    candidate.hour == hour && candidate.day == day;
+
+/// [dayOfMonth], pulled back to the last day of that month if it overshoots.
+int _dayInMonth(int year, int month, int dayOfMonth) {
+  final int lastDay = _daysInMonth(year, month);
+  return dayOfMonth < lastDay ? dayOfMonth : lastDay;
 }
 
 /// Number of days in [month] of [year], leap years included.

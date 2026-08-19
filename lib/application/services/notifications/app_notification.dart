@@ -8,6 +8,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:equatable/equatable.dart';
+
 /// Android channel an alert belongs to.
 ///
 /// Separate channels let the user mute one category in system settings
@@ -44,7 +46,13 @@ enum NotificationChannelId {
 }
 
 /// One alert to deliver.
-class AppNotification {
+///
+/// A value type, equal by field: tests downstream assert on whole alerts
+/// (`expect(fake.shown.single, someExpectedNotification)`), and without
+/// [Equatable] that comparison would fall back to identity and pass only for
+/// the same `const` instance. Matches the 12 value objects in `lib/domain`,
+/// which all extend [Equatable] too.
+class AppNotification extends Equatable {
   /// Creates an alert.
   ///
   /// Pick [id] from the constants and helpers in this file rather than an
@@ -79,6 +87,14 @@ class AppNotification {
 
   /// Route to open when tapped, e.g. `/transactions/review`.
   final String? deepLink;
+
+  @override
+  List<Object?> get props => <Object?>[id, channel, title, body, deepLink];
+
+  /// Prints the fields rather than just the type name, so a failed
+  /// `expect(actual, expected)` in a downstream test says *which* field differs.
+  @override
+  bool get stringify => true;
 }
 
 // ---------------------------------------------------------------------------

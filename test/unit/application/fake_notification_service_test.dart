@@ -243,6 +243,134 @@ void main() {
     });
   });
 
+  group('AppNotification equality', () {
+    test('two separately constructed identical alerts are equal', () {
+      // Without Equatable this passes only for the same `const` instance, so a
+      // downstream test writing its expectation out by hand would fail on
+      // identity with a diff that says nothing.
+      final AppNotification first = AppNotification(
+        id: notificationIdForEnvelope('groceries'),
+        channel: NotificationChannelId.budgetAlerts,
+        title: 'Groceries is nearly spent',
+        body: '85% of the budget used',
+        deepLink: '/envelopes/groceries',
+      );
+      final AppNotification second = AppNotification(
+        id: notificationIdForEnvelope('groceries'),
+        channel: NotificationChannelId.budgetAlerts,
+        title: 'Groceries is nearly spent',
+        body: '85% of the budget used',
+        deepLink: '/envelopes/groceries',
+      );
+
+      expect(first, second);
+      expect(first.hashCode, second.hashCode);
+      expect(<AppNotification>{first, second}, hasLength(1));
+    });
+
+    test('a null deepLink is part of the value, not ignored', () {
+      const AppNotification withLink = AppNotification(
+        id: 1,
+        channel: NotificationChannelId.review,
+        title: 't',
+        body: 'b',
+        deepLink: '/transactions/review',
+      );
+      const AppNotification withoutLink = AppNotification(
+        id: 1,
+        channel: NotificationChannelId.review,
+        title: 't',
+        body: 'b',
+      );
+
+      expect(withLink, isNot(withoutLink));
+    });
+
+    test('every field participates in equality', () {
+      const AppNotification base = AppNotification(
+        id: 1,
+        channel: NotificationChannelId.review,
+        title: 't',
+        body: 'b',
+      );
+
+      expect(
+        base,
+        isNot(
+          const AppNotification(
+            id: 2,
+            channel: NotificationChannelId.review,
+            title: 't',
+            body: 'b',
+          ),
+        ),
+      );
+      expect(
+        base,
+        isNot(
+          const AppNotification(
+            id: 1,
+            channel: NotificationChannelId.income,
+            title: 't',
+            body: 'b',
+          ),
+        ),
+      );
+      expect(
+        base,
+        isNot(
+          const AppNotification(
+            id: 1,
+            channel: NotificationChannelId.review,
+            title: 'other',
+            body: 'b',
+          ),
+        ),
+      );
+      expect(
+        base,
+        isNot(
+          const AppNotification(
+            id: 1,
+            channel: NotificationChannelId.review,
+            title: 't',
+            body: 'other',
+          ),
+        ),
+      );
+    });
+
+    test('toString names the fields so a failed expect is readable', () {
+      const AppNotification alert = AppNotification(
+        id: 1001,
+        channel: NotificationChannelId.summaries,
+        title: 'Your week in numbers',
+        body: 'b',
+      );
+
+      expect(alert.toString(), contains('1001'));
+      expect(alert.toString(), contains('Your week in numbers'));
+    });
+
+    test('a recorded schedule compares by notification and timing', () async {
+      final FakeNotificationService service = FakeNotificationService();
+      await service.scheduleWeekly(weekly, weekday: DateTime.sunday, hour: 9);
+
+      expect(
+        service.scheduleCalls.single,
+        RecordedSchedule.weekly(weekly, weekday: DateTime.sunday, hour: 9),
+      );
+      expect(
+        service.scheduleCalls.single,
+        isNot(RecordedSchedule.weekly(weekly, weekday: DateTime.monday, hour: 9)),
+      );
+      expect(
+        service.scheduleCalls.single,
+        isNot(RecordedSchedule.monthly(weekly, dayOfMonth: 1, hour: 9)),
+      );
+    });
+  });
+
   group('NotificationChannelId', () {
     test('channel ids are unique and stable strings', () {
       expect(

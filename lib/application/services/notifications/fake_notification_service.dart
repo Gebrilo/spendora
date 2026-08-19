@@ -1,6 +1,8 @@
 /// In-memory [NotificationService] used by tests.
 library;
 
+import 'package:equatable/equatable.dart';
+
 import 'app_notification.dart';
 import 'notification_service.dart';
 
@@ -9,7 +11,10 @@ import 'notification_service.dart';
 ///
 /// [FakeNotificationService.scheduled] records only the notifications; this
 /// keeps the *when*, which is the whole substance of a scheduled summary.
-class RecordedSchedule {
+///
+/// Equal by field for the same reason [AppNotification] is: a Task 11 test
+/// should be able to write the expected schedule out in full.
+class RecordedSchedule extends Equatable {
   /// Records a weekly schedule.
   const RecordedSchedule.weekly(
     this.notification, {
@@ -38,6 +43,12 @@ class RecordedSchedule {
 
   /// Whether this came from [NotificationService.scheduleWeekly].
   bool get isWeekly => weekday != null;
+
+  @override
+  List<Object?> get props => <Object?>[notification, weekday, dayOfMonth, hour];
+
+  @override
+  bool get stringify => true;
 }
 
 /// A [NotificationService] that records calls instead of delivering them.
@@ -56,8 +67,11 @@ class RecordedSchedule {
 ///   what is reachable from `main()`, and nothing under `lib/` imports this
 ///   file — only tests do — so the class is tree-shaken out of the release
 ///   binary entirely rather than merely being dead weight inside it.
-/// * It is also directly useful for a debug-only manual trigger, which a file
-///   under `test/` could not be.
+///
+/// The tree-shaking argument is what makes this acceptable, so it comes with an
+/// invariant: nothing reachable from `main()` may import this file. Wiring the
+/// fake into a debug-only manual trigger would pull it into the release binary
+/// and the justification above would stop being true.
 ///
 /// Note that `test/test_utils/test_helpers.dart` sets the opposite precedent
 /// for widget helpers; the difference is that those have exactly one consumer

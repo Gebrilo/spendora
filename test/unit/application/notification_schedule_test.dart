@@ -99,35 +99,81 @@ void main() {
       expect(next.hour, 0);
     });
 
-    test('keeps the wall-clock hour and weekday on every day of a DST year',
-        () {
-      // Adding 24-hour Durations would slide the hour by one across Cairo's
-      // spring-forward and autumn-back transitions. This is the guard.
-      for (int day = 0; day < 400; day++) {
-        final tz.TZDateTime from = tz.TZDateTime(
-          cairo,
-          2026,
-          1,
-          1,
-          13,
-        ).add(Duration(days: day));
+    // Hour 0 is the case that matters and the case the first version of this
+    // test missed: Egypt moves its clocks at midnight, so on the spring-forward
+    // date 00:00 is a wall-clock time that does not exist. An hour-9 loop never
+    // touches the gap and therefore proved nothing about it.
+    // Cairo moves its clocks at midnight on the last Friday of April, so
+    // 2026-04-24 00:00 and 2027-04-30 00:00 are wall-clock times that do not
+    // exist. Friday is therefore the weekday that exercises the gap, and hour 0
+    // the hour: the first version of this test looped over Sunday at hour 9 and
+    // so proved nothing about either.
+    for (final int targetWeekday in <int>[DateTime.friday, DateTime.sunday]) {
+      for (final int targetHour in <int>[0, 1, 9, 23]) {
+        test(
+          'keeps wall-clock hour $targetHour on weekday $targetWeekday across '
+          'two DST years', () {
+            for (int day = 0; day < 760; day++) {
+              final tz.TZDateTime from = tz.TZDateTime(
+                cairo,
+                2026,
+                1,
+                1,
+                13,
+              ).add(Duration(days: day));
 
-        final tz.TZDateTime next = nextWeeklyInstance(
-          from,
-          weekday: DateTime.sunday,
-          hour: 9,
-        );
+              final tz.TZDateTime next = nextWeeklyInstance(
+                from,
+                weekday: targetWeekday,
+                hour: targetHour,
+              );
 
-        expect(next.hour, 9, reason: 'day $day gave $next');
-        expect(next.minute, 0, reason: 'day $day gave $next');
-        expect(next.weekday, DateTime.sunday, reason: 'day $day gave $next');
-        expect(next.isAfter(from), isTrue, reason: 'day $day gave $next');
-        expect(
-          next.difference(from).inDays,
-          lessThanOrEqualTo(7),
-          reason: 'day $day gave $next',
+              expect(next.hour, targetHour, reason: 'day $day gave $next');
+              expect(next.minute, 0, reason: 'day $day gave $next');
+              expect(next.weekday, targetWeekday, reason: 'day $day gave $next');
+              expect(next.isAfter(from), isTrue, reason: 'day $day gave $next');
+              // 14, not 7: a slot inside the spring-forward gap is deliberately
+              // passed over to the week after it.
+              expect(
+                next.difference(from).inDays,
+                lessThanOrEqualTo(14),
+                reason: 'day $day gave $next',
+              );
+            }
+          },
         );
       }
+    }
+
+    test('skips the Friday midnight that daylight saving deletes', () {
+      // Absorbing the gap would return 2026-04-24 01:00, and because Android
+      // reads the hour off the anchor date it was handed, that 01:00 would then
+      // repeat every week forever. Skipping to the next Friday costs one
+      // delivery, once a year, and keeps the recurrence on midnight.
+      final tz.TZDateTime from = tz.TZDateTime(cairo, 2026, 4, 17, 13);
+
+      final tz.TZDateTime next = nextWeeklyInstance(
+        from,
+        weekday: DateTime.friday,
+        hour: 0,
+      );
+
+      expect(next, tz.TZDateTime(cairo, 2026, 5, 1));
+      expect(next.hour, 0);
+    });
+
+    test('does not skip the Friday one hour past the gap', () {
+      // 01:00 exists on that date -- it is what midnight became -- so the
+      // skip must not be triggered by proximity to a transition.
+      final tz.TZDateTime from = tz.TZDateTime(cairo, 2026, 4, 17, 13);
+
+      final tz.TZDateTime next = nextWeeklyInstance(
+        from,
+        weekday: DateTime.friday,
+        hour: 1,
+      );
+
+      expect(next, tz.TZDateTime(cairo, 2026, 4, 24, 1));
     });
 
     test('works in a zone without daylight saving', () {
@@ -215,7 +261,10 @@ void main() {
 
     test('pulls day 31 back to the last day of a short month', () {
       // Rolling over into March instead would mean the user picked "the 31st"
-      // and got the 3rd.
+      // and got the 3rd. Note this governs only the *first* delivery: Android's
+      // repeat loop matches the day-of-month of whatever anchor it was handed,
+      // so an anchor of 28 February goes on firing on the 28th, and an anchor of
+      // the 31st walks straight past February. See nextMonthlyInstance.
       final tz.TZDateTime from = tz.TZDateTime(cairo, 2026, 1, 31, 12);
 
       final tz.TZDateTime next = nextMonthlyInstance(
@@ -263,18 +312,96 @@ void main() {
         }
       }
     });
+
+    test('skips the month whose chosen midnight daylight saving deletes', () {
+      // Day 24 at hour 0 lands exactly on Cairo's 2026 transition. Absorbing it
+      // would anchor the recurrence at 01:00 for good; skipping to May costs one
+      // month and keeps it at midnight. This is the price of the guarantee, and
+      // it is worth stating: a monthly gap costs a month, not a week.
+      final tz.TZDateTime from = tz.TZDateTime(cairo, 2026, 3, 24, 13);
+
+      final tz.TZDateTime next = nextMonthlyInstance(
+        from,
+        dayOfMonth: 24,
+        hour: 0,
+      );
+
+      expect(next, tz.TZDateTime(cairo, 2026, 5, 24));
+      expect(next.hour, 0);
+    });
+
+    test('keeps the chosen midnight for every start date around the gap', () {
+      for (int day = 1; day <= 31; day++) {
+        final tz.TZDateTime from = tz.TZDateTime(cairo, 2026, 3, day, 13);
+
+        final tz.TZDateTime next = nextMonthlyInstance(
+          from,
+          dayOfMonth: 24,
+          hour: 0,
+        );
+
+        expect(next.hour, 0, reason: 'from $from gave $next');
+        expect(next.day, 24, reason: 'from $from gave $next');
+        expect(next.isAfter(from), isTrue, reason: 'from $from gave $next');
+      }
+    });
+
+    test('every hour and every day of the month survives two years', () {
+      for (int hour = 0; hour < 24; hour++) {
+        for (int month = 1; month <= 12; month++) {
+          for (final int dayOfMonth in <int>[1, 24, 28]) {
+            for (final int year in <int>[2026, 2027]) {
+              final tz.TZDateTime from = tz.TZDateTime(
+                cairo,
+                year,
+                month,
+                10,
+                13,
+              );
+
+              final tz.TZDateTime next = nextMonthlyInstance(
+                from,
+                dayOfMonth: dayOfMonth,
+                hour: hour,
+              );
+
+              expect(
+                next.hour,
+                hour,
+                reason: '$year-$month day $dayOfMonth hour $hour gave $next',
+              );
+              expect(
+                next.day,
+                dayOfMonth,
+                reason: '$year-$month day $dayOfMonth hour $hour gave $next',
+              );
+            }
+          }
+        }
+      }
+    });
   });
 
   group('resolveLocalLocation', () {
-    test('matches a UTC DateTime by name', () {
-      final tz.Location location = resolveLocalLocation(
-        DateTime.utc(2026, 8, 19, 12),
-      );
+    test('resolves a UTC DateTime to a zone that is UTC all year', () {
+      // Not a step-1 name match, despite how it reads: the database has no
+      // 'UTC' key (tz.UTC.name is 'Etc/UTC'), so resolution actually happens on
+      // the abbreviation. Asserting only the offset at one instant would also be
+      // satisfied by any zone that happens to sit at +00:00 today, hence the
+      // check six months apart, across where a European DST rule would bite.
+      final DateTime instant = DateTime.utc(2026, 8, 19, 12);
 
+      final tz.Location location = resolveLocalLocation(instant);
+
+      expect(tz.TZDateTime.from(instant, location).timeZoneOffset, Duration.zero);
       expect(
-        tz.TZDateTime.from(DateTime.utc(2026, 8, 19, 12), location).hour,
-        12,
+        tz.TZDateTime.from(
+          DateTime.utc(2026, 1, 19, 12),
+          location,
+        ).timeZoneOffset,
+        Duration.zero,
       );
+      expect(tz.TZDateTime.from(instant, location).hour, 12);
     });
 
     test('returns a zone that agrees with the given offset', () {

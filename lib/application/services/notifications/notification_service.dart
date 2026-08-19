@@ -34,6 +34,11 @@ import 'app_notification.dart';
 /// on and sets the time zone the schedule calculations depend on. It is
 /// per-isolate state, so a background isolate has to call [init] again even
 /// though the UI isolate already did.
+///
+/// Getting that wrong is invisible at runtime rather than loud — Android
+/// discards a notification posted to a channel it has never been told about,
+/// and an unset time zone puts every schedule hours early — so the real
+/// implementation asserts on it in debug builds.
 abstract class NotificationService {
   /// Creates channels and initializes the plugin. Safe to call repeatedly.
   Future<void> init();
@@ -61,6 +66,12 @@ abstract class NotificationService {
   /// Schedules a repeating monthly alert on a given day of the month.
   ///
   /// [dayOfMonth] is 1-31 and [hour] is a 24-hour local hour.
+  ///
+  /// A [dayOfMonth] above 28 does not repeat the way it reads: the platform
+  /// matches the day-of-month of the anchor date it was handed, so such a
+  /// schedule either sticks at a clamped day or skips February outright. A
+  /// caller exposing a user-chosen day must restrict it to 1-28 or re-schedule
+  /// on every launch. See `nextMonthlyInstance` for the full account.
   Future<void> scheduleMonthly(
     AppNotification notification, {
     required int dayOfMonth,
