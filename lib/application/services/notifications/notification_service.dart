@@ -3,6 +3,17 @@ library;
 
 import 'app_notification.dart';
 
+/// Highest day of the month a repeating monthly alert can be pinned to.
+///
+/// Above this the schedule stops being monthly: the platform matches the
+/// day-of-month of the single anchor date it was handed, so a 29th, 30th or
+/// 31st either sticks at whatever day the anchor month could offer or skips
+/// February outright. `nextMonthlyInstance` documents the mechanics.
+///
+/// Callers that let the user pick a day should clamp to this. The real
+/// implementation asserts on it in debug builds.
+const int safeMonthlyDayOfMonth = 28;
+
 /// Delivers local notifications.
 ///
 /// Abstract so that everything upstream — the budget alert evaluator's
@@ -67,11 +78,12 @@ abstract class NotificationService {
   ///
   /// [dayOfMonth] is 1-31 and [hour] is a 24-hour local hour.
   ///
-  /// A [dayOfMonth] above 28 does not repeat the way it reads: the platform
-  /// matches the day-of-month of the anchor date it was handed, so such a
-  /// schedule either sticks at a clamped day or skips February outright. A
-  /// caller exposing a user-chosen day must restrict it to 1-28 or re-schedule
-  /// on every launch. See `nextMonthlyInstance` for the full account.
+  /// A [dayOfMonth] above [safeMonthlyDayOfMonth] does not repeat the way it
+  /// reads: the platform matches the day-of-month of the anchor date it was
+  /// handed, so such a schedule either sticks at a clamped day or skips
+  /// February outright. A caller exposing a user-chosen day must clamp it or
+  /// re-schedule on every launch. See `nextMonthlyInstance` for the full
+  /// account; the real implementation asserts on it in debug builds.
   Future<void> scheduleMonthly(
     AppNotification notification, {
     required int dayOfMonth,

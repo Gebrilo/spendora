@@ -1,5 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/application/services/notifications/app_notification.dart';
 import 'package:spendora/application/services/notifications/local_notification_service.dart';
+import 'package:spendora/application/services/notifications/notification_service.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -425,6 +428,213 @@ void main() {
       ]) {
         expect(resolveLocalLocation(instant).name, isNotEmpty);
       }
+    });
+  });
+  group('LocalNotificationService init guard', () {
+    const AppNotification alert = AppNotification(
+      id: weeklySummaryNotificationId,
+      channel: NotificationChannelId.summaries,
+      title: 'Your week in numbers',
+      body: 'Tap to see where the money went',
+    );
+
+    // Every delivery method asserts before it touches the plugin, so these need
+    // no platform channel. Both consequences of a missing init are silent in
+    // release -- Android drops a post to a channel it was never told about, and
+    // an unset tz.local schedules hours early -- so this assert is the only
+    // thing that will tell a Task 13 author their background isolate skipped it.
+    test('show asserts when init has not run', () {
+      final LocalNotificationService service = LocalNotificationService();
+
+      expect(service.isInitialized, isFalse);
+      expect(() => service.show(alert), throwsA(isA<AssertionError>()));
+    });
+
+    test('scheduleWeekly asserts when init has not run', () {
+      final LocalNotificationService service = LocalNotificationService();
+
+      expect(
+        () => service.scheduleWeekly(alert, weekday: DateTime.sunday, hour: 9),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
+    test('scheduleMonthly asserts when init has not run', () {
+      final LocalNotificationService service = LocalNotificationService();
+
+      expect(
+        () => service.scheduleMonthly(alert, dayOfMonth: 1, hour: 10),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
+    test('cancel asserts when init has not run', () {
+      final LocalNotificationService service = LocalNotificationService();
+
+      expect(
+        () => service.cancel(weeklySummaryNotificationId),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
+    test('the message names the method and both silent failure modes', () {
+      final LocalNotificationService service = LocalNotificationService();
+
+      expect(
+        () => service.show(alert),
+        throwsA(
+          isA<AssertionError>().having(
+            (AssertionError e) => e.message.toString(),
+            'message',
+            allOf(
+              contains('show'),
+              contains('init()'),
+              contains('Channels'),
+              contains('UTC'),
+            ),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('LocalNotificationService.init', () {
+    // Pretend to be a desktop host so init() skips the Android plugin calls and
+    // runs to completion. What is under test is the memoization and the retry,
+    // not the platform work.
+    setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.windows);
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    test('completes and reports itself initialized', () async {
+      final LocalNotificationService service = LocalNotificationService(
+        now: () => DateTime.utc(2026, 8, 19, 12),
+      );
+
+      await service.init();
+
+      expect(service.isInitialized, isTrue);
+    });
+
+    test('is safe to call repeatedly, including concurrently', () async {
+      int clockCalls = 0;
+      final LocalNotificationService service = LocalNotificationService(
+        now: () {
+          clockCalls++;
+          return DateTime.utc(2026, 8, 19, 12);
+        },
+      );
+
+      await Future.wait<void>(<Future<void>>[
+        service.init(),
+        service.init(),
+        service.init(),
+      ]);
+      await service.init();
+
+      // Three overlapping callers share one run and the fourth short-circuits
+      // on the flag. Without the shared future each would have redone the work.
+      expect(clockCalls, 1);
+      expect(service.isInitialized, isTrue);
+    });
+
+    test('a failed init can be retried rather than cached forever', () async {
+      // The failure is injected through the clock because init reads it before
+      // its first await -- the case that would re-poison the field if the cached
+      // future were cleared from inside _init rather than after awaiting it.
+      int clockCalls = 0;
+      final LocalNotificationService service = LocalNotificationService(
+        now: () {
+          clockCalls++;
+          if (clockCalls == 1) throw StateError('clock unavailable');
+          return DateTime.utc(2026, 8, 19, 12);
+        },
+      );
+
+      await expectLater(service.init(), throwsStateError);
+      expect(
+        service.isInitialized,
+        isFalse,
+        reason: 'a failed init must not claim success',
+      );
+
+      await service.init();
+
+      expect(
+        service.isInitialized,
+        isTrue,
+        reason: 'the rejected future must not have been cached',
+      );
+      expect(clockCalls, 2);
+    });
+
+    test('a repeated failure is reported to each caller', () async {
+      final LocalNotificationService service = LocalNotificationService(
+        now: () => throw StateError('clock unavailable'),
+      );
+
+      await expectLater(service.init(), throwsStateError);
+      await expectLater(service.init(), throwsStateError);
+
+      expect(service.isInitialized, isFalse);
+    });
+  });
+
+  group('scheduleMonthly day-of-month guard', () {
+    const AppNotification alert = AppNotification(
+      id: monthStartSummaryNotificationId,
+      channel: NotificationChannelId.summaries,
+      title: 'A new month',
+      body: 'Time to fund your envelopes',
+    );
+
+    setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.windows);
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    Future<LocalNotificationService> initialized() async {
+      final LocalNotificationService service = LocalNotificationService(
+        now: () => DateTime.utc(2026, 8, 19, 12),
+      );
+      await service.init();
+      return service;
+    }
+
+    test('refuses a day that cannot repeat monthly', () async {
+      final LocalNotificationService service = await initialized();
+
+      for (final int dayOfMonth in <int>[29, 30, 31]) {
+        expect(
+          () =>
+              service.scheduleMonthly(alert, dayOfMonth: dayOfMonth, hour: 10),
+          throwsA(
+            isA<AssertionError>().having(
+              (AssertionError e) => e.message.toString(),
+              'message',
+              allOf(contains('$dayOfMonth'), contains('February')),
+            ),
+          ),
+          reason: 'day $dayOfMonth should have been refused',
+        );
+      }
+    });
+
+    test('accepts every day up to the safe maximum', () async {
+      final LocalNotificationService service = await initialized();
+
+      // The call goes on to reach the plugin, which has no platform channel
+      // here, so it fails for an unrelated reason. Asserting the failure is
+      // *not* an AssertionError is what proves the guard let it through, and
+      // would catch the guard being accidentally inverted.
+      for (final int dayOfMonth in <int>[1, 15, safeMonthlyDayOfMonth]) {
+        await expectLater(
+          service.scheduleMonthly(alert, dayOfMonth: dayOfMonth, hour: 10),
+          throwsA(isNot(isA<AssertionError>())),
+          reason: 'day $dayOfMonth should have been allowed',
+        );
+      }
+    });
+
+    test('the safe maximum is 28, the length of the shortest month', () {
+      expect(safeMonthlyDayOfMonth, 28);
     });
   });
 }

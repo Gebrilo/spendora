@@ -73,18 +73,38 @@ class LocalNotificationService implements NotificationService {
   bool get isInitialized => _initialized;
 
   @override
-  Future<void> init() {
-    if (_initialized) return Future<void>.value();
+  Future<void> init() async {
+    if (_initialized) return;
+
     // Two overlapping callers must await the *same* work rather than both slip
     // past a plain boolean guard and run it twice. Duplicate channel creation
     // would be harmless here, but that `_x ??= await _init()` shape is the one
     // that left the encrypted database undecryptable earlier today, and "safe
     // to call repeatedly" ought to mean concurrently too.
-    return _initInFlight ??= _init();
+    _initInFlight ??= _init();
+
+    try {
+      await _initInFlight;
+      _initialized = true;
+    } catch (_) {
+      // Don't cache the failure -- let a later caller retry. A rejected future
+      // left in this field would be handed to every subsequent caller, so a
+      // single transient failure would make initialization permanently
+      // impossible, and every further await of it is another unhandled error.
+      //
+      // The clear sits after an await on purpose. Doing it inside `_init` would
+      // run *before* `_initInFlight ??= _init()` finished assigning whenever
+      // `_init` throws ahead of its own first await -- which is exactly what a
+      // failing clock does -- and would re-poison the field.
+      _initInFlight = null;
+      rethrow;
+    }
   }
 
+  /// The actual initialization. [init] owns both `_initialized` and
+  /// `_initInFlight`, so the two can never disagree about whether this
+  /// succeeded.
   Future<void> _init() async {
-
     // Before any scheduling: zonedSchedule takes a TZDateTime, and until a
     // local location is set `tz.local` is Etc/UTC, which would fire the weekly
     // summary two or three hours off in Egypt.
@@ -122,8 +142,6 @@ class LocalNotificationService implements NotificationService {
         );
       }
     }
-
-    _initialized = true;
   }
 
   @override
@@ -198,6 +216,24 @@ class LocalNotificationService implements NotificationService {
     required int hour,
   }) {
     _assertInitialized('scheduleMonthly');
+    // Debug-only, and deliberately stricter than the 1-31 the interface
+    // accepts. A day above 28 does not repeat monthly at all (see
+    // [nextMonthlyInstance]), and the only caller today uses day 1, so the
+    // realistic way this argument goes above 28 is a settings screen handing
+    // over whatever the user picked. Whoever eventually builds the
+    // re-schedule-on-every-launch machinery that *does* make 29-31 work will
+    // trip this on their first debug run, read why, and relax it on purpose --
+    // which is the conversation worth forcing. A dartdoc paragraph does not
+    // force it, as this review found.
+    assert(
+      dayOfMonth <= safeMonthlyDayOfMonth,
+      'scheduleMonthly(dayOfMonth: $dayOfMonth) will not repeat monthly. '
+      'Android matches the day-of-month of this one anchor date forever, so a '
+      'day above $safeMonthlyDayOfMonth either sticks at a clamped day or '
+      'skips February entirely. Restrict the choice to '
+      '1-$safeMonthlyDayOfMonth, or re-schedule on every launch and relax '
+      'this assert deliberately.',
+    );
     return _plugin.zonedSchedule(
       id: notification.id,
       title: notification.title,
