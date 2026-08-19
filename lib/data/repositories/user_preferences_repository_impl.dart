@@ -37,22 +37,28 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
     return _fromRow(rows.first);
   }
 
+  /// Persists [preferences] and returns exactly what was stored.
+  ///
+  /// `envelope_warn_percent` carries no CHECK constraint, so the write is
+  /// normalised first. The normalised entity — not the argument — is returned,
+  /// so the caller can never be handed a value that disagrees with the row.
   @override
   Future<UserPreferences> update(UserPreferences preferences) async {
     final db = await _db;
+    final stored = preferences.normalized();
     final changed = await db.update(
       _table,
-      _toRow(preferences),
+      _toRow(stored),
       where: 'id = ?',
       whereArgs: [1],
     );
 
     if (changed == 0) {
-      await db.insert(_table, {'id': 1, ..._toRow(preferences)});
+      await db.insert(_table, {'id': 1, ..._toRow(stored)});
     }
 
     _notify();
-    return preferences;
+    return stored;
   }
 
   @override
@@ -80,6 +86,8 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
     });
   }
 
+  /// Serialisation only — every key is written verbatim. Range enforcement
+  /// belongs to [UserPreferences.normalized], which [update] applies first.
   Map<String, Object?> _toRow(UserPreferences preferences) => {
         'preferred_currency': preferences.preferredCurrency.code,
         'locale': preferences.locale,
@@ -96,15 +104,17 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
         'notify_salary': preferences.notifySalary ? 1 : 0,
         'notify_summary': preferences.notifySummary ? 1 : 0,
         'notify_needs_review': preferences.notifyNeedsReview ? 1 : 0,
-        // The column carries no CHECK constraint, so this write boundary is
-        // what keeps the stored threshold inside the supported range.
-        'envelope_warn_percent': preferences.envelopeWarnPercent.clamp(
-          UserPreferences.minEnvelopeWarnPercent,
-          UserPreferences.maxEnvelopeWarnPercent,
-        ),
+        'envelope_warn_percent': preferences.envelopeWarnPercent,
         'updated_at': preferences.updatedAt.toIso8601String(),
       };
 
+  /// Deserialisation only. The per-column fallbacks below duplicate
+  /// [UserPreferences.defaults] — see that factory for the full list of places
+  /// these values are restated.
+  ///
+  /// Deliberately does not clamp `envelope_warn_percent`: an out-of-range row
+  /// is surfaced as-is so it stays diagnosable, and the fallback covers only a
+  /// NULL column, not a stored `0` or `100`. The next write normalises it.
   UserPreferences _fromRow(Map<String, Object?> row) {
     final updatedAt = row['updated_at'] as String?;
 

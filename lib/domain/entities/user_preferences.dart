@@ -82,10 +82,19 @@ class UserPreferences extends Equatable {
 
   /// Creates default preferences.
   ///
-  /// These values are mirrored by SQL `DEFAULT` clauses in three other places
-  /// that must stay in agreement: `DatabaseProvider._onCreate`, the
-  /// `ALTER TABLE` statements in `data/datasources/migrations.dart`, and the
-  /// `UPDATE user_preferences` inside `DatabaseProvider.deleteAllData`.
+  /// These values are restated in four other places that must stay in
+  /// agreement:
+  ///
+  ///  1. the SQL `DEFAULT` clauses in `DatabaseProvider._onCreate`;
+  ///  2. the `DEFAULT` clauses on the `ALTER TABLE` statements in
+  ///     `data/datasources/migrations.dart`;
+  ///  3. the `UPDATE user_preferences ... SET` statement in
+  ///     `DatabaseProvider.deleteAllData` (assignments, not defaults);
+  ///  4. the per-column fallbacks in
+  ///     `UserPreferencesRepositoryImpl._fromRow`, which stand in when a
+  ///     column reads back NULL.
+  ///
+  /// Change one, change all five.
   factory UserPreferences.defaults() {
     return UserPreferences(
       updatedAt: DateTime.now(),
@@ -97,6 +106,10 @@ class UserPreferences extends Equatable {
   /// Passing `displayName: null` leaves the current name in place, since null
   /// is indistinguishable from "not supplied". Pass `clearDisplayName: true`
   /// to actually erase it.
+  ///
+  /// This replaces fields verbatim and does not enforce ranges; call
+  /// [normalized] (or go through a repository write, which does it for you) to
+  /// bring a value such as `envelopeWarnPercent: 200` back into range.
   UserPreferences copyWith({
     Currency? preferredCurrency,
     String? locale,
@@ -115,6 +128,12 @@ class UserPreferences extends Equatable {
     bool? notifyNeedsReview,
     int? envelopeWarnPercent,
   }) {
+    assert(
+      !(clearDisplayName && displayName != null),
+      'clearDisplayName takes precedence, so the displayName passed alongside '
+      'it would be dropped. Pass one or the other.',
+    );
+
     return UserPreferences(
       preferredCurrency: preferredCurrency ?? this.preferredCurrency,
       locale: locale ?? this.locale,
@@ -134,6 +153,50 @@ class UserPreferences extends Equatable {
       notifyNeedsReview: notifyNeedsReview ?? this.notifyNeedsReview,
       envelopeWarnPercent: envelopeWarnPercent ?? this.envelopeWarnPercent,
       updatedAt: DateTime.now(),
+    );
+  }
+
+  /// Whether [envelopeWarnPercent] sits inside the supported range.
+  ///
+  /// An instance can legitimately report false: a row written by an older
+  /// build, or edited by hand, is read back verbatim so the bad value stays
+  /// diagnosable instead of being silently rewritten on every read.
+  bool get hasValidEnvelopeWarnPercent =>
+      envelopeWarnPercent >= minEnvelopeWarnPercent &&
+      envelopeWarnPercent <= maxEnvelopeWarnPercent;
+
+  /// Returns an instance with every field forced inside its supported range.
+  ///
+  /// This is the single enforcement point for the [envelopeWarnPercent]
+  /// invariant, and repository writes apply it so the row that lands in the
+  /// database and the entity handed back to the caller are the same thing.
+  /// Returns `this` unchanged when nothing needs correcting.
+  ///
+  /// Unlike [copyWith] this preserves [updatedAt]: normalising is a repair of
+  /// the value being written, not an edit the user made.
+  UserPreferences normalized() {
+    if (hasValidEnvelopeWarnPercent) return this;
+
+    return UserPreferences(
+      preferredCurrency: preferredCurrency,
+      locale: locale,
+      firstDayOfBudgetMonth: firstDayOfBudgetMonth,
+      biometricLockEnabled: biometricLockEnabled,
+      requireAuthOnOpen: requireAuthOnOpen,
+      hideAmountsInAppSwitcher: hideAmountsInAppSwitcher,
+      genericNotifications: genericNotifications,
+      onboardingCompleted: onboardingCompleted,
+      themeMode: themeMode,
+      displayName: displayName,
+      notifyEnvelopeThreshold: notifyEnvelopeThreshold,
+      notifySalary: notifySalary,
+      notifySummary: notifySummary,
+      notifyNeedsReview: notifyNeedsReview,
+      envelopeWarnPercent: envelopeWarnPercent.clamp(
+        minEnvelopeWarnPercent,
+        maxEnvelopeWarnPercent,
+      ),
+      updatedAt: updatedAt,
     );
   }
 

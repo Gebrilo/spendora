@@ -66,8 +66,11 @@ class PreferencesActions {
   Future<void> setNotifyNeedsReview({required bool enabled}) =>
       _apply((current) => current.copyWith(notifyNeedsReview: enabled));
 
-  /// Sets the envelope warning threshold, clamped to the supported range so a
-  /// stray slider or test value cannot persist a useless threshold.
+  /// Sets the envelope warning threshold, clamped to the supported range.
+  ///
+  /// Clamping here rather than rejecting keeps a stray slider or deep-linked
+  /// value usable; the repository normalises again as a backstop, so this is
+  /// about what the UI reads back, not about correctness of the stored row.
   Future<void> setEnvelopeWarnPercent(int percent) => _apply(
         (current) => current.copyWith(
           envelopeWarnPercent: percent.clamp(
