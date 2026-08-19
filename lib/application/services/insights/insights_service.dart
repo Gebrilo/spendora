@@ -1,0 +1,373 @@
+import '../../../domain/entities/transaction.dart';
+import '../../../domain/enums/transaction_type.dart';
+import '../../../domain/repositories/transaction_repository.dart';
+import '../../../domain/repositories/envelope_repository.dart';
+import '../../../domain/value_objects/money.dart';
+import '../../../domain/value_objects/entity_id.dart';
+import '../../../domain/enums/currency.dart';
+
+/// Service for calculating financial insights and summaries.
+class InsightsService {
+  final TransactionRepository _transactionRepository;
+  final EnvelopeRepository _envelopeRepository;
+
+  InsightsService({
+    required TransactionRepository transactionRepository,
+    required EnvelopeRepository envelopeRepository,
+  })  : _transactionRepository = transactionRepository,
+        _envelopeRepository = envelopeRepository;
+
+  /// Gets spending summary for a date range.
+  Future<SpendingSummary> getSpendingSummary({
+    required DateTime startDate,
+    required DateTime endDate,
+    Currency currency = Currency.egp,
+  }) async {
+    final transactions = await _transactionRepository.getByDateRange(
+      startDate,
+      endDate,
+    );
+
+    var totalIncome = Money.zero(currency);
+    var totalExpenses = Money.zero(currency);
+    var totalSavings = Money.zero(currency);
+
+    for (final tx in transactions) {
+      switch (tx.transactionType) {
+        case TransactionType.income:
+          totalIncome = totalIncome + tx.amount;
+          break;
+        case TransactionType.purchase:
+        case TransactionType.bankFee:
+        case TransactionType.cashExpense:
+          totalExpenses = totalExpenses + tx.amount.abs;
+          break;
+        case TransactionType.atmWithdrawal:
+          // ATM is a transfer, not an expense
+          break;
+        case TransactionType.transfer:
+          // Check if it's to a savings account
+          // For now, count outgoing transfers as potential savings
+          break;
+        case TransactionType.refund:
+          // Refunds reduce expenses
+          totalExpenses = totalExpenses - tx.amount.abs;
+          break;
+        case TransactionType.adjustment:
+        case TransactionType.unknown:
+          // Neutral transactions don't affect income or expenses
+          break;
+      }
+    }
+
+    final netCashFlow = totalIncome - totalExpenses;
+    final savingsRate = totalIncome.minorUnits > 0
+        ? (netCashFlow.minorUnits / totalIncome.minorUnits * 100)
+            .clamp(0, 100)
+            .toDouble()
+        : 0.0;
+
+    return SpendingSummary(
+      totalIncome: totalIncome,
+      totalExpenses: totalExpenses,
+      netCashFlow: netCashFlow,
+      savingsRate: savingsRate,
+      transactionCount: transactions.length,
+      periodStart: startDate,
+      periodEnd: endDate,
+    );
+  }
+
+  /// Gets spending breakdown by envelope.
+  Future<List<EnvelopeSpending>> getEnvelopeBreakdown({
+    required DateTime startDate,
+    required DateTime endDate,
+    required BudgetPeriodId periodId,
+  }) async {
+    final envelopes = await _envelopeRepository.getByBudgetPeriod(periodId);
+    final transactions = await _transactionRepository.getByDateRange(
+      startDate,
+      endDate,
+    );
+
+    // Group spending by envelope
+    final spendingByEnvelope = <EnvelopeId, int>{};
+    var uncategorizedAmount = 0;
+
+    for (final tx in transactions) {
+      if (tx.transactionType == TransactionType.purchase ||
+          tx.transactionType == TransactionType.cashExpense ||
+          tx.transactionType == TransactionType.bankFee) {
+        if (tx.envelopeId != null) {
+          spendingByEnvelope[tx.envelopeId!] =
+              (spendingByEnvelope[tx.envelopeId!] ?? 0) + tx.amount.minorUnits.abs();
+        } else {
+          uncategorizedAmount += tx.amount.minorUnits.abs();
+        }
+      }
+    }
+
+    // Calculate total for percentages
+    final totalSpending = spendingByEnvelope.values.fold<int>(0, (a, b) => a + b) +
+        uncategorizedAmount;
+
+    // Build result list
+    final result = <EnvelopeSpending>[];
+
+    for (final envelope in envelopes) {
+      final spent = spendingByEnvelope[envelope.id] ?? 0;
+      final percentage = totalSpending > 0 ? (spent / totalSpending * 100) : 0.0;
+
+      result.add(EnvelopeSpending(
+        envelopeId: envelope.id,
+        envelopeName: envelope.name,
+        amountSpent: Money.fromMinorUnits(spent, Currency.egp),
+        budgetAmount: envelope.allocatedAmount,
+        percentage: percentage,
+        color: _getEnvelopeColor(envelope.name),
+      ));
+    }
+
+    // Add uncategorized if any
+    if (uncategorizedAmount > 0) {
+      result.add(EnvelopeSpending(
+        envelopeId: null,
+        envelopeName: 'Uncategorized',
+        amountSpent: Money.fromMinorUnits(uncategorizedAmount, Currency.egp),
+        budgetAmount: Money.zero(Currency.egp),
+        percentage: totalSpending > 0 ? (uncategorizedAmount / totalSpending * 100) : 0.0,
+        color: 0xFF9E9E9E, // Grey
+      ));
+    }
+
+    // Sort by amount descending
+    result.sort((a, b) => b.amountSpent.compareTo(a.amountSpent));
+
+    return result;
+  }
+
+  /// Gets top merchants by spending.
+  Future<List<MerchantSpending>> getTopMerchants({
+    required DateTime startDate,
+    required DateTime endDate,
+    int limit = 10,
+  }) async {
+    final transactions = await _transactionRepository.getByDateRange(
+      startDate,
+      endDate,
+    );
+
+    // Group by merchant
+    final merchantSpending = <String, MerchantData>{};
+
+    for (final tx in transactions) {
+      if (tx.transactionType == TransactionType.purchase ||
+          tx.transactionType == TransactionType.cashExpense) {
+        final merchantName = tx.merchantNormalized ?? tx.merchantRaw ?? 'Unknown';
+
+        if (merchantSpending.containsKey(merchantName)) {
+          final existing = merchantSpending[merchantName]!;
+          merchantSpending[merchantName] = MerchantData(
+            totalAmount: existing.totalAmount + tx.amount.minorUnits.abs(),
+            transactionCount: existing.transactionCount + 1,
+          );
+        } else {
+          merchantSpending[merchantName] = MerchantData(
+            totalAmount: tx.amount.minorUnits.abs(),
+            transactionCount: 1,
+          );
+        }
+      }
+    }
+
+    // Convert to list and sort
+    final result = merchantSpending.entries
+        .map((e) => MerchantSpending(
+              merchantName: e.key,
+              totalAmount: Money.fromMinorUnits(e.value.totalAmount, Currency.egp),
+              transactionCount: e.value.transactionCount,
+            ))
+        .toList()
+      ..sort((a, b) => b.totalAmount.compareTo(a.totalAmount));
+
+    return result.take(limit).toList();
+  }
+
+  /// Gets monthly spending trend.
+  Future<List<MonthlyTrend>> getMonthlyTrend({
+    int monthsBack = 6,
+    Currency currency = Currency.egp,
+  }) async {
+    final now = DateTime.now();
+    final result = <MonthlyTrend>[];
+
+    for (var i = monthsBack - 1; i >= 0; i--) {
+      final month = DateTime(now.year, now.month - i, 1);
+      final startDate = month;
+      final endDate = DateTime(month.year, month.month + 1, 0, 23, 59, 59);
+
+      final summary = await getSpendingSummary(
+        startDate: startDate,
+        endDate: endDate,
+        currency: currency,
+      );
+
+      result.add(MonthlyTrend(
+        month: month,
+        income: summary.totalIncome,
+        expenses: summary.totalExpenses,
+        netCashFlow: summary.netCashFlow,
+      ));
+    }
+
+    return result;
+  }
+
+  /// Gets a color for an envelope based on its name.
+  int _getEnvelopeColor(String name) {
+    // Predefined colors for common categories
+    final colorMap = {
+      'groceries': 0xFF4CAF50,
+      'food': 0xFF4CAF50,
+      'fuel': 0xFFFF9800,
+      'gas': 0xFFFF9800,
+      'transportation': 0xFFFF9800,
+      'dining': 0xFFF44336,
+      'restaurants': 0xFFF44336,
+      'bills': 0xFF2196F3,
+      'utilities': 0xFF2196F3,
+      'home': 0xFF9C27B0,
+      'rent': 0xFF9C27B0,
+      'car': 0xFF607D8B,
+      'family': 0xFFE91E63,
+      'medical': 0xFF00BCD4,
+      'health': 0xFF00BCD4,
+      'shopping': 0xFF673AB7,
+      'entertainment': 0xFFFF5722,
+      'emergency': 0xFFf44336,
+      'savings': 0xFF8BC34A,
+    };
+
+    final lowerName = name.toLowerCase();
+    for (final entry in colorMap.entries) {
+      if (lowerName.contains(entry.key)) {
+        return entry.value;
+      }
+    }
+
+    // Generate consistent color from name hash
+    const fallbackColors = <int>[
+      0xFF4CAF50, 0xFF2196F3, 0xFFFF9800, 0xFFF44336, 0xFF9C27B0,
+      0xFF00BCD4, 0xFFE91E63, 0xFF8BC34A, 0xFFFF5722, 0xFF607D8B,
+    ];
+    return fallbackColors[name.hashCode.abs() % fallbackColors.length];
+  }
+}
+
+/// Helper class for merchant aggregation.
+class MerchantData {
+  final int totalAmount;
+  final int transactionCount;
+
+  const MerchantData({
+    required this.totalAmount,
+    required this.transactionCount,
+  });
+}
+
+/// Summary of spending for a period.
+class SpendingSummary {
+  final Money totalIncome;
+  final Money totalExpenses;
+  final Money netCashFlow;
+  final double savingsRate;
+  final int transactionCount;
+  final DateTime periodStart;
+  final DateTime periodEnd;
+
+  const SpendingSummary({
+    required this.totalIncome,
+    required this.totalExpenses,
+    required this.netCashFlow,
+    required this.savingsRate,
+    required this.transactionCount,
+    required this.periodStart,
+    required this.periodEnd,
+  });
+
+  /// Whether user spent more than they earned.
+  bool get isOverspending => netCashFlow.isNegative;
+
+  /// Formatted savings rate as percentage string.
+  String get formattedSavingsRate => '${savingsRate.toStringAsFixed(0)}%';
+}
+
+/// Spending breakdown for a single envelope.
+class EnvelopeSpending {
+  final EnvelopeId? envelopeId;
+  final String envelopeName;
+  final Money amountSpent;
+  final Money budgetAmount;
+  final double percentage;
+  final int color;
+
+  const EnvelopeSpending({
+    required this.envelopeId,
+    required this.envelopeName,
+    required this.amountSpent,
+    required this.budgetAmount,
+    required this.percentage,
+    required this.color,
+  });
+
+  /// Budget utilization as percentage (0-100+).
+  double get utilizationPercent {
+    if (budgetAmount.minorUnits == 0) return 0;
+    return (amountSpent.minorUnits / budgetAmount.minorUnits * 100);
+  }
+
+  /// Whether spending exceeds budget.
+  bool get isOverBudget => amountSpent > budgetAmount && budgetAmount.minorUnits > 0;
+}
+
+/// Spending at a specific merchant.
+class MerchantSpending {
+  final String merchantName;
+  final Money totalAmount;
+  final int transactionCount;
+
+  const MerchantSpending({
+    required this.merchantName,
+    required this.totalAmount,
+    required this.transactionCount,
+  });
+}
+
+/// Monthly income/expense trend data point.
+class MonthlyTrend {
+  final DateTime month;
+  final Money income;
+  final Money expenses;
+  final Money netCashFlow;
+
+  const MonthlyTrend({
+    required this.month,
+    required this.income,
+    required this.expenses,
+    required this.netCashFlow,
+  });
+
+  /// Month name (e.g., "Jan", "Feb").
+  String get monthName {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return months[month.month - 1];
+  }
+
+  /// Full month name with year.
+  String get fullMonthName {
+    const months = ['January', 'February', 'March', 'April', 'May', 'June',
+                    'July', 'August', 'September', 'October', 'November', 'December'];
+    return '${months[month.month - 1]} ${month.year}';
+  }
+}

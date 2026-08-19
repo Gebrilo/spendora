@@ -1,0 +1,385 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
+
+/// Thrown when an encrypted database exists on disk but its encryption key
+/// cannot be retrieved from secure storage.
+///
+/// This is deliberately fatal rather than silently recoverable: generating a
+/// replacement key would leave every existing transaction permanently
+/// unreadable while the app reported an empty budget.
+class DatabaseKeyUnavailableException implements Exception {
+  final String message;
+
+  const DatabaseKeyUnavailableException(this.message);
+
+  @override
+  String toString() => 'DatabaseKeyUnavailableException: $message';
+}
+
+/// Provides encrypted database access.
+///
+/// Uses SQLCipher for database encryption with keys stored in
+/// platform secure storage (Android Keystore / iOS Keychain).
+class DatabaseProvider {
+  static const String _databaseName = 'spendora.db';
+  static const int _databaseVersion = 1;
+  static const String _encryptionKeyKey = 'db_encryption_key';
+
+  static DatabaseProvider? _instance;
+  static Database? _database;
+  static Future<Database>? _opening;
+
+  final FlutterSecureStorage _secureStorage;
+
+  DatabaseProvider._({FlutterSecureStorage? secureStorage})
+      : _secureStorage = secureStorage ?? const FlutterSecureStorage(
+          aOptions: AndroidOptions(
+            // encryptedSharedPreferences (androidx.security) is deliberately
+            // NOT used: with it enabled the key could not be read back on the
+            // second launch, so a replacement was generated and the existing
+            // database became undecryptable. The default path wraps the AES
+            // key with an Android Keystore RSA key instead.
+            //
+            // resetOnError must stay false. When true, a failed read deletes
+            // the stored value and returns null, which is the worst possible
+            // behaviour for a database key.
+            resetOnError: false,
+          ),
+          iOptions: IOSOptions(
+            accessibility: KeychainAccessibility.first_unlock_this_device,
+          ),
+        );
+
+  /// Gets the singleton instance.
+  static DatabaseProvider get instance {
+    _instance ??= DatabaseProvider._();
+    return _instance!;
+  }
+
+  /// Gets the database instance, initializing if needed.
+  Future<Database> get database async {
+    final opened = _database;
+    if (opened != null) return opened;
+
+    // Memoize the in-flight future, not just the result.
+    //
+    // `_database ??= await _initDatabase()` is not concurrency safe: the await
+    // suspends between the null check and the assignment, so the several
+    // repositories that all request the database during startup each ran a
+    // full initialization. On a first run that meant each one generated its
+    // own encryption key and wrote it to secure storage — the last write won,
+    // but the database file had been created with a different key. Everything
+    // worked until the next launch, which then could not decrypt it.
+    _opening ??= _initDatabase();
+
+    try {
+      final db = await _opening!;
+      _database = db;
+      return db;
+    } catch (_) {
+      // Don't cache the failure — let a later caller retry.
+      _opening = null;
+      rethrow;
+    }
+  }
+
+  /// Initializes the encrypted database.
+  Future<Database> _initDatabase() async {
+    final documentsDirectory = await getApplicationDocumentsDirectory();
+    final path = join(documentsDirectory.path, _databaseName);
+
+    // Whether a database is already on disk decides whether a missing key is
+    // a first run or data loss.
+    final databaseExists = await File(path).exists();
+    final encryptionKey = await _getOrCreateEncryptionKey(
+      databaseExists: databaseExists,
+    );
+
+    return openDatabase(
+      path,
+      version: _databaseVersion,
+      password: encryptionKey,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+      onOpen: _onOpen,
+    );
+  }
+
+  /// Returns the stored key, or creates one on a genuine first run.
+  ///
+  /// Throws [DatabaseKeyUnavailableException] when a database file already
+  /// exists but no key can be read. Minting a fresh key in that situation
+  /// orphans the existing data, which previously happened on every restart
+  /// and presented as an empty budget rather than an error.
+  Future<String> _getOrCreateEncryptionKey({
+    required bool databaseExists,
+  }) async {
+    final existing = await _secureStorage.read(key: _encryptionKeyKey);
+
+    if (existing != null) {
+      debugPrint('DatabaseProvider: encryption key read from secure storage');
+      return existing;
+    }
+
+    if (databaseExists) {
+      throw const DatabaseKeyUnavailableException(
+        'An encrypted database exists but its key is missing from secure '
+        'storage. Refusing to generate a replacement, which would make the '
+        'existing data permanently unreadable.',
+      );
+    }
+
+    debugPrint('DatabaseProvider: no key and no database — first run, '
+        'generating a new encryption key');
+    final key = _generateSecureKey();
+    await _secureStorage.write(key: _encryptionKeyKey, value: key);
+    return key;
+  }
+
+  /// Generates a 256-bit cryptographically secure key.
+  String _generateSecureKey() {
+    final random = Random.secure();
+    final values = List<int>.generate(32, (_) => random.nextInt(256));
+    return base64Url.encode(values);
+  }
+
+  /// Creates the database schema.
+  Future<void> _onCreate(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE accounts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        institution TEXT,
+        current_balance_minor INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'EGP',
+        masked_card_digits TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        display_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE budget_periods (
+        id TEXT PRIMARY KEY,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE envelopes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        color_token TEXT,
+        budget_period_id TEXT NOT NULL,
+        allocated_amount_minor INTEGER NOT NULL DEFAULT 0,
+        spent_amount_minor INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'EGP',
+        rollover_mode TEXT NOT NULL DEFAULT 'positiveOnly',
+        rollover_amount_minor INTEGER NOT NULL DEFAULT 0,
+        is_archived INTEGER NOT NULL DEFAULT 0,
+        display_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (budget_period_id) REFERENCES budget_periods(id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE transactions (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        envelope_id TEXT,
+        transaction_type TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'EGP',
+        merchant_raw TEXT,
+        merchant_normalized TEXT,
+        transaction_date TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_reference_hash TEXT,
+        confidence_score REAL NOT NULL DEFAULT 1.0,
+        status TEXT NOT NULL DEFAULT 'confirmed',
+        notes TEXT,
+        transfer_to_account_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (account_id) REFERENCES accounts(id),
+        FOREIGN KEY (envelope_id) REFERENCES envelopes(id),
+        FOREIGN KEY (transfer_to_account_id) REFERENCES accounts(id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE transaction_splits (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL,
+        envelope_id TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'EGP',
+        description TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+        FOREIGN KEY (envelope_id) REFERENCES envelopes(id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE savings_goals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        color_token TEXT,
+        target_amount_minor INTEGER NOT NULL,
+        current_amount_minor INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'EGP',
+        target_date TEXT,
+        linked_account_id TEXT,
+        linked_envelope_id TEXT,
+        is_achieved INTEGER NOT NULL DEFAULT 0,
+        is_archived INTEGER NOT NULL DEFAULT 0,
+        display_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (linked_account_id) REFERENCES accounts(id),
+        FOREIGN KEY (linked_envelope_id) REFERENCES envelopes(id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE merchant_rules (
+        id TEXT PRIMARY KEY,
+        merchant_pattern TEXT NOT NULL,
+        envelope_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 1.0,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        confirmation_count INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        FOREIGN KEY (envelope_id) REFERENCES envelopes(id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE user_preferences (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        preferred_currency TEXT NOT NULL DEFAULT 'EGP',
+        locale TEXT NOT NULL DEFAULT 'en_EG',
+        first_day_of_budget_month INTEGER NOT NULL DEFAULT 1,
+        biometric_lock_enabled INTEGER NOT NULL DEFAULT 0,
+        require_auth_on_open INTEGER NOT NULL DEFAULT 1,
+        hide_amounts_in_app_switcher INTEGER NOT NULL DEFAULT 1,
+        generic_notifications INTEGER NOT NULL DEFAULT 0,
+        onboarding_completed INTEGER NOT NULL DEFAULT 0,
+        theme_mode TEXT NOT NULL DEFAULT 'system',
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    // Create indexes for common queries
+    await db.execute('CREATE INDEX idx_transactions_account ON transactions(account_id)');
+    await db.execute('CREATE INDEX idx_transactions_envelope ON transactions(envelope_id)');
+    await db.execute('CREATE INDEX idx_transactions_date ON transactions(transaction_date)');
+    await db.execute('CREATE INDEX idx_transactions_status ON transactions(status)');
+    await db.execute('CREATE INDEX idx_transactions_hash ON transactions(source_reference_hash)');
+    await db.execute('CREATE INDEX idx_envelopes_period ON envelopes(budget_period_id)');
+    await db.execute('CREATE INDEX idx_merchant_rules_pattern ON merchant_rules(merchant_pattern)');
+
+    // Insert default preferences
+    await db.execute('''
+      INSERT INTO user_preferences (id, updated_at)
+      VALUES (1, datetime('now'))
+    ''');
+
+    debugPrint('Database created with version $version');
+  }
+
+  /// Handles database migrations.
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    debugPrint('Upgrading database from $oldVersion to $newVersion');
+
+    // Add migration logic here as versions increase
+    // if (oldVersion < 2) { ... }
+  }
+
+  /// Called when database is opened.
+  Future<void> _onOpen(Database db) async {
+    // Enable foreign keys
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+
+  /// Closes the database connection.
+  Future<void> close() async {
+    final db = _database;
+    if (db != null && db.isOpen) {
+      await db.close();
+      _database = null;
+      _opening = null;
+    }
+  }
+
+  /// Deletes all data from the database.
+  /// WARNING: This is destructive and irreversible.
+  Future<void> deleteAllData() async {
+    final db = await database;
+
+    await db.transaction((txn) async {
+      await txn.delete('transaction_splits');
+      await txn.delete('transactions');
+      await txn.delete('merchant_rules');
+      await txn.delete('savings_goals');
+      await txn.delete('envelopes');
+      await txn.delete('budget_periods');
+      await txn.delete('accounts');
+
+      // Reset preferences but keep the row
+      await txn.execute('''
+        UPDATE user_preferences SET
+          preferred_currency = 'EGP',
+          locale = 'en_EG',
+          first_day_of_budget_month = 1,
+          biometric_lock_enabled = 0,
+          require_auth_on_open = 1,
+          hide_amounts_in_app_switcher = 1,
+          generic_notifications = 0,
+          onboarding_completed = 0,
+          theme_mode = 'system',
+          updated_at = datetime('now')
+        WHERE id = 1
+      ''');
+    });
+  }
+
+  /// Completely destroys the database and encryption key.
+  /// WARNING: This is permanent and irreversible.
+  Future<void> destroyDatabase() async {
+    await close();
+
+    // Delete the database file
+    final documentsDirectory = await getApplicationDocumentsDirectory();
+    final path = join(documentsDirectory.path, _databaseName);
+    await databaseFactory.deleteDatabase(path);
+
+    // Delete the encryption key
+    await _secureStorage.delete(key: _encryptionKeyKey);
+
+    _database = null;
+    _opening = null;
+  }
+}

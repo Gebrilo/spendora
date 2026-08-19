@@ -1,0 +1,123 @@
+import 'dart:async';
+
+import 'package:sqflite_sqlcipher/sqflite.dart';
+
+import '../../domain/entities/user_preferences.dart';
+import '../../domain/enums/currency.dart';
+import '../../domain/repositories/user_preferences_repository.dart';
+import '../datasources/database_provider.dart';
+
+/// SQLite-backed implementation of [UserPreferencesRepository].
+///
+/// The schema stores preferences as a single row pinned to `id = 1`, which
+/// `_onCreate` inserts, so reads always find a row on a healthy database.
+class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
+  static const _table = 'user_preferences';
+
+  final DatabaseProvider _databaseProvider;
+  final _controller = StreamController<UserPreferences>.broadcast();
+
+  UserPreferencesRepositoryImpl({required DatabaseProvider databaseProvider})
+      : _databaseProvider = databaseProvider;
+
+  Future<Database> get _db => _databaseProvider.database;
+
+  @override
+  Future<UserPreferences> get() async {
+    final db = await _db;
+    final rows = await db.query(_table, where: 'id = ?', whereArgs: [1], limit: 1);
+
+    if (rows.isEmpty) {
+      // Defensive: recreate the singleton row rather than failing a read.
+      final defaults = UserPreferences.defaults();
+      await db.insert(_table, {'id': 1, ..._toRow(defaults)});
+      return defaults;
+    }
+
+    return _fromRow(rows.first);
+  }
+
+  @override
+  Future<UserPreferences> update(UserPreferences preferences) async {
+    final db = await _db;
+    final changed = await db.update(
+      _table,
+      _toRow(preferences),
+      where: 'id = ?',
+      whereArgs: [1],
+    );
+
+    if (changed == 0) {
+      await db.insert(_table, {'id': 1, ..._toRow(preferences)});
+    }
+
+    _notify();
+    return preferences;
+  }
+
+  @override
+  Future<void> completeOnboarding() async {
+    final current = await get();
+    await update(current.copyWith(onboardingCompleted: true));
+  }
+
+  @override
+  Future<UserPreferences> reset() async {
+    return update(UserPreferences.defaults());
+  }
+
+  @override
+  Stream<UserPreferences> watch() {
+    _notify();
+    return _controller.stream;
+  }
+
+  void _notify() {
+    get().then((preferences) {
+      if (!_controller.isClosed) _controller.add(preferences);
+    });
+  }
+
+  Map<String, Object?> _toRow(UserPreferences preferences) => {
+        'preferred_currency': preferences.preferredCurrency.code,
+        'locale': preferences.locale,
+        'first_day_of_budget_month': preferences.firstDayOfBudgetMonth,
+        'biometric_lock_enabled': preferences.biometricLockEnabled ? 1 : 0,
+        'require_auth_on_open': preferences.requireAuthOnOpen ? 1 : 0,
+        'hide_amounts_in_app_switcher':
+            preferences.hideAmountsInAppSwitcher ? 1 : 0,
+        'generic_notifications': preferences.genericNotifications ? 1 : 0,
+        'onboarding_completed': preferences.onboardingCompleted ? 1 : 0,
+        'theme_mode': preferences.themeMode.name,
+        'updated_at': preferences.updatedAt.toIso8601String(),
+      };
+
+  UserPreferences _fromRow(Map<String, Object?> row) {
+    final updatedAt = row['updated_at'] as String?;
+
+    return UserPreferences(
+      preferredCurrency:
+          Currency.fromCode(row['preferred_currency'] as String? ?? 'EGP') ??
+              Currency.egp,
+      locale: row['locale'] as String? ?? 'en_EG',
+      firstDayOfBudgetMonth:
+          (row['first_day_of_budget_month'] as num?)?.toInt() ?? 1,
+      biometricLockEnabled: _asBool(row['biometric_lock_enabled']),
+      requireAuthOnOpen: _asBool(row['require_auth_on_open'], fallback: true),
+      hideAmountsInAppSwitcher:
+          _asBool(row['hide_amounts_in_app_switcher'], fallback: true),
+      genericNotifications: _asBool(row['generic_notifications']),
+      onboardingCompleted: _asBool(row['onboarding_completed']),
+      themeMode: ThemeMode.values.firstWhere(
+        (mode) => mode.name == row['theme_mode'],
+        orElse: () => ThemeMode.system,
+      ),
+      updatedAt: updatedAt == null ? DateTime.now() : DateTime.parse(updatedAt),
+    );
+  }
+
+  bool _asBool(Object? value, {bool fallback = false}) {
+    if (value is num) return value == 1;
+    return fallback;
+  }
+}
