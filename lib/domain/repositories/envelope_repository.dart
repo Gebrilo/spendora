@@ -41,6 +41,16 @@ abstract class EnvelopeRepository {
     required Money amount,
   });
 
+  /// The alert level already announced for an envelope this period.
+  ///
+  /// 0 = nothing announced, 80 = warned near budget, 100 = warned overspent.
+  /// Stored per envelope, and envelopes are per budget period, so this resets
+  /// naturally each month.
+  Future<int> getAlertLevel(EnvelopeId id);
+
+  /// Records the alert level announced for an envelope.
+  Future<void> setAlertLevel(EnvelopeId id, int level);
+
   /// Watch envelopes for a budget period.
   Stream<List<Envelope>> watchByBudgetPeriod(BudgetPeriodId periodId);
 

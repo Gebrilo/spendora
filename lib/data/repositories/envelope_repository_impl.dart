@@ -217,6 +217,31 @@ class EnvelopeRepositoryImpl implements EnvelopeRepository {
   }
 
   @override
+  Future<int> getAlertLevel(EnvelopeId id) async {
+    final db = await _db;
+    final rows = await db.query(
+      'envelopes',
+      columns: ['last_alert_level'],
+      where: 'id = ?',
+      whereArgs: [id.value],
+      limit: 1,
+    );
+    if (rows.isEmpty) return 0;
+    return (rows.first['last_alert_level'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<void> setAlertLevel(EnvelopeId id, int level) async {
+    final db = await _db;
+    await db.update(
+      'envelopes',
+      {'last_alert_level': level},
+      where: 'id = ?',
+      whereArgs: [id.value],
+    );
+  }
+
+  @override
   Stream<List<Envelope>> watchByBudgetPeriod(BudgetPeriodId periodId) {
     getByBudgetPeriod(periodId).then((envelopes) {
       if (!_envelopesController.isClosed) {
