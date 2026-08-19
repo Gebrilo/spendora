@@ -334,9 +334,43 @@ class DatabaseProvider {
   }
 
   /// Called when database is opened.
+  ///
+  /// Runs per *connection*, which is what the last two pragmas are here for.
+  /// [_instance] and [_database] are `static`, and statics are per-isolate, so
+  /// the hourly WorkManager sweep (`background/scan_task.dart`) asks for a
+  /// connection of its own while the UI isolate is holding one.
+  ///
+  /// It does not usually get one. sqflite's Android plugin keeps its
+  /// single-instance map in static fields, which are per *process*, and the
+  /// worker's engine lives in the app's process — so the sweep is handed the
+  /// UI's existing connection instead (see the notes in `scan_task.dart`).
+  /// These pragmas are therefore insurance rather than the fix: they cover the
+  /// arrangements where that dedup does not apply — a worker in its own
+  /// `android:process`, a second app process, `singleInstance: false` — and
+  /// they cost one statement each at open.
+  ///
+  /// * `journal_mode = WAL` is a property of the database file, so setting it
+  ///   on any connection is enough; it is set here because that is the one
+  ///   place every connection passes through. It lets a reader carry on while a
+  ///   writer works, where the default rollback journal locks the whole file.
+  /// * `busy_timeout` is per-connection state and therefore has to be set on
+  ///   every one of them, or the connection that missed out fails its write
+  ///   immediately with "database is locked" instead of waiting the five
+  ///   seconds it takes the other to finish.
   Future<void> _onOpen(Database db) async {
     // Enable foreign keys
     await db.execute('PRAGMA foreign_keys = ON');
+
+    // rawQuery for both, not execute. These two pragmas *answer* — with the
+    // journal mode that was adopted and with the timeout that was set — and
+    // the Android SQLite binding refuses a returning statement on the execute
+    // path with "Queries can be performed using SQLiteDatabase query or
+    // rawQuery methods only". Thrown from inside `onOpen` that is not a
+    // recoverable warning: it aborts the open, so every launch lands on
+    // `DatabaseErrorScreen` and the app has no database at all. Learnt on
+    // device; there is no unit test in this project that opens real SQLite.
+    await db.rawQuery('PRAGMA journal_mode = WAL');
+    await db.rawQuery('PRAGMA busy_timeout = 5000');
   }
 
   /// Closes the database connection.

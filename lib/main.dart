@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app.dart';
 import 'application/providers/preferences_providers.dart';
+import 'application/services/background/foreground_marker.dart';
+import 'application/services/background/scan_task.dart';
 import 'domain/entities/user_preferences.dart';
 import 'presentation/navigation/onboarding_gate.dart';
 import 'presentation/screens/error/database_error_screen.dart';
@@ -60,4 +62,14 @@ void main() async {
       child: const SpendoraApp(),
     ),
   );
+
+  // After runApp, so neither line delays the first frame, and after the
+  // DatabaseErrorApp early return above, so a device with no usable database
+  // does not schedule a sweep that could only fail.
+  //
+  // The heartbeat is what the sweep checks to stay out of the way while the
+  // user is in the app; the registration is Android-only and swallows its own
+  // failures. See `application/services/background/`.
+  startForegroundHeartbeat();
+  await registerBackgroundScan();
 }
