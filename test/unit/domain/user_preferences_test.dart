@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/domain/entities/user_preferences.dart';
+import 'package:spendora/domain/enums/currency.dart';
 
 void main() {
   group('UserPreferences', () {
@@ -103,28 +104,55 @@ void main() {
       expect(withPercent(80).hasValidEnvelopeWarnPercent, isTrue);
     });
 
-    // Normalising repairs the value being written; it is not a user edit, so it
-    // must not bump updatedAt the way copyWith does.
-    test('preserves updatedAt and every other field', () {
+    // Every field is set away from its default and the whole instance is
+    // compared via Equatable, rather than one assertion per field: a field left
+    // at its default would pass vacuously, and normalized() is a hand-rolled
+    // constructor call, which is exactly where an assignment goes missing in a
+    // future edit. Normalising repairs the value being written and is not a
+    // user edit, so updatedAt must not move the way copyWith moves it.
+    test('copies every field through unchanged while clamping the percent', () {
       final stamp = DateTime(2026, 3, 14, 15, 9, 26);
+
       final preferences = UserPreferences(
+        preferredCurrency: Currency.usd, // default egp
+        locale: 'ar_EG', // default en_EG
+        firstDayOfBudgetMonth: 15, // default 1
+        biometricLockEnabled: true, // default false
+        requireAuthOnOpen: false, // default true
+        hideAmountsInAppSwitcher: false, // default true
+        genericNotifications: true, // default false
+        onboardingCompleted: true, // default false
+        themeMode: ThemeMode.dark, // default system
+        displayName: 'Ahmed', // default null
+        notifyEnvelopeThreshold: false, // default true
+        notifySalary: false, // default true
+        notifySummary: false, // default true
+        notifyNeedsReview: false, // default true
+        envelopeWarnPercent: 200, // out of range, must come back as 95
         updatedAt: stamp,
-        displayName: 'Ahmed',
-        notifySalary: false,
-        onboardingCompleted: true,
-        themeMode: ThemeMode.dark,
-        envelopeWarnPercent: 200,
       );
 
-      final normalized = preferences.normalized();
-
-      expect(normalized.envelopeWarnPercent, 95);
-      expect(normalized.updatedAt, stamp);
-      expect(normalized.displayName, 'Ahmed');
-      expect(normalized.notifySalary, isFalse);
-      expect(normalized.notifyEnvelopeThreshold, isTrue);
-      expect(normalized.onboardingCompleted, isTrue);
-      expect(normalized.themeMode, ThemeMode.dark);
+      expect(
+        preferences.normalized(),
+        UserPreferences(
+          preferredCurrency: Currency.usd,
+          locale: 'ar_EG',
+          firstDayOfBudgetMonth: 15,
+          biometricLockEnabled: true,
+          requireAuthOnOpen: false,
+          hideAmountsInAppSwitcher: false,
+          genericNotifications: true,
+          onboardingCompleted: true,
+          themeMode: ThemeMode.dark,
+          displayName: 'Ahmed',
+          notifyEnvelopeThreshold: false,
+          notifySalary: false,
+          notifySummary: false,
+          notifyNeedsReview: false,
+          envelopeWarnPercent: 95,
+          updatedAt: stamp,
+        ),
+      );
     });
 
     // UserPreferencesRepositoryImpl.update() stores normalized() and returns

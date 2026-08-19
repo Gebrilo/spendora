@@ -165,15 +165,27 @@ class UserPreferences extends Equatable {
       envelopeWarnPercent >= minEnvelopeWarnPercent &&
       envelopeWarnPercent <= maxEnvelopeWarnPercent;
 
-  /// Returns an instance with every field forced inside its supported range.
+  /// Returns an instance with [envelopeWarnPercent] clamped into range,
+  /// copying every other field through untouched.
   ///
   /// This is the single enforcement point for the [envelopeWarnPercent]
   /// invariant, and repository writes apply it so the row that lands in the
   /// database and the entity handed back to the caller are the same thing.
   /// Returns `this` unchanged when nothing needs correcting.
   ///
+  /// It is not a general validator: [firstDayOfBudgetMonth] is documented as
+  /// 1-28 but is enforced nowhere, so widen this deliberately rather than
+  /// assuming it already covers a newly added range.
+  ///
   /// Unlike [copyWith] this preserves [updatedAt]: normalising is a repair of
   /// the value being written, not an edit the user made.
+  ///
+  /// A correction is silent. It fires at most once per bad row — the corrected
+  /// value is what gets persisted, so the next read is already in range — but
+  /// nothing currently observes it either, since callers of
+  /// `UserPreferencesRepository.update` discard the returned entity. Logging
+  /// here would mean importing `foundation` into the domain layer, so if a
+  /// corrected row ever needs to be visible, log it at the repository write.
   UserPreferences normalized() {
     if (hasValidEnvelopeWarnPercent) return this;
 
