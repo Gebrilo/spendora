@@ -84,14 +84,17 @@ final summarySchedulerProvider = Provider<SummaryScheduler>((ref) {
 /// Starts the notification subsystem and keeps the summary alarms alive.
 ///
 /// Activated once per app start (`SpendoraApp.initState` reads it) and never
-/// awaited by anything on screen. It does three things, in order:
+/// awaited by anything on screen. It does two things:
 ///
-/// 1. awaits `init()`, so the channels exist and the time zone is set;
-/// 2. subscribes to [userPreferencesProvider] so any later write re-registers
+/// 1. subscribes to [userPreferencesProvider] so any later write re-registers
 ///    the summaries;
-/// 3. re-registers the summaries once, now, from the current preferences.
+/// 2. re-registers the summaries once, now, from the current preferences.
 ///
-/// ## Why step 3 has to happen on *every* launch
+/// `init()` is *not* one of them. It is awaited inside each queued reschedule
+/// instead - see the comment on `enqueue` for why doing it once up front made a
+/// single transient failure permanent for the session.
+///
+/// ## Why step 2 has to happen on *every* launch
 ///
 /// Not belt and braces. The two summary alarms live in the OS, and Android
 /// loses them for reasons the app never hears about: a force-stop clears them,
@@ -100,7 +103,7 @@ final summarySchedulerProvider = Provider<SummaryScheduler>((ref) {
 /// re-creates them on its own. Re-registering on each launch is the only thing
 /// that keeps a weekly summary arriving in week six.
 ///
-/// ## Why step 2 exists as well
+/// ## Why step 1 exists as well
 ///
 /// Turning `notifySummary` off has to reach the OS, or two alarms the user has
 /// just opted out of keep firing for days. `SummaryScheduler.reschedule`
@@ -122,13 +125,6 @@ final summarySchedulerProvider = Provider<SummaryScheduler>((ref) {
 /// exception to catch, which is why `notification_wiring_test.dart` asserts the
 /// call happens at startup and again after a preference write.
 final notificationStartupProvider = FutureProvider<void>((ref) async {
-  final NotificationService? service = await _initializedService(ref);
-  // Nothing to schedule with: init failed, so the channels may not exist and
-  // `tz.local` is still UTC. `_initializedService` has already invalidated the
-  // init so the next alert retries it; scheduling anyway would trip the
-  // service's own assert in debug and register alarms hours off in release.
-  if (service == null) return;
-
   final SummaryScheduler scheduler = ref.watch(summarySchedulerProvider);
 
   // Reschedules are serialized through this chain rather than fired in
@@ -138,9 +134,34 @@ final notificationStartupProvider = FutureProvider<void>((ref) async {
   Future<void> pending = Future<void>.value();
 
   void enqueue(UserPreferences preferences) {
-    pending = pending
-        .then((_) => scheduler.reschedule(preferences))
-        .catchError((Object error, StackTrace stackTrace) {
+    pending = pending.then((_) async {
+      // `init()` is awaited **inside** the queued work rather than once before
+      // the listener is registered, and that placement is the whole point.
+      //
+      // This provider is a plain `FutureProvider` that nothing invalidates, so
+      // it runs exactly once per app start. Bailing out early on a failed init
+      // therefore did not skip one reschedule, it skipped every reschedule for
+      // the rest of the session - including the one that carries
+      // `notifySummary: false` to the OS. Alarms registered on a previous
+      // launch would go on firing for days after the user switched them off,
+      // which is the exact failure the class doc says this listener exists to
+      // prevent. One transient throw out of `tz_data.initializeTimeZones()` was
+      // enough to cause it.
+      //
+      // `_initializedService` invalidates the init on failure, so attempting it
+      // here means every later preference write is also a retry. Once it
+      // succeeds the provider is cached and this costs nothing.
+      final NotificationService? service = await _initializedService(ref);
+      if (service == null) {
+        // Scheduling anyway would trip the service's own assert in debug and,
+        // with `tz.local` still UTC, register alarms hours off in release.
+        debugPrint(
+          'Spendora: notifications unavailable, summaries left unregistered',
+        );
+        return;
+      }
+      await scheduler.reschedule(preferences);
+    }).catchError((Object error, StackTrace stackTrace) {
       debugPrint('Spendora: could not reschedule summaries: $error');
       debugPrintStack(stackTrace: stackTrace);
     });

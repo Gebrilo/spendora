@@ -88,6 +88,33 @@ class _CountingPreferencesRepository implements UserPreferencesRepository {
 /// puts every schedule two or three hours early in Egypt. Asserting it here is
 /// what proves the wiring awaits `init()` rather than hoping a startup hook ran
 /// first.
+/// A strict fake whose `init()` throws its first [failures] times.
+///
+/// Models the one thing that turns the whole notification subsystem off with
+/// no exception anyone sees: `tz_data.initializeTimeZones()` or the Android
+/// channel creation inside `LocalNotificationService.init` throwing once at
+/// launch. The retry has to work, because nothing invalidates
+/// `notificationStartupProvider` - it runs once per app start and never again.
+class _FlakyInitNotificationService extends _StrictFakeNotificationService {
+  _FlakyInitNotificationService({required this.failures});
+
+  /// How many further `init()` calls should throw.
+  int failures;
+
+  /// How many times `init()` has been attempted, successful or not.
+  int initAttempts = 0;
+
+  @override
+  Future<void> init() async {
+    initAttempts++;
+    if (failures > 0) {
+      failures--;
+      throw StateError('time zone database unavailable');
+    }
+    await super.init();
+  }
+}
+
 class _StrictFakeNotificationService extends FakeNotificationService {
   @override
   Future<void> show(AppNotification notification) {
@@ -861,6 +888,64 @@ void main() {
       await pumpEventQueue();
 
       expect(notifications.scheduleCalls, hasLength(4));
+    });
+
+    test('a failed init at launch does not disable summaries for the session',
+        () async {
+      final _FlakyInitNotificationService flaky =
+          _FlakyInitNotificationService(failures: 1);
+      final ProviderContainer container = buildContainer(
+        extraOverrides: <Override>[
+          notificationServiceProvider.overrideWithValue(flaky),
+        ],
+      );
+
+      await container.read(notificationStartupProvider.future);
+      // Startup found the subsystem dead and registered nothing, which is the
+      // correct call: the channels may not exist and `tz.local` is still UTC.
+      expect(flaky.scheduleCalls, isEmpty);
+      expect(flaky.initAttempts, 1);
+
+      // The part that used to be broken. `notificationStartupProvider` is a
+      // plain FutureProvider that nothing invalidates, so it runs once per app
+      // start; returning early on a failed init skipped not one reschedule but
+      // every reschedule for the rest of the session. A user switching
+      // summaries off would write the row and never reach the OS, and alarms
+      // from a previous launch would keep firing for days.
+      await container
+          .read(preferencesActionsProvider)
+          .setNotifyEnvelopeThreshold(enabled: false);
+      await pumpEventQueue();
+
+      expect(flaky.initAttempts, 2, reason: 'the write should retry init');
+      expect(flaky.scheduleCalls, hasLength(2));
+      expect(flaky.cancelled, hasLength(2));
+    });
+
+    test('summaries register when the preferences are already settled',
+        () async {
+      // Guards `fireImmediately: true`, which every other test here is blind
+      // to. They all build preferences from an async repository, so the
+      // provider goes AsyncLoading -> AsyncData *after* `ref.listen` attaches
+      // and a plain listener catches that transition. Production never looks
+      // like that: `main()` installs `preloadedUserPreferencesOverride`, which
+      // returns synchronously, and `SpendoraApp` reads the preferences through
+      // the onboarding gate before it reads this provider. The value is
+      // therefore already settled when the listener attaches, and without
+      // `fireImmediately` nothing would ever fire - silently, with nothing
+      // logged, which is this file's stated worst case.
+      final ProviderContainer container = buildContainer(
+        extraOverrides: <Override>[
+          preloadedUserPreferencesOverride(
+            UserPreferences(updatedAt: fixedDate),
+          ),
+        ],
+      );
+
+      await container.read(notificationStartupProvider.future);
+
+      expect(notifications.scheduleCalls, hasLength(2));
+      expect(notifications.cancelled, hasLength(2));
     });
   });
 }
