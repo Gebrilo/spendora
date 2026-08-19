@@ -6,6 +6,7 @@ import '../../domain/entities/raw_financial_message.dart';
 import '../services/categorization/categorization_engine.dart';
 import '../services/message_ingestion/message_ingestion.dart';
 import '../services/parsing/message_parser_registry.dart';
+import 'notification_providers.dart';
 import 'repository_providers.dart';
 
 /// Provider for the message parser registry.
@@ -55,6 +56,11 @@ final isIosProvider = Provider<bool>((ref) => Platform.isIOS);
 final isAndroidProvider = Provider<bool>((ref) => Platform.isAndroid);
 
 /// Provider for message ingestion service.
+///
+/// `onSalaryDetected` is wired to `NotificationDispatcher.salaryDetected`, which
+/// reads `notifySalary` and `genericNotifications` at the moment of delivery and
+/// composes the alert. The pipeline itself stays free of the notification
+/// subsystem, and of any knowledge of what the body is allowed to say.
 final messageIngestionServiceProvider = Provider<MessageIngestionService>((ref) {
   final parserRegistry = ref.watch(messageParserRegistryProvider);
   final categorizationEngine = ref.watch(categorizationEngineProvider);
@@ -70,6 +76,7 @@ final messageIngestionServiceProvider = Provider<MessageIngestionService>((ref) 
     accountRepository: accountRepository,
     budgetPeriodRepository: budgetPeriodRepository,
     envelopeSpendSync: envelopeSpendSync,
+    onSalaryDetected: ref.watch(notificationDispatcherProvider).salaryDetected,
   );
 });
 

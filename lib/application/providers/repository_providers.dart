@@ -12,6 +12,7 @@ import '../../domain/repositories/envelope_repository.dart';
 import '../../domain/repositories/merchant_rule_repository.dart';
 import '../../domain/repositories/transaction_repository.dart';
 import '../services/budget/envelope_spend_sync.dart';
+import 'notification_providers.dart';
 
 /// Provider for the database.
 final databaseProvider = Provider<DatabaseProvider>((ref) {
@@ -50,9 +51,24 @@ final merchantRuleRepositoryProvider = Provider<MerchantRuleRepository>((ref) {
 });
 
 /// Provider for the envelope spend synchronizer.
+///
+/// The two callbacks are what turn a threshold crossing into a notification.
+/// Both live in `NotificationDispatcher`, which owns the policy this service
+/// deliberately refuses to hold: whether `notifyEnvelopeThreshold` is on (read
+/// inside the callback, so the service's level bookkeeping runs either way and
+/// a re-enabled preference cannot replay a crossing the user already passed),
+/// and whether the body may name the envelope and the figure.
+///
+/// `warnPercentReader` is invoked once per envelope, so it reads through
+/// `userPreferencesProvider` rather than straight from the repository: one
+/// round-trip per `syncAll` instead of one per envelope. See
+/// `NotificationDispatcher.envelopeWarnPercent`.
 final envelopeSpendSyncProvider = Provider<EnvelopeSpendSync>((ref) {
+  final dispatcher = ref.watch(notificationDispatcherProvider);
   return EnvelopeSpendSync(
     envelopeRepository: ref.watch(envelopeRepositoryProvider),
     transactionRepository: ref.watch(transactionRepositoryProvider),
+    onAlert: dispatcher.envelopeThresholdCrossed,
+    warnPercentReader: dispatcher.envelopeWarnPercent,
   );
 });

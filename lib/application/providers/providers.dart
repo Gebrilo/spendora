@@ -8,6 +8,7 @@ export 'transaction_actions.dart';
 export 'insights_providers.dart';
 export 'preferences_providers.dart';
 export 'message_ingestion_providers.dart';
+export 'notification_providers.dart';
 export 'repository_providers.dart';
 export 'security_providers.dart';
 export 'transaction_providers.dart';

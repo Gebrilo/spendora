@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'application/providers/notification_providers.dart';
 import 'core/theme/app_theme.dart';
 import 'presentation/navigation/app_router.dart';
 import 'presentation/navigation/onboarding_gate.dart';
@@ -30,6 +31,17 @@ class _SpendoraAppState extends ConsumerState<SpendoraApp> {
     _router = createRouter(
       onboardingGate: ref.read(onboardingGateProvider),
     );
+
+    // Awaits notification `init()` and re-registers the two OS-side summary
+    // alarms, once per app start. That re-registration is not belt and braces:
+    // Android drops scheduled alarms on force-stop, on app update, on
+    // clear-from-recents on some OEM skins, and `inexactAllowWhileIdle` alarms
+    // do not survive a reboot, so nothing but a per-launch re-register keeps
+    // them alive. Deliberately not awaited — no frame waits on it, and the
+    // provider logs and records its own failures. Correctness of the *other*
+    // alerts does not depend on this line: every delivery path awaits the same
+    // cached init through `readyNotificationServiceProvider`.
+    ref.read(notificationStartupProvider);
   }
 
   @override
