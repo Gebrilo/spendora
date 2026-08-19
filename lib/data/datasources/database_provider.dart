@@ -8,6 +8,8 @@ import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
+import 'migrations.dart';
+
 /// Thrown when an encrypted database exists on disk but its encryption key
 /// cannot be retrieved from secure storage.
 ///
@@ -29,7 +31,7 @@ class DatabaseKeyUnavailableException implements Exception {
 /// platform secure storage (Android Keystore / iOS Keychain).
 class DatabaseProvider {
   static const String _databaseName = 'spendora.db';
-  static const int _databaseVersion = 1;
+  static const int _databaseVersion = 2;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -195,6 +197,8 @@ class DatabaseProvider {
         display_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        -- v2: mirrors the ALTER in migrations.dart. Keep in sync.
+        last_alert_level INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (budget_period_id) REFERENCES budget_periods(id)
       )
     ''');
@@ -288,7 +292,14 @@ class DatabaseProvider {
         generic_notifications INTEGER NOT NULL DEFAULT 0,
         onboarding_completed INTEGER NOT NULL DEFAULT 0,
         theme_mode TEXT NOT NULL DEFAULT 'system',
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        -- v2: mirrors the ALTERs in migrations.dart. Keep in sync.
+        display_name TEXT,
+        notify_envelope_threshold INTEGER NOT NULL DEFAULT 1,
+        notify_salary INTEGER NOT NULL DEFAULT 1,
+        notify_summary INTEGER NOT NULL DEFAULT 1,
+        notify_needs_review INTEGER NOT NULL DEFAULT 1,
+        envelope_warn_percent INTEGER NOT NULL DEFAULT 80
       )
     ''');
 
@@ -314,8 +325,12 @@ class DatabaseProvider {
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     debugPrint('Upgrading database from $oldVersion to $newVersion');
 
-    // Add migration logic here as versions increase
-    // if (oldVersion < 2) { ... }
+    for (final statement in migrationStatements(
+      from: oldVersion,
+      to: newVersion,
+    )) {
+      await db.execute(statement);
+    }
   }
 
   /// Called when database is opened.
@@ -360,6 +375,12 @@ class DatabaseProvider {
           generic_notifications = 0,
           onboarding_completed = 0,
           theme_mode = 'system',
+          display_name = NULL,
+          notify_envelope_threshold = 1,
+          notify_salary = 1,
+          notify_summary = 1,
+          notify_needs_review = 1,
+          envelope_warn_percent = 80,
           updated_at = datetime('now')
         WHERE id = 1
       ''');
