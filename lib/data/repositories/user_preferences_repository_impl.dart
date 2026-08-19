@@ -61,6 +61,8 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
     await update(current.copyWith(onboardingCompleted: true));
   }
 
+  /// Restores every column to [UserPreferences.defaults], including clearing
+  /// `display_name`, so it matches `DatabaseProvider.deleteAllData`.
   @override
   Future<UserPreferences> reset() async {
     return update(UserPreferences.defaults());
@@ -89,6 +91,17 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
         'generic_notifications': preferences.genericNotifications ? 1 : 0,
         'onboarding_completed': preferences.onboardingCompleted ? 1 : 0,
         'theme_mode': preferences.themeMode.name,
+        'display_name': preferences.displayName,
+        'notify_envelope_threshold': preferences.notifyEnvelopeThreshold ? 1 : 0,
+        'notify_salary': preferences.notifySalary ? 1 : 0,
+        'notify_summary': preferences.notifySummary ? 1 : 0,
+        'notify_needs_review': preferences.notifyNeedsReview ? 1 : 0,
+        // The column carries no CHECK constraint, so this write boundary is
+        // what keeps the stored threshold inside the supported range.
+        'envelope_warn_percent': preferences.envelopeWarnPercent.clamp(
+          UserPreferences.minEnvelopeWarnPercent,
+          UserPreferences.maxEnvelopeWarnPercent,
+        ),
         'updated_at': preferences.updatedAt.toIso8601String(),
       };
 
@@ -112,6 +125,13 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
         (mode) => mode.name == row['theme_mode'],
         orElse: () => ThemeMode.system,
       ),
+      displayName: row['display_name'] as String?,
+      notifyEnvelopeThreshold:
+          _asBool(row['notify_envelope_threshold'], fallback: true),
+      notifySalary: _asBool(row['notify_salary'], fallback: true),
+      notifySummary: _asBool(row['notify_summary'], fallback: true),
+      notifyNeedsReview: _asBool(row['notify_needs_review'], fallback: true),
+      envelopeWarnPercent: (row['envelope_warn_percent'] as num?)?.toInt() ?? 80,
       updatedAt: updatedAt == null ? DateTime.now() : DateTime.parse(updatedAt),
     );
   }

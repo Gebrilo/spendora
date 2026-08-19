@@ -363,7 +363,14 @@ class DatabaseProvider {
       await txn.delete('budget_periods');
       await txn.delete('accounts');
 
-      // Reset preferences but keep the row
+      // Reset preferences but keep the row.
+      //
+      // These literals duplicate the defaults declared in
+      // `UserPreferences.defaults()` (domain) and in the SQL DEFAULT clauses of
+      // `_onCreate` above and `data/datasources/migrations.dart`. Delegating to
+      // `UserPreferencesRepositoryImpl.reset()` would invert the dependency —
+      // that repository is built on top of this datasource — so the three
+      // copies are kept in sync by hand. Change one, change all three.
       await txn.execute('''
         UPDATE user_preferences SET
           preferred_currency = 'EGP',

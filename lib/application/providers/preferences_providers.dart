@@ -43,6 +43,40 @@ class PreferencesActions {
   Future<void> setThemeMode(ThemeMode mode) =>
       _apply((current) => current.copyWith(themeMode: mode));
 
+  /// Stores the greeting name. Blank or whitespace-only input clears it.
+  Future<void> setDisplayName(String? name) {
+    final trimmed = name?.trim() ?? '';
+    return _apply(
+      (current) => current.copyWith(
+        displayName: trimmed.isEmpty ? null : trimmed,
+        clearDisplayName: trimmed.isEmpty,
+      ),
+    );
+  }
+
+  Future<void> setNotifyEnvelopeThreshold({required bool enabled}) =>
+      _apply((current) => current.copyWith(notifyEnvelopeThreshold: enabled));
+
+  Future<void> setNotifySalary({required bool enabled}) =>
+      _apply((current) => current.copyWith(notifySalary: enabled));
+
+  Future<void> setNotifySummary({required bool enabled}) =>
+      _apply((current) => current.copyWith(notifySummary: enabled));
+
+  Future<void> setNotifyNeedsReview({required bool enabled}) =>
+      _apply((current) => current.copyWith(notifyNeedsReview: enabled));
+
+  /// Sets the envelope warning threshold, clamped to the supported range so a
+  /// stray slider or test value cannot persist a useless threshold.
+  Future<void> setEnvelopeWarnPercent(int percent) => _apply(
+        (current) => current.copyWith(
+          envelopeWarnPercent: percent.clamp(
+            UserPreferences.minEnvelopeWarnPercent,
+            UserPreferences.maxEnvelopeWarnPercent,
+          ),
+        ),
+      );
+
   Future<void> _apply(
     UserPreferences Function(UserPreferences current) change,
   ) async {

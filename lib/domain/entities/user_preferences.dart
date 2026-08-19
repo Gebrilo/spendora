@@ -32,8 +32,34 @@ class UserPreferences extends Equatable {
   /// Dark mode preference
   final ThemeMode themeMode;
 
+  /// What to call the user in greetings. Null until onboarding collects it.
+  final String? displayName;
+
+  /// Whether to warn when an envelope nears or exceeds its budget.
+  final bool notifyEnvelopeThreshold;
+
+  /// Whether to announce detected salary deposits.
+  final bool notifySalary;
+
+  /// Whether to send weekly and month-start summaries.
+  final bool notifySummary;
+
+  /// Whether to announce imported transactions awaiting review.
+  final bool notifyNeedsReview;
+
+  /// Percentage of an envelope's budget that triggers the first warning.
+  final int envelopeWarnPercent;
+
   /// When preferences were last modified
   final DateTime updatedAt;
+
+  /// Lowest accepted [envelopeWarnPercent]. Warning any earlier fires while
+  /// half the envelope is still unspent, which trains the user to ignore it.
+  static const int minEnvelopeWarnPercent = 50;
+
+  /// Highest accepted [envelopeWarnPercent]. Warning any later leaves no room
+  /// to change course, and 100 would collide with the "exceeded" alert.
+  static const int maxEnvelopeWarnPercent = 95;
 
   const UserPreferences({
     this.preferredCurrency = Currency.egp,
@@ -45,10 +71,21 @@ class UserPreferences extends Equatable {
     this.genericNotifications = false,
     this.onboardingCompleted = false,
     this.themeMode = ThemeMode.system,
+    this.displayName,
+    this.notifyEnvelopeThreshold = true,
+    this.notifySalary = true,
+    this.notifySummary = true,
+    this.notifyNeedsReview = true,
+    this.envelopeWarnPercent = 80,
     required this.updatedAt,
   });
 
   /// Creates default preferences.
+  ///
+  /// These values are mirrored by SQL `DEFAULT` clauses in three other places
+  /// that must stay in agreement: `DatabaseProvider._onCreate`, the
+  /// `ALTER TABLE` statements in `data/datasources/migrations.dart`, and the
+  /// `UPDATE user_preferences` inside `DatabaseProvider.deleteAllData`.
   factory UserPreferences.defaults() {
     return UserPreferences(
       updatedAt: DateTime.now(),
@@ -56,6 +93,10 @@ class UserPreferences extends Equatable {
   }
 
   /// Creates a copy with updated fields.
+  ///
+  /// Passing `displayName: null` leaves the current name in place, since null
+  /// is indistinguishable from "not supplied". Pass `clearDisplayName: true`
+  /// to actually erase it.
   UserPreferences copyWith({
     Currency? preferredCurrency,
     String? locale,
@@ -66,6 +107,13 @@ class UserPreferences extends Equatable {
     bool? genericNotifications,
     bool? onboardingCompleted,
     ThemeMode? themeMode,
+    String? displayName,
+    bool clearDisplayName = false,
+    bool? notifyEnvelopeThreshold,
+    bool? notifySalary,
+    bool? notifySummary,
+    bool? notifyNeedsReview,
+    int? envelopeWarnPercent,
   }) {
     return UserPreferences(
       preferredCurrency: preferredCurrency ?? this.preferredCurrency,
@@ -77,6 +125,14 @@ class UserPreferences extends Equatable {
       genericNotifications: genericNotifications ?? this.genericNotifications,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
       themeMode: themeMode ?? this.themeMode,
+      displayName:
+          clearDisplayName ? null : (displayName ?? this.displayName),
+      notifyEnvelopeThreshold:
+          notifyEnvelopeThreshold ?? this.notifyEnvelopeThreshold,
+      notifySalary: notifySalary ?? this.notifySalary,
+      notifySummary: notifySummary ?? this.notifySummary,
+      notifyNeedsReview: notifyNeedsReview ?? this.notifyNeedsReview,
+      envelopeWarnPercent: envelopeWarnPercent ?? this.envelopeWarnPercent,
       updatedAt: DateTime.now(),
     );
   }
@@ -92,6 +148,12 @@ class UserPreferences extends Equatable {
         genericNotifications,
         onboardingCompleted,
         themeMode,
+        displayName,
+        notifyEnvelopeThreshold,
+        notifySalary,
+        notifySummary,
+        notifyNeedsReview,
+        envelopeWarnPercent,
         updatedAt,
       ];
 }
