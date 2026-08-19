@@ -6,6 +6,7 @@ import '../../../application/providers/preferences_providers.dart';
 import '../../../core/theme/spacing.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/onboarding_gate.dart';
+import 'steps/envelopes_step.dart';
 import 'steps/welcome_step.dart';
 
 /// How every onboarding step is built.
@@ -41,6 +42,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   /// The steps, in order.
   late final List<OnboardingStepBuilder> _steps = [
     (context, onContinue) => WelcomeStep(onContinue: onContinue),
+    (context, onContinue) => EnvelopesStep(onContinue: onContinue),
   ];
 
   @override

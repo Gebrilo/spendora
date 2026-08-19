@@ -74,6 +74,18 @@ void main() {
     );
   }
 
+  /// Taps through every step's own primary button, in order.
+  ///
+  /// The container finishes when the *last* step calls `onContinue`, so a test
+  /// about completion has to walk the whole sequence. Kept as one helper so
+  /// adding a step is a one-line change here rather than an edit per test.
+  Future<void> walkToTheEnd(WidgetTester tester) async {
+    for (final label in const ['Get started', 'Continue']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+  }
+
   group('OnboardingScreen', () {
     testWidgets('opens on the welcome step', (tester) async {
       await tester.pumpWidget(subject());
@@ -88,8 +100,7 @@ void main() {
       await tester.pumpWidget(subject());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Get started'));
-      await tester.pumpAndSettle();
+      await walkToTheEnd(tester);
 
       expect(repository.completions, 1);
       expect(repository.stored.onboardingCompleted, isTrue);
@@ -103,11 +114,12 @@ void main() {
       await tester.pumpWidget(subject());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Get started'));
-      await tester.pumpAndSettle();
+      await walkToTheEnd(tester);
 
       expect(gate.isCompleted, isFalse);
-      expect(find.text('Welcome to Spendora'), findsOneWidget);
+      // Still on the last step rather than bounced back to the start: the user
+      // retries the finish, they do not redo the flow.
+      expect(find.text('Choose your envelopes'), findsOneWidget);
       expect(find.textContaining('Could not save your setup'), findsOneWidget);
     });
   });
