@@ -113,6 +113,7 @@ class MessageIngestionService {
     var skipped = 0;
     var duplicates = 0;
     var failed = 0;
+    var needsReview = 0;
     final errors = <String>[];
 
     for (var i = 0; i < messages.length; i++) {
@@ -122,6 +123,7 @@ class MessageIngestionService {
         switch (result) {
           case IngestionSuccess():
             successful++;
+            if (result.needsReview) needsReview++;
           case IngestionSkipped():
             skipped++;
           case IngestionDuplicate():
@@ -146,6 +148,7 @@ class MessageIngestionService {
       skipped: skipped,
       duplicates: duplicates,
       failed: failed,
+      needsReview: needsReview,
       errors: errors,
       duration: duration,
     );
@@ -272,6 +275,16 @@ class BatchIngestionResult {
   final int skipped;
   final int duplicates;
   final int failed;
+
+  /// How many of the [successful] transactions were stored as needing review.
+  ///
+  /// A subset of [successful]: duplicates and skipped messages create nothing
+  /// to review. Tallied while the batch runs rather than counted afterwards so
+  /// a background scan can say "N transactions need review" about *this* scan,
+  /// instead of re-querying the whole review backlog the user has already been
+  /// told about.
+  final int needsReview;
+
   final List<String> errors;
   final Duration duration;
 
@@ -281,6 +294,7 @@ class BatchIngestionResult {
     required this.skipped,
     required this.duplicates,
     required this.failed,
+    this.needsReview = 0,
     required this.errors,
     required this.duration,
   });
@@ -298,6 +312,7 @@ class BatchIngestionResult {
         'new: $successful, '
         'skipped: $skipped, '
         'duplicates: $duplicates, '
-        'failed: $failed)';
+        'failed: $failed, '
+        'needsReview: $needsReview)';
   }
 }

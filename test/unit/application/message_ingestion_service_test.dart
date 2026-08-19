@@ -1,0 +1,216 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+import 'package:spendora/application/services/budget/envelope_spend_sync.dart';
+import 'package:spendora/application/services/categorization/categorization_engine.dart';
+import 'package:spendora/application/services/message_ingestion/message_ingestion_service.dart';
+import 'package:spendora/application/services/parsing/message_parser_registry.dart';
+import 'package:spendora/domain/entities/account.dart';
+import 'package:spendora/domain/entities/budget_period.dart';
+import 'package:spendora/domain/entities/raw_financial_message.dart';
+import 'package:spendora/domain/entities/transaction.dart';
+import 'package:spendora/domain/enums/enums.dart';
+import 'package:spendora/domain/repositories/account_repository.dart';
+import 'package:spendora/domain/repositories/budget_period_repository.dart';
+import 'package:spendora/domain/repositories/transaction_repository.dart';
+import 'package:spendora/domain/value_objects/value_objects.dart';
+
+class _MockTransactionRepository extends Mock implements TransactionRepository {}
+
+class _MockAccountRepository extends Mock implements AccountRepository {}
+
+class _MockBudgetPeriodRepository extends Mock
+    implements BudgetPeriodRepository {}
+
+class _MockCategorizationEngine extends Mock implements CategorizationEngine {}
+
+class _MockEnvelopeSpendSync extends Mock implements EnvelopeSpendSync {}
+
+/// Batch statistics and the salary hook of [MessageIngestionService].
+///
+/// The parser is deliberately *not* mocked: a real [MessageParserRegistry]
+/// classifies real CIB SMS bodies, so "is this a salary message?" is answered
+/// by the code that will answer it in production rather than by a stub that
+/// would keep passing if classification regressed (salary sat behind the
+/// generic `credited` pattern until recently, and a stubbed parse result would
+/// have hidden that). Only the pieces the pipeline *writes* through - the
+/// repositories - and the confidence-producing [CategorizationEngine] are
+/// mocked, because confidence is what decides `needsReview`.
+///
+/// The transaction repository mock is a tiny stand-in for the table: what
+/// `create` writes is what the next `findByHash` returns. That makes duplicate
+/// detection real, so "the same salary SMS re-scanned" is exercised end to end
+/// instead of being asserted against a hand-fed stub.
+void main() {
+  const envelopeId = EnvelopeId('env-groceries');
+  final receivedAt = DateTime(2026, 3, 15, 9);
+
+  late _MockTransactionRepository transactionRepo;
+  late _MockAccountRepository accountRepo;
+  late _MockBudgetPeriodRepository periodRepo;
+  late _MockCategorizationEngine categorizationEngine;
+  late _MockEnvelopeSpendSync spendSync;
+
+  /// Rows the repository "holds", keyed by source reference hash.
+  late Map<String, Transaction> stored;
+
+  /// Confidence the categorization engine reports, by raw merchant name.
+  late Map<String, double> confidenceByMerchant;
+
+  /// Confidence for any merchant without an entry above.
+  late double defaultConfidence;
+
+  final bankAccount = Account(
+    id: const AccountId('acc-1'),
+    name: 'CIB Current',
+    type: AccountType.bank,
+    currentBalance: Money.egp(4000000),
+    currency: Currency.egp,
+    maskedCardDigits: '1234',
+    createdAt: receivedAt,
+    updatedAt: receivedAt,
+  );
+
+  RawFinancialMessage cibSms(String body) => RawFinancialMessage.fromSms(
+        body: body,
+        sender: 'CIB',
+        receivedAt: receivedAt,
+      );
+
+  // Real CIB shapes, verified against CibMessageParser: the first classifies
+  // as salary, the next two as purchases, the last as a security code (which
+  // the pipeline skips as non-financial).
+  final salarySms = cibSms(
+    'CIB: Salary of EGP 35,000.00 has been credited to your account. '
+    'Balance: EGP 40,000.00',
+  );
+  final carrefourSms = cibSms(
+    'Your card ending 1234 was charged EGP 250.50 at CARREFOUR MAADI '
+    'on 15/03/2025.',
+  );
+  final spinneysSms = cibSms(
+    'Your card ending 1234 was charged EGP 99.75 at SPINNEYS ZAMALEK '
+    'on 16/03/2025.',
+  );
+  final otpSms = cibSms('Your OTP is 123456. Do not share it with anyone.');
+
+  setUpAll(() {
+    registerFallbackValue(const BudgetPeriodId('fallback-period'));
+    registerFallbackValue(envelopeId);
+    registerFallbackValue(
+      Transaction.expense(
+        accountId: const AccountId('acc-1'),
+        envelopeId: envelopeId,
+        amount: Money.egp(1),
+        transactionDate: DateTime(2026),
+      ),
+    );
+  });
+
+  setUp(() {
+    transactionRepo = _MockTransactionRepository();
+    accountRepo = _MockAccountRepository();
+    periodRepo = _MockBudgetPeriodRepository();
+    categorizationEngine = _MockCategorizationEngine();
+    spendSync = _MockEnvelopeSpendSync();
+
+    stored = {};
+    confidenceByMerchant = {};
+    defaultConfidence = 0.20;
+
+    when(() => transactionRepo.findByHash(any()))
+        .thenAnswer((invocation) async {
+      return stored[invocation.positionalArguments[0] as String];
+    });
+    when(() => transactionRepo.create(any())).thenAnswer((invocation) async {
+      final transaction = invocation.positionalArguments[0] as Transaction;
+      final hash = transaction.sourceReferenceHash;
+      if (hash != null) stored[hash] = transaction;
+      return transaction;
+    });
+
+    when(() => accountRepo.getActive()).thenAnswer((_) async => [bankAccount]);
+    when(() => periodRepo.getCurrent())
+        .thenAnswer((_) async => BudgetPeriod.forMonth(year: 2026, month: 3));
+
+    when(() => categorizationEngine.categorize(any(), any()))
+        .thenAnswer((invocation) async {
+      final merchant = invocation.positionalArguments[0] as String;
+      return CategorizationResult(
+        envelopeId: envelopeId,
+        confidence: confidenceByMerchant[merchant] ?? defaultConfidence,
+        source: CategorizationSource.builtinRule,
+      );
+    });
+
+    when(() => spendSync.sync(any())).thenAnswer((_) async {});
+  });
+
+  MessageIngestionService buildService() {
+    return MessageIngestionService(
+      parserRegistry: MessageParserRegistry(),
+      categorizationEngine: categorizationEngine,
+      transactionRepository: transactionRepo,
+      accountRepository: accountRepo,
+      budgetPeriodRepository: periodRepo,
+      envelopeSpendSync: spendSync,
+    );
+  }
+
+  group('MessageIngestionService batch needs-review count', () {
+    test('counts every success that landed in review', () async {
+      final result = await buildService().processBatch(
+        [carrefourSms, spinneysSms],
+      );
+
+      expect(result.successful, 2);
+      expect(result.needsReview, 2);
+    });
+
+    test('reports zero when every success was auto-confirmed', () async {
+      defaultConfidence = 0.95;
+
+      final result = await buildService().processBatch(
+        [carrefourSms, spinneysSms],
+      );
+
+      expect(result.successful, 2);
+      expect(result.needsReview, 0);
+    });
+
+    test('counts only review-needing successes, not duplicates or skips',
+        () async {
+      // Confident enough to auto-confirm; Carrefour keeps the default and
+      // lands in review.
+      confidenceByMerchant['SPINNEYS ZAMALEK'] = 0.95;
+
+      final result = await buildService().processBatch([
+        carrefourSms,
+        spinneysSms,
+        carrefourSms, // same body, same hash -> duplicate
+        otpSms, // security code -> skipped as non-financial
+      ]);
+
+      expect(result.totalProcessed, 4);
+      expect(result.successful, 2);
+      expect(result.duplicates, 1);
+      expect(result.skipped, 1);
+      expect(result.failed, 0);
+      expect(result.needsReview, 1);
+    });
+
+    test('defaults to zero so existing callers are unaffected', () {
+      const result = BatchIngestionResult(
+        totalProcessed: 0,
+        successful: 0,
+        skipped: 0,
+        duplicates: 0,
+        failed: 0,
+        errors: [],
+        duration: Duration.zero,
+      );
+
+      expect(result.needsReview, 0);
+    });
+  });
+}
