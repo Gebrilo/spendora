@@ -38,7 +38,7 @@ void main() {
 
   const RecordedSchedule expectedWeeklySchedule = RecordedSchedule.weekly(
     expectedWeekly,
-    weekday: DateTime.sunday,
+    weekday: DateTime.thursday,
     hour: 18,
   );
 
@@ -66,7 +66,7 @@ void main() {
       ]);
     });
 
-    test('puts the weekly recap on Sunday at 18:00 on the summaries channel',
+    test('puts the weekly recap on Thursday at 18:00 on the summaries channel',
         () async {
       await scheduler.reschedule(prefs(notifySummary: true));
 
@@ -77,7 +77,7 @@ void main() {
       expect(weekly.notification.id, weeklySummaryNotificationId);
       expect(weekly.notification.id, 1001);
       expect(weekly.notification.channel, NotificationChannelId.summaries);
-      expect(weekly.weekday, DateTime.sunday);
+      expect(weekly.weekday, DateTime.thursday);
       expect(weekly.hour, 18);
       expect(weekly.dayOfMonth, isNull);
     });

@@ -11,7 +11,7 @@ import 'notification_service.dart';
 /// of time. Every other notification is a reaction to something the app just
 /// did (a transaction crossed an envelope threshold, an SMS turned out to be a
 /// salary), so the app is by definition running when it fires. These two have
-/// to arrive on a Sunday evening and on the first of the month whether or not
+/// to arrive on a Thursday evening and on the first of the month whether or not
 /// the user has opened Spendora in weeks, which means the OS alarm scheduler
 /// has to know about them in advance.
 ///
@@ -22,7 +22,7 @@ import 'notification_service.dart';
 /// delivery, no chance to recompute anything, and no Dart code runs in between.
 /// So a body reading "You spent E£1,240 this week" would freeze whatever the
 /// figure happened to be on the day the schedule was registered and then repeat
-/// that one stale number every Sunday for as long as the install lasts —
+/// that one stale number every Thursday for as long as the install lasts —
 /// wrong every week but the first, and wrong in the most damaging way for a
 /// budgeting app, because the user has no way to tell it is stale.
 ///
@@ -64,11 +64,19 @@ class SummaryScheduler {
   /// Delivery boundary the schedules are registered with.
   final NotificationService notifications;
 
-  /// Weekday the weekly recap lands on: Sunday, `DateTime.sunday`.
+  /// Weekday the weekly recap lands on: Thursday, `DateTime.thursday`.
   ///
-  /// Sunday evening is the seam between two spending weeks — the recap looks
-  /// back on a week that has finished rather than one still in progress.
-  static const int _weeklyWeekday = DateTime.sunday;
+  /// Thursday evening is the seam between two spending weeks *in Egypt*, which
+  /// is the market this app targets — EGP amounts, an `en_EG` locale, and CIB
+  /// bank-message parsing. The Egyptian weekend is Friday and Saturday and the
+  /// working week runs Sunday to Thursday, so a recap sent Thursday evening
+  /// looks back on a week that has finished.
+  ///
+  /// Sunday, the obvious choice for a Western week, would land at the end of
+  /// the first working day of a *new* week here, and "where your money went
+  /// this week" would read as the week just starting — the opposite of what is
+  /// meant. Revisit this if the app is ever localised beyond Egypt.
+  static const int _weeklyWeekday = DateTime.thursday;
 
   /// Local hour the weekly recap lands at: 18:00.
   static const int _weeklyHour = 18;
