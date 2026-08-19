@@ -112,7 +112,7 @@ class CibMessageParser implements BankMessageParser {
         ));
       }
 
-      return ParseSuccess(parsed);
+      return ParseSuccess(parsed, classification);
     } catch (e) {
       return ParseSkipped(ParseFailure(
         reason: ParseFailureReason.parserError,

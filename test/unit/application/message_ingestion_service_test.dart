@@ -5,6 +5,7 @@ import 'package:spendora/application/services/budget/envelope_spend_sync.dart';
 import 'package:spendora/application/services/categorization/categorization_engine.dart';
 import 'package:spendora/application/services/message_ingestion/message_ingestion_service.dart';
 import 'package:spendora/application/services/message_ingestion/message_source.dart';
+import 'package:spendora/application/services/message_ingestion/sms_inbox_reader.dart';
 import 'package:spendora/application/services/parsing/message_parser_registry.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/budget_period.dart';
@@ -27,6 +28,8 @@ class _MockBudgetPeriodRepository extends Mock
 class _MockCategorizationEngine extends Mock implements CategorizationEngine {}
 
 class _MockEnvelopeSpendSync extends Mock implements EnvelopeSpendSync {}
+
+class _MockSmsInboxReader extends Mock implements SmsInboxReader {}
 
 /// Batch statistics and the salary hook of [MessageIngestionService].
 ///
@@ -95,9 +98,20 @@ void main() {
     'on 16/03/2025.',
   );
   final otpSms = cibSms('Your OTP is 123456. Do not share it with anyone.');
+  // Classifies as incomingTransfer. The interesting negative for the salary
+  // callback: a bare "credited" message is what `classify()` checks
+  // *immediately after* salary, so this is the neighbour salary must not be
+  // confused with - unlike a purchase, which classify() resolves first and so
+  // never reaches the salary check at all.
+  final plainCreditSms = cibSms(
+    'CIB: EGP 5,000.00 has been credited to your account. '
+    'Balance: EGP 12,000.00',
+  );
 
   setUpAll(() {
     registerFallbackValue(const BudgetPeriodId('fallback-period'));
+    registerFallbackValue(<String>[]);
+    registerFallbackValue(const Duration(days: 90));
     registerFallbackValue(envelopeId);
     registerFallbackValue(
       Transaction.expense(
@@ -204,10 +218,83 @@ void main() {
       expect(result.needsReview, 1);
     });
 
+    // The salary path lands in review like any other low-confidence message -
+    // 'Salary' matches no envelope rule - and the callback fires from inside a
+    // batch, not just from a direct processMessage call.
+    test('counts a salary that needs review and still announces it', () async {
+      final detected = <ParsedTransaction>[];
+
+      final result = await buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      ).processBatch([salarySms, carrefourSms]);
+
+      expect(result.successful, 2);
+      expect(result.needsReview, 2);
+      expect(detected, hasLength(1));
+      expect(detected.single.merchantRaw, 'Salary');
+    });
+
     test('defaults to zero so existing callers are unaffected', () {
       const result = BatchIngestionResult(
         totalProcessed: 0,
         successful: 0,
+        skipped: 0,
+        duplicates: 0,
+        failed: 0,
+        errors: [],
+        duration: Duration.zero,
+      );
+
+      expect(result.needsReview, 0);
+    });
+  });
+
+  group('MessageIngestionService scanSmsInbox', () {
+    // scanSmsInbox is the only production caller of processBatch, and
+    // SmsScanNotifier is the only caller of scanSmsInbox, so this is the path
+    // the aggregate "N transactions need review" notification has to read the
+    // count from. Guards against it being dropped on the way out again.
+    test('carries the batch review count into the scan result', () async {
+      final reader = _MockSmsInboxReader();
+      when(() => reader.readBankMessages(
+            senders: any(named: 'senders'),
+            lookback: any(named: 'lookback'),
+            limit: any(named: 'limit'),
+          )).thenAnswer((_) async => [
+            SmsMessage(
+              id: 1,
+              address: 'CIB',
+              body: carrefourSms.body,
+              dateReceived: receivedAt.millisecondsSinceEpoch,
+            ),
+            SmsMessage(
+              id: 2,
+              address: 'CIB',
+              body: spinneysSms.body,
+              dateReceived: receivedAt.millisecondsSinceEpoch,
+            ),
+            SmsMessage(
+              id: 3,
+              address: 'CIB',
+              body: otpSms.body,
+              dateReceived: receivedAt.millisecondsSinceEpoch,
+            ),
+          ]);
+
+      confidenceByMerchant['SPINNEYS ZAMALEK'] = 0.95;
+
+      final result = await buildService().scanSmsInbox(reader);
+
+      expect(result.processed, 2);
+      expect(result.skipped, 1);
+      expect(result.needsReview, 1);
+    });
+
+    test('defaults to zero so existing callers are unaffected', () {
+      const result = SmsScanResult(
+        totalScanned: 0,
+        matched: 0,
+        processed: 0,
         skipped: 0,
         duplicates: 0,
         failed: 0,
@@ -228,6 +315,11 @@ void main() {
       ).processMessage(salarySms);
 
       expect(result, isA<IngestionSuccess>());
+      // 'Salary' matches no envelope rule, so the transaction it creates is
+      // itself a review item. Asserted because it is easy to assume the salary
+      // path is auto-confirmed by virtue of the parser's own 0.95 confidence;
+      // the status comes from categorization confidence, not from the parse.
+      expect((result as IngestionSuccess).needsReview, isTrue);
       expect(detected, hasLength(1));
       expect(detected.single.merchantRaw, 'Salary');
       expect(detected.single.amount, Money.egp(3500000));
@@ -272,6 +364,39 @@ void main() {
 
       expect(first, isA<IngestionSuccess>());
       expect(second, isA<IngestionDuplicate>());
+      expect(detected, hasLength(1));
+    });
+
+    test('does not fire for a plain credited message', () async {
+      final detected = <ParsedTransaction>[];
+
+      final result = await buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      ).processMessage(plainCreditSms);
+
+      expect(result, isA<IngestionSuccess>());
+      expect(detected, isEmpty);
+    });
+
+    // The envelope sync runs uncaught repository writes, so it can throw and
+    // take processMessage down with it. The announcement must already have
+    // happened by then: the transaction is stored either way, and a salary
+    // saved but never announced is a silently missing notification.
+    test('announces the salary even when the envelope sync throws', () async {
+      final detected = <ParsedTransaction>[];
+      when(() => spendSync.sync(any()))
+          .thenThrow(StateError('envelope row vanished'));
+
+      final service = buildService(
+        onSalaryDetected: (parsed) async => detected.add(parsed),
+      );
+
+      await expectLater(
+        service.processMessage(salarySms),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(stored, hasLength(1));
       expect(detected, hasLength(1));
     });
 

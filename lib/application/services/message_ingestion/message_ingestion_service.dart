@@ -39,11 +39,16 @@ class MessageIngestionService {
   /// transaction was created for it.
   ///
   /// Fires after the transaction is stored, and only on the path past the
-  /// duplicate check, so re-scanning an inbox cannot announce the same payday
-  /// twice: the source hash covers the message body, amount, sender and date,
-  /// so the second sighting of one SMS is recognized and returns
-  /// [IngestionDuplicate] before this is reached. No separate "already
-  /// announced" bookkeeping is therefore needed.
+  /// duplicate check, so re-scanning an inbox does not re-announce a salary it
+  /// has already ingested: the source hash covers the message body, amount,
+  /// sender and date, so the second sighting of one SMS returns
+  /// [IngestionDuplicate] before this is reached.
+  ///
+  /// That guarantee is per *message*, not per payday. A bank that sends two
+  /// differently worded messages for one credit hashes them differently and
+  /// fires this twice, so a caller that must announce a payday at most once
+  /// still needs its own idempotency, keyed on the pay period rather than on
+  /// the message.
   ///
   /// Exceptions thrown here are swallowed, matching
   /// `EnvelopeSpendSync.onAlert`: delivering a notification is a side effect of
@@ -80,7 +85,8 @@ class MessageIngestionService {
       return IngestionSkipped(parseResult.failure.message ?? 'Message skipped');
     }
 
-    final parsed = (parseResult as ParseSuccess).transaction;
+    final success = parseResult as ParseSuccess;
+    final parsed = success.transaction;
 
     // Step 2: Check for duplicates
     final existingId = await _checkDuplicate(parsed);
@@ -111,16 +117,19 @@ class MessageIngestionService {
 
     await _transactionRepository.create(transaction);
 
-    // Step 6: Keep the envelope's spent amount in step with its transactions.
+    // Step 6: Announce a salary credit, before the envelope sync below rather
+    // than after it. The announcement has to follow the create - the habit loop
+    // it drives is meaningless without a stored transaction - but it must not
+    // sit behind further repository work that can throw: EnvelopeSpendSync.sync
+    // lets its writes propagate, and a failure there would leave the salary
+    // saved but silently never announced.
+    await _notifySalaryDetected(success);
+
+    // Step 7: Keep the envelope's spent amount in step with its transactions.
     final envelopeId = transaction.envelopeId;
     if (envelopeId != null) {
       await _envelopeSpendSync.sync(envelopeId);
     }
-
-    // Step 7: Announce a salary credit. Deliberately last: the habit loop this
-    // drives ("tap to fund your envelopes") only makes sense once the income
-    // transaction actually exists.
-    await _notifySalaryDetected(message, parsed);
 
     return IngestionSuccess(
       transactionId: transaction.id.value,
@@ -212,29 +221,25 @@ class MessageIngestionService {
       skipped: batchResult.skipped,
       duplicates: batchResult.duplicates,
       failed: batchResult.failed,
+      needsReview: batchResult.needsReview,
       errors: batchResult.errors,
       duration: duration,
     );
   }
 
-  /// Invokes [onSalaryDetected] when [message] was a salary credit.
+  /// Invokes [onSalaryDetected] when the parsed message was a salary credit.
   ///
-  /// Classification is re-derived from the message rather than read off
-  /// [parsed], because the classification is what the notification decision is
-  /// about; the parsed transaction only records that it was income. The
-  /// registry call is skipped entirely when no callback is wired up.
-  Future<void> _notifySalaryDetected(
-    RawFinancialMessage message,
-    ParsedTransaction parsed,
-  ) async {
+  /// Reads the classification the parser already decided on rather than
+  /// re-deriving it from the message body: a parser must classify a message to
+  /// know how to parse it, so recomputing here would be a second source of
+  /// truth for one fact, free to drift from the parser's answer.
+  Future<void> _notifySalaryDetected(ParseSuccess success) async {
     final callback = onSalaryDetected;
     if (callback == null) return;
-
-    final classification = _parserRegistry.classifyMessage(message);
-    if (classification != MessageClassification.salary) return;
+    if (success.classification != MessageClassification.salary) return;
 
     try {
-      await callback(parsed);
+      await callback(success.transaction);
     } catch (_) {
       // Deliberately swallowed: see [onSalaryDetected]. The transaction is
       // already stored and must still be reported as ingested; the caller owns
@@ -332,10 +337,18 @@ class BatchIngestionResult {
   /// How many of the [successful] transactions were stored as needing review.
   ///
   /// A subset of [successful]: duplicates and skipped messages create nothing
-  /// to review. Tallied while the batch runs rather than counted afterwards so
-  /// a background scan can say "N transactions need review" about *this* scan,
-  /// instead of re-querying the whole review backlog the user has already been
-  /// told about.
+  /// to review.
+  ///
+  /// This is the *delta* for one batch, and it is the right input for deciding
+  /// **whether** to notify: zero new review items means say nothing, however
+  /// large the standing backlog. It is usually the wrong number to put in the
+  /// notification body. `TransactionRepository.getNeedsReviewCount()` owns
+  /// that, because the aggregate notification uses a fixed id and therefore
+  /// replaces rather than stacks: two scans each finding one item would
+  /// otherwise show "1 transaction needs review" twice while the user's real
+  /// queue of 13 went unmentioned. The delta also goes stale between delivery
+  /// and tap, whereas a re-read backlog is self-correcting. "1 new, 13 total"
+  /// needs both numbers.
   final int needsReview;
 
   final List<String> errors;

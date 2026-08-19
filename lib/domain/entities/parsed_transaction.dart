@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 
 import '../enums/currency.dart';
+import '../enums/message_classification.dart';
 import '../enums/transaction_source.dart';
 import '../enums/transaction_type.dart';
 import '../value_objects/money.dart';
@@ -127,7 +128,16 @@ sealed class ParseResult {}
 
 class ParseSuccess extends ParseResult {
   final ParsedTransaction transaction;
-  ParseSuccess(this.transaction);
+
+  /// What the parser decided this message was before extracting fields.
+  ///
+  /// Carried rather than recomputed: a parser has to classify a message to
+  /// know how to parse it, and callers that care *which* kind of transaction
+  /// arrived - salary notifications, for one - would otherwise re-derive the
+  /// same fact from the same body and risk drifting from the parser's answer.
+  final MessageClassification classification;
+
+  ParseSuccess(this.transaction, this.classification);
 }
 
 class ParseSkipped extends ParseResult {

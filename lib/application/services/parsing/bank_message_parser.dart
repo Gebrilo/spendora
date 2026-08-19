@@ -1,5 +1,11 @@
 import '../../../domain/entities/parsed_transaction.dart';
 import '../../../domain/entities/raw_financial_message.dart';
+import '../../../domain/enums/message_classification.dart';
+
+// Re-exported so the parsing layer stays the obvious place to look for the
+// classification, even though the enum itself now lives in the domain layer
+// alongside the ParseSuccess that carries it.
+export '../../../domain/enums/message_classification.dart';
 
 /// Interface for bank message parsers.
 ///
@@ -31,65 +37,4 @@ abstract class BankMessageParser {
   ///
   /// Returns null if the message type cannot be determined.
   MessageClassification? classify(RawFinancialMessage message);
-}
-
-/// Classification of a bank message before full parsing.
-enum MessageClassification {
-  /// Card purchase/POS transaction
-  purchase,
-
-  /// ATM withdrawal
-  atmWithdrawal,
-
-  /// Incoming transfer/deposit
-  incomingTransfer,
-
-  /// Outgoing transfer
-  outgoingTransfer,
-
-  /// Salary credit
-  salary,
-
-  /// Refund
-  refund,
-
-  /// Bank fee/charge
-  fee,
-
-  /// Balance inquiry (not a transaction)
-  balanceInquiry,
-
-  /// Promotional/marketing message
-  promotional,
-
-  /// OTP/security code
-  securityCode,
-
-  /// Service notification (not financial)
-  serviceNotification,
-
-  /// Unknown message type
-  unknown,
-}
-
-/// Extension to check if classification represents a financial transaction.
-extension MessageClassificationX on MessageClassification {
-  bool get isFinancial {
-    switch (this) {
-      case MessageClassification.purchase:
-      case MessageClassification.atmWithdrawal:
-      case MessageClassification.incomingTransfer:
-      case MessageClassification.outgoingTransfer:
-      case MessageClassification.salary:
-      case MessageClassification.refund:
-      case MessageClassification.fee:
-        return true;
-      case MessageClassification.balanceInquiry:
-      case MessageClassification.promotional:
-      case MessageClassification.securityCode:
-      case MessageClassification.serviceNotification:
-      case MessageClassification.unknown:
-        return false;
-    }
-  }
 }

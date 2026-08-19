@@ -124,6 +124,17 @@ class SmsScanResult {
   final int skipped;
   final int duplicates;
   final int failed;
+
+  /// How many of the [processed] transactions were stored as needing review.
+  ///
+  /// The signal for the single aggregate "N transactions need review"
+  /// notification a scan may raise in place of one alert per transaction. A
+  /// per-scan delta: use it to decide *whether* to notify, and
+  /// `TransactionRepository.getNeedsReviewCount()` for the figure actually
+  /// shown, since that notification replaces rather than stacks. See
+  /// `BatchIngestionResult.needsReview` for the full reasoning.
+  final int needsReview;
+
   final List<String> errors;
   final Duration duration;
 
@@ -134,6 +145,7 @@ class SmsScanResult {
     required this.skipped,
     required this.duplicates,
     required this.failed,
+    this.needsReview = 0,
     required this.errors,
     required this.duration,
   });
@@ -146,6 +158,7 @@ class SmsScanResult {
         'processed: $processed, '
         'skipped: $skipped, '
         'duplicates: $duplicates, '
-        'failed: $failed)';
+        'failed: $failed, '
+        'needsReview: $needsReview)';
   }
 }
