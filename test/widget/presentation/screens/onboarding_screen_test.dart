@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:spendora/application/providers/message_ingestion_providers.dart';
+import 'package:spendora/application/providers/notification_providers.dart';
 import 'package:spendora/application/providers/preferences_providers.dart';
+import 'package:spendora/application/services/notifications/fake_notification_service.dart';
 import 'package:spendora/domain/entities/user_preferences.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
 import 'package:spendora/presentation/navigation/app_router.dart';
@@ -74,6 +76,12 @@ void main() {
         // channel. Otherwise the step's shape depends on what the *test host*
         // answers about SMS support, and this test is about the container.
         isIosProvider.overrideWithValue(true),
+        // The alerts step asks for notification permission on Finish, and the
+        // real service's `init()` throws `MissingPluginException` on a test
+        // host. The step catches it and the test passes either way, but the
+        // run dumps a Riverpod stack trace that teaches everyone to skim past
+        // test output. The fake keeps the container's own failures legible.
+        notificationServiceProvider.overrideWithValue(FakeNotificationService()),
       ],
       child: MaterialApp.router(routerConfig: router),
     );

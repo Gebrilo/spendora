@@ -15,11 +15,19 @@ class _FakeSmsPermissionService implements SmsPermissionService {
 
   int requests = 0;
 
+  /// How many times [checkPermission] has been called. Separate from [requests]
+  /// because the iOS branch is supposed to skip even the *read*, and a request
+  /// count of zero cannot show that.
+  int checks = 0;
+
   @override
   bool get isSupported => true;
 
   @override
-  Future<SmsPermissionStatus> checkPermission() async => current;
+  Future<SmsPermissionStatus> checkPermission() async {
+    checks++;
+    return current;
+  }
 
   @override
   Future<SmsPermissionStatus> requestPermission() async {
@@ -146,7 +154,11 @@ void main() {
       await tester.pumpWidget(subject(isIos: true));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Grant'), findsNothing);
+      // The service can only answer `notSupported` on iOS and the branch does
+      // not consult it, so asking at all is a platform call made for nothing.
+      // Counting the calls is the only way to see that: the rendering is
+      // identical either way, and the test above already covers it.
+      expect(permissions.checks, 0);
     });
   });
 }

@@ -170,6 +170,33 @@ void main() {
       expect(advanced, 1);
     });
 
+    testWidgets('every alert switched off is stored as false', (tester) async {
+      await tester.pumpWidget(step());
+      await tester.pumpAndSettle();
+
+      // All four are flipped because `true` is also the default: a test that
+      // only ever asserts `isTrue` cannot tell a preference that was written
+      // from one that was never written at all, and two of these setters could
+      // be deleted outright without a single assertion noticing.
+      for (final key in const [
+        AlertsStep.thresholdKey,
+        AlertsStep.salaryKey,
+        AlertsStep.summaryKey,
+        AlertsStep.needsReviewKey,
+      ]) {
+        await tester.tap(find.byKey(key));
+        await tester.pump();
+      }
+
+      await tester.tap(find.text('Finish'));
+      await tester.pumpAndSettle();
+
+      expect(repository.stored.notifyEnvelopeThreshold, isFalse);
+      expect(repository.stored.notifySalary, isFalse);
+      expect(repository.stored.notifySummary, isFalse);
+      expect(repository.stored.notifyNeedsReview, isFalse);
+    });
+
     testWidgets('the privacy toggle is stored', (tester) async {
       await tester.pumpWidget(step());
       await tester.pumpAndSettle();
