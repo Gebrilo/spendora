@@ -234,6 +234,10 @@ class SettingsScreen extends ConsumerWidget {
     );
 
     if (confirmed != true) return;
+    // The confirm dialog is an await, so this screen may be gone by the time
+    // it resolves - a notification tap routes elsewhere while it is open, for
+    // one. Reading ScaffoldMessenger off a dead context throws.
+    if (!context.mounted) return;
 
     final messenger = ScaffoldMessenger.of(context);
 
@@ -342,22 +346,20 @@ class SettingsScreen extends ConsumerWidget {
     );
 
     if (confirmed != true) return;
+    // See the note in the erase handler: the confirm dialog is an await.
+    if (!context.mounted) return;
 
     final messenger = ScaffoldMessenger.of(context);
 
     try {
       final summary = await ref.read(demoDataSeederProvider).seed();
 
-      ref.invalidate(currentBudgetPeriodProvider);
-      ref.invalidate(currentEnvelopesProvider);
-      ref.invalidate(recentTransactionsProvider);
-      ref.invalidate(needsReviewCountProvider);
-      ref.invalidate(needsReviewTransactionsProvider);
-      ref.invalidate(accountsProvider);
-      ref.invalidate(activeAccountsProvider);
-      ref.invalidate(currentMonthSummaryProvider);
-      ref.invalidate(topMerchantsProvider);
-      ref.invalidate(monthlyTrendProvider);
+      // Was a hand-copied list that had drifted from _refreshEverything,
+      // missing periodSummaryProvider - so the Insights period figures kept
+      // showing the pre-demo month until something else invalidated them.
+      // Seeding replaces every table, so the two call sites want the same
+      // list by definition and there is no reason for a second copy.
+      _refreshEverything(ref);
 
       messenger.showSnackBar(
         SnackBar(content: Text('Demo data loaded — $summary')),

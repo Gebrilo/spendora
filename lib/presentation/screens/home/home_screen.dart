@@ -6,7 +6,7 @@ import '../../../application/providers/providers.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
-import '../../../domain/entities/envelope.dart';
+import '../../../domain/value_objects/money.dart';
 import '../../widgets/envelope_card.dart';
 import '../../navigation/app_router.dart';
 import '../../widgets/money_text.dart';
@@ -183,8 +183,16 @@ String homeGreeting({required DateTime now, String? displayName}) {
 }
 
 class _BudgetSummaryCard extends StatelessWidget {
-  final dynamic availableToSpend;
-  final dynamic spentThisMonth;
+  /// Both fields were `dynamic`, which in a budgeting app is the worst place
+  /// to lose type checking: `MoneyText` takes a `Money`, so a wrong type got
+  /// past the compiler and failed at runtime on the screen the user opens
+  /// first. `totalAvailableProvider` and `totalSpentProvider` are both
+  /// `Provider<Money>`, so the annotation costs nothing and was only ever
+  /// absent by omission.
+  final Money availableToSpend;
+
+  /// See [availableToSpend].
+  final Money spentThisMonth;
 
   const _BudgetSummaryCard({
     required this.availableToSpend,
