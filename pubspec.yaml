@@ -42,6 +42,9 @@ dependencies:
 
   # Local Notifications
   flutter_local_notifications: ^22.3.0
+  # Direct dependency because LocalNotificationService imports it: zonedSchedule
+  # takes a TZDateTime and the time zone database has to be initialised by us.
+  timezone: ^0.11.1
 
   # Background Tasks (Android SMS scan)
   workmanager: ^0.10.8
