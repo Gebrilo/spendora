@@ -1083,7 +1083,26 @@ Walk all four steps; confirm Home is populated and greets by name.
 
 **Step 5: Threshold alert end to end** — add an expense pushing an envelope past 80%; confirm exactly one notification, and that a second expense produces none until 100% is crossed.
 
-**Step 6: Commit**
+**Step 6: Notification permission and the release permission set**
+
+The `POST_NOTIFICATIONS` prompt must actually appear during onboarding step 4. Until Task 18 it appeared nowhere, and on Android 13+ that meant every notification the subsystem produced was dropped with no exception and nothing in a log. Verify the grant, then verify a denial still lands the user on Home.
+
+```bash
+adb shell dumpsys package com.spendora.spendora | grep -A2 POST_NOTIFICATIONS
+```
+
+Then confirm the release APK's permission set against the privacy claim:
+
+```bash
+flutter build apk --release
+aapt dump permissions build/app/outputs/flutter-apk/app-release.apk
+```
+
+Expected, and **no `INTERNET`**: `READ_SMS`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS`, `VIBRATE`, `USE_BIOMETRIC`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SHORT_SERVICE`, `WAKE_LOCK`, `ACCESS_NETWORK_STATE`.
+
+A debug merged manifest *does* contain `INTERNET`, which looks alarming and is not: Flutter's tooling injects it through `android/app/src/debug/AndroidManifest.xml` and `src/profile/` so the tool can attach for hot reload. Neither source set is part of a release build. `ACCESS_NETWORK_STATE` and `WAKE_LOCK` come from `androidx.work` by way of `workmanager_android`; the first only reads connectivity state and grants no network access, and without `INTERNET` the app cannot open a socket regardless. So the local-only claim holds in release — but it holds by inheritance from three transitive manifests, which is exactly the kind of thing that changes under you when a dependency is bumped. Re-run this check before every release.
+
+**Step 7: Commit**
 
 ```bash
 git add -A
