@@ -2,6 +2,51 @@
 ///
 /// Deliberately free of Flutter, Riverpod, repository and plugin dependencies
 /// so every branch — including hostile input — can be exercised in unit tests.
+///
+/// ## Calling sequence
+///
+/// The two functions here are one read-decide-write step, and callers (see
+/// `EnvelopeSpendSync`) must run them in this order:
+///
+/// ```
+/// await envelopeRepo.updateSpentAmount(id, newSpend);      // 1. store the spend
+/// final used = (await envelopeRepo.getById(id))!.usedPercentage;  // 2. re-read after 1
+/// final alert = evaluateBudgetAlert(
+///   usedPercentage: used,
+///   lastAnnouncedLevel: await envelopeRepo.getAlertLevel(id),
+///   warnPercent: prefs.envelopeWarnPercent,
+/// );
+/// if (alert != null) {                                     // 3. announce, then record
+///   await notify(alert);
+///   await envelopeRepo.setAlertLevel(id, alert.storedLevel);
+/// } else {                                                 // 4. only when 3 was silent
+///   final reset = resetLevelFor(
+///     usedPercentage: used,
+///     warnPercent: prefs.envelopeWarnPercent,
+///   );
+///   if (reset != null) await envelopeRepo.setAlertLevel(id, reset);
+/// }
+/// ```
+///
+/// Four things make or break it:
+///
+/// 1. **Re-read `usedPercentage` after the new spend is stored.** Evaluating
+///    the pre-transaction figure misses the crossing or reports it a purchase
+///    late, and every test in the suite still passes while it does so.
+/// 2. **[resetLevelFor] runs only when [evaluateBudgetAlert] returned null.**
+///    They are complements covering one usage figure between them, not
+///    alternatives to choose from.
+/// 3. **Pass the same `warnPercent` to both.** A mismatch clears the stored
+///    level while usage is still inside the warning band, so the next
+///    transaction warns all over again — a notification per purchase.
+/// 4. **Persist [BudgetAlertLevel.storedLevel]**, never `warnPercent`, and
+///    persist it even if delivering the notification failed; otherwise the
+///    same alert is retried on every later transaction.
+///
+/// The `de-duplication contract` group in
+/// `test/unit/application/budget_alert_evaluator_test.dart` drives that exact
+/// sequence over a run of transactions and asserts each crossing is announced
+/// once.
 library;
 
 /// How far past its budget an envelope has gone.
@@ -51,6 +96,15 @@ const int maxWarnPercent = 99;
 /// rather than rejected: a corrupt row degrades to a still-useful threshold
 /// instead of silently switching budget alerts off. Silence is the one failure
 /// mode a budget alert cannot afford.
+///
+/// These bounds are deliberately wider than
+/// `UserPreferences.minEnvelopeWarnPercent` / `maxEnvelopeWarnPercent` (50–95),
+/// which is the range the settings UI writes, and they should **not** be
+/// consolidated onto those constants. `UserPreferencesRepositoryImpl._fromRow`
+/// does not clamp on read and `UserPreferences.normalized()` only applies on
+/// write, so a legacy row of, say, 20 arrives here untouched. Narrowing to 50
+/// would move when those users get warned; clamping to [minWarnPercent] keeps
+/// their threshold while still ruling out the values that break the logic.
 int normalizeWarnPercent(int warnPercent) {
   if (warnPercent < minWarnPercent) return minWarnPercent;
   if (warnPercent > maxWarnPercent) return maxWarnPercent;
@@ -65,8 +119,13 @@ int normalizeWarnPercent(int warnPercent) {
 ///
 /// Bands, after [normalizeWarnPercent] is applied to [warnPercent]:
 ///
-/// * `usedPercentage <= 0` — nothing spent, or refunds outweigh spending.
-///   Never an alert, whatever the threshold says.
+/// * `usedPercentage <= 0` — nothing spent, or refunds outweigh spending:
+///   never an alert. This guard is belt and braces, not load-bearing. Because
+///   [minWarnPercent] is 1, a non-positive percentage already falls short of
+///   every clamped threshold, so deleting the line would not change a single
+///   result. It stays as an explicit statement that an untouched envelope is
+///   never an alert, so that lowering [minWarnPercent] later cannot quietly
+///   make one.
 /// * `[warnPercent, 100)` — [BudgetAlertLevel.nearingBudget].
 /// * `[100, infinity)` — [BudgetAlertLevel.overspent].
 ///
@@ -124,8 +183,13 @@ BudgetAlertLevel? evaluateBudgetAlert({
 /// inside the warning band, and the next transaction would warn all over
 /// again — the notification-per-purchase bug this module exists to prevent.
 ///
-/// A non-finite [usedPercentage] returns null: stored state is never discarded
-/// on the strength of a broken number.
+/// Negative and non-finite percentages are handled differently on purpose, and
+/// it is not an oversight that only one of them clears the level. A negative
+/// percentage is a real figure — refunds outweighed spending — so it is
+/// genuinely under the threshold and clears the level like any other
+/// under-threshold value. NaN or an infinity says nothing about usage at all,
+/// so it returns null: stored state is never discarded on the strength of a
+/// broken number.
 int? resetLevelFor({
   required double usedPercentage,
   required int warnPercent,

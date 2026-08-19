@@ -267,6 +267,27 @@ void main() {
       }
     });
 
+    test('a percentage a hair under a band stays out of it', () {
+      // The comparisons are >=, so the value just below must fall short.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 79.999999999,
+          lastAnnouncedLevel: 0,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+      expect(resetLevelFor(usedPercentage: 79.999999999, warnPercent: 80), 0);
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 99.999999999,
+          lastAnnouncedLevel: 80,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+    });
+
     test('a negative percentage clears the stored level', () {
       expect(resetLevelFor(usedPercentage: -1, warnPercent: 80), 0);
       expect(resetLevelFor(usedPercentage: -500, warnPercent: 80), 0);
@@ -323,6 +344,62 @@ void main() {
       );
     });
 
+    test('the nearing marker is read at its exact boundary', () {
+      // 79 is one short of the marker: the warning has not been announced.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 85,
+          lastAnnouncedLevel: 79,
+          warnPercent: 80,
+        ),
+        BudgetAlertLevel.nearingBudget,
+      );
+      // 80 is the marker itself, and 81 is past it: it has.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 85,
+          lastAnnouncedLevel: 80,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 85,
+          lastAnnouncedLevel: 81,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+    });
+
+    test('the overspent marker is read at its exact boundary', () {
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 120,
+          lastAnnouncedLevel: 99,
+          warnPercent: 80,
+        ),
+        BudgetAlertLevel.overspent,
+      );
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 120,
+          lastAnnouncedLevel: 100,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 120,
+          lastAnnouncedLevel: 101,
+          warnPercent: 80,
+        ),
+        isNull,
+      );
+    });
+
     test('an absurd stored level suppresses alerts but self-heals', () {
       expect(
         evaluateBudgetAlert(
@@ -354,10 +431,20 @@ void main() {
   });
 
   group('evaluateBudgetAlert and resetLevelFor agree', () {
-    test('the stored level is never cleared while an alert would fire', () {
+    test('the threshold splits usage cleanly, in both directions', () {
+      // Both halves of the risk, not just one. Disjointness ("the level is
+      // never cleared while an alert would fire") rules out the
+      // notification-per-purchase bug; totality ("under the threshold the
+      // level is always cleared, and a fresh crossing above it always
+      // alerts") rules out alerts going quiet altogether.
+      var combinations = 0;
+
       for (final warnPercent in <int>[-5, 0, 1, 50, 80, 95, 99, 100, 250]) {
+        final effective = normalizeWarnPercent(warnPercent);
+
         for (var tenths = -50; tenths <= 1500; tenths++) {
           final used = tenths / 10;
+          final reason = 'used $used / warnPercent $warnPercent';
           final reset = resetLevelFor(
             usedPercentage: used,
             warnPercent: warnPercent,
@@ -367,14 +454,19 @@ void main() {
             lastAnnouncedLevel: 0,
             warnPercent: warnPercent,
           );
-          if (reset == 0) {
-            expect(alert, isNull, reason: 'reset at $used / $warnPercent');
+
+          if (used < effective) {
+            expect(reset, 0, reason: reason);
+            expect(alert, isNull, reason: reason);
+          } else {
+            expect(reset, isNull, reason: reason);
+            expect(alert, isNotNull, reason: reason);
           }
-          if (alert != null) {
-            expect(reset, isNull, reason: 'alert at $used / $warnPercent');
-          }
+          combinations++;
         }
       }
+
+      expect(combinations, 9 * 1551);
     });
   });
 
