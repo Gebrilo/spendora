@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 
 /// App color palette.
 ///
-/// Premium, calm finance app aesthetic with teal/green primary.
+/// Premium, calm finance app aesthetic built around the Spendora brand green.
 abstract class AppColors {
-  // Primary colors - Teal/Green for financial calm
-  static const Color primary = Color(0xFF0D9488);
-  static const Color primaryLight = Color(0xFF14B8A6);
-  static const Color primaryDark = Color(0xFF0F766E);
-  static const Color primaryContainer = Color(0xFFCCFBF1);
-  static const Color onPrimaryContainer = Color(0xFF042F2E);
+  // Primary colors - sampled from the Spendora logo so the launcher icon and
+  // the app chrome are the same green.
+  static const Color primary = Color(0xFF04AF54);
+  static const Color primaryLight = Color(0xFF0DD947);
+  static const Color primaryDark = Color(0xFF038A42);
+  static const Color primaryContainer = Color(0xFFD6FBE4);
+  static const Color onPrimaryContainer = Color(0xFF04331A);
 
   // Secondary colors - Warm accent
   static const Color secondary = Color(0xFFF59E0B);
