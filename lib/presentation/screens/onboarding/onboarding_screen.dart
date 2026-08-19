@@ -6,6 +6,7 @@ import '../../../application/providers/preferences_providers.dart';
 import '../../../core/theme/spacing.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/onboarding_gate.dart';
+import '../../widgets/spendora_logo.dart';
 
 /// How every onboarding step is built.
 ///
@@ -206,13 +207,8 @@ class _WelcomeStep extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Task 14 swaps this for the SpendoraLogo widget; the icon asset is
-          // not declared in pubspec.yaml yet, so referencing it would throw.
-          Icon(
-            Icons.account_balance_wallet_rounded,
-            size: 72,
-            color: theme.colorScheme.primary,
-          ),
+          // Center because this Column stretches its children.
+          const Center(child: SpendoraLogo(size: 72)),
           const SizedBox(height: Spacing.xxl),
           Text(
             'Welcome to Spendora',
