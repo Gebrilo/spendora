@@ -6,7 +6,9 @@ import '../../../application/providers/preferences_providers.dart';
 import '../../../core/theme/spacing.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/onboarding_gate.dart';
+import 'steps/alerts_step.dart';
 import 'steps/envelopes_step.dart';
+import 'steps/messages_step.dart';
 import 'steps/welcome_step.dart';
 
 /// How every onboarding step is built.
@@ -24,8 +26,9 @@ typedef OnboardingStepBuilder = Widget Function(
 ///
 /// This is the container only: it owns the page sequence, the progress
 /// indicator, back navigation, and the single place where completion is
-/// persisted. The real steps (Tasks 16-18) are added by appending their
-/// builders to [_steps]; nothing else here needs to change.
+/// persisted. Each step saves its own data before calling `onContinue`; the
+/// container saves nothing but the completion latch. A step is added by
+/// appending its builder to [_steps] and nothing else here changes.
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key});
 
@@ -43,6 +46,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   late final List<OnboardingStepBuilder> _steps = [
     (context, onContinue) => WelcomeStep(onContinue: onContinue),
     (context, onContinue) => EnvelopesStep(onContinue: onContinue),
+    (context, onContinue) => MessagesStep(onContinue: onContinue),
+    (context, onContinue) => AlertsStep(onContinue: onContinue),
   ];
 
   @override

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:spendora/application/providers/message_ingestion_providers.dart';
 import 'package:spendora/application/providers/preferences_providers.dart';
 import 'package:spendora/domain/entities/user_preferences.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
@@ -69,6 +70,10 @@ void main() {
       overrides: [
         userPreferencesRepositoryProvider.overrideWithValue(repository),
         onboardingGateProvider.overrideWithValue(gate),
+        // Pins the messages step to its iOS branch, which touches no platform
+        // channel. Otherwise the step's shape depends on what the *test host*
+        // answers about SMS support, and this test is about the container.
+        isIosProvider.overrideWithValue(true),
       ],
       child: MaterialApp.router(routerConfig: router),
     );
@@ -80,8 +85,15 @@ void main() {
   /// about completion has to walk the whole sequence. Kept as one helper so
   /// adding a step is a one-line change here rather than an edit per test.
   Future<void> walkToTheEnd(WidgetTester tester) async {
-    for (final label in const ['Get started', 'Continue']) {
-      await tester.tap(find.text(label));
+    for (final label in const [
+      'Get started',
+      'Continue',
+      'Continue',
+      'Finish',
+    ]) {
+      // `hitTestable` disambiguates: the PageView keeps neighbouring pages in
+      // the tree, so a label shared by two steps matches twice.
+      await tester.tap(find.text(label).hitTestable());
       await tester.pumpAndSettle();
     }
   }
@@ -119,7 +131,7 @@ void main() {
       expect(gate.isCompleted, isFalse);
       // Still on the last step rather than bounced back to the start: the user
       // retries the finish, they do not redo the flow.
-      expect(find.text('Choose your envelopes'), findsOneWidget);
+      expect(find.text('Choose your alerts'), findsOneWidget);
       expect(find.textContaining('Could not save your setup'), findsOneWidget);
     });
   });
