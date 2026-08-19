@@ -70,7 +70,23 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  # Assets will be added as needed
-  # assets:
-  #   - assets/icons/
+  assets:
+    # The Spendora mark, its adaptive-icon foreground and the horizontal
+    # wordmark lockup. SpendoraLogo/SpendoraLockup render these in-app, and the
+    # flutter_launcher_icons block below generates the platform launcher icons
+    # from the same files.
+    - assets/icon/
+  # Further asset folders will be added as needed
   #   - assets/images/
+
+# Launcher icon generation: `dart run flutter_launcher_icons`.
+# The adaptive background is AppColors.primary; the foreground PNG already has
+# the mark inset into the 66% adaptive-icon safe zone. remove_alpha_ios is
+# required because the App Store rejects iOS icons that carry an alpha channel.
+flutter_launcher_icons:
+  image_path: "assets/icon/spendora.png"
+  android: true
+  ios: true
+  adaptive_icon_background: "#04AF54"
+  adaptive_icon_foreground: "assets/icon/spendora_foreground.png"
+  remove_alpha_ios: true
