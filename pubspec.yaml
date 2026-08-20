@@ -49,6 +49,17 @@ dependencies:
   # Background Tasks (Android SMS scan)
   workmanager: ^0.10.8
 
+  # The READ_SMS method channel (com.spendora/sms).
+  #
+  # A local package rather than code in android/app, and the dependency is what
+  # does the work: it is what puts the handler into GeneratedPluginRegistrant,
+  # and so onto WorkManager's headless engine as well as the activity's. While
+  # it was registered in MainActivity the hourly sweep ran in an engine with no
+  # such channel and quietly ingested nothing. Nothing imports the Dart library;
+  # do not remove this entry as unused.
+  spendora_sms:
+    path: packages/spendora_sms
+
   # Icons
   cupertino_icons: ^1.0.8
 

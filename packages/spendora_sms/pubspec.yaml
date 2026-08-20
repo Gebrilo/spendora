@@ -1,0 +1,30 @@
+name: spendora_sms
+description: >-
+  Spendora's READ_SMS platform channel, packaged as a Flutter plugin so that it
+  is registered on every FlutterEngine rather than only the activity's.
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.0
+  flutter: '>=3.3.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      # Android only, and deliberately so: iOS grants no app access to the SMS
+      # inbox at any price, and the Dart callers already gate every entry point
+      # on `Platform.isAndroid`. Declaring an iOS stub here would buy nothing
+      # but a second empty implementation to keep in step.
+      android:
+        package: com.spendora.spendora_sms
+        pluginClass: SpendoraSmsPlugin

@@ -589,10 +589,15 @@ Future<void> _logSmsChannelReachability() async {
     _log('sms channel answered, permission=$status');
   } on MissingPluginException catch (error) {
     _log('SMS CHANNEL UNREACHABLE in the background isolate ($error). '
-        'The handler is registered in MainActivity.configureFlutterEngine, so '
-        'it exists only on the activity engine; WorkManager runs on its own '
-        'engine, where only pubspec plugins are registered. The sweep will '
-        'read an empty inbox until the handler moves into a Flutter plugin.');
+        'The handler lives in the `spendora_sms` plugin package precisely so '
+        'that GeneratedPluginRegistrant puts it on every engine, this one '
+        'included — it used to be registered in '
+        'MainActivity.configureFlutterEngine, which runs for the activity '
+        'engine alone, and the sweep read an empty inbox for as long as that '
+        'was true. Seeing this line again means the registration itself broke: '
+        'check that the path dependency on packages/spendora_sms is still in '
+        'pubspec.yaml and that SpendoraSmsPlugin appears in '
+        'GeneratedPluginRegistrant.java.');
   } catch (error) {
     _log('sms channel failed: $error');
   }
