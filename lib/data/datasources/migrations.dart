@@ -20,11 +20,32 @@ const _v2 = <String>[
   'ALTER TABLE envelopes ADD COLUMN last_alert_level INTEGER NOT NULL DEFAULT 0',
 ];
 
+/// Columns introduced in version 3: the savings/goal envelope kind.
+///
+/// Any change here must be mirrored in `DatabaseProvider._onCreate`, as with
+/// [_v2] above.
+///
+/// `kind` defaults to `'spending'`, which is what makes the upgrade safe:
+/// every envelope that already exists was created as a budget to spend down,
+/// and must keep behaving that way. A default of `'savings'`, or a nullable
+/// column read as savings, would silently reinterpret the whole of an existing
+/// budget - and would stop budget alerts firing for any of it.
+///
+/// `target_amount_minor` is nullable on purpose: NULL means "no goal set",
+/// which is the correct state for every pre-v3 row and for a spending
+/// envelope. A `NOT NULL DEFAULT 0` would be indistinguishable from a goal of
+/// zero.
+const _v3 = <String>[
+  "ALTER TABLE envelopes ADD COLUMN kind TEXT NOT NULL DEFAULT 'spending'",
+  'ALTER TABLE envelopes ADD COLUMN target_amount_minor INTEGER',
+];
+
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.
 List<String> migrationStatements({required int from, required int to}) {
   final statements = <String>[];
   if (from < 2 && to >= 2) statements.addAll(_v2);
+  if (from < 3 && to >= 3) statements.addAll(_v3);
   return statements;
 }

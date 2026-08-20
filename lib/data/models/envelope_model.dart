@@ -1,5 +1,6 @@
 import '../../domain/entities/envelope.dart';
 import '../../domain/enums/currency.dart';
+import '../../domain/enums/envelope_kind.dart';
 import '../../domain/enums/rollover_mode.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
@@ -10,6 +11,17 @@ class EnvelopeModel {
   final String name;
   final String icon;
   final String? colorToken;
+
+  /// `EnvelopeKind.name`, defaulting to spending.
+  ///
+  /// Defaulted rather than required so a map assembled without the v3 columns
+  /// - an older row read mid-upgrade, or a fixture in a test - still produces
+  /// the pre-v3 behaviour instead of throwing.
+  final String kind;
+
+  /// Savings goal in minor units, or null when there is no goal.
+  final int? targetAmountMinor;
+
   final String budgetPeriodId;
   final int allocatedAmountMinor;
   final int spentAmountMinor;
@@ -26,6 +38,8 @@ class EnvelopeModel {
     required this.name,
     required this.icon,
     this.colorToken,
+    this.kind = 'spending',
+    this.targetAmountMinor,
     required this.budgetPeriodId,
     required this.allocatedAmountMinor,
     required this.spentAmountMinor,
@@ -44,6 +58,8 @@ class EnvelopeModel {
       name: map['name'] as String,
       icon: map['icon'] as String,
       colorToken: map['color_token'] as String?,
+      kind: map['kind'] as String? ?? EnvelopeKind.spending.name,
+      targetAmountMinor: (map['target_amount_minor'] as num?)?.toInt(),
       budgetPeriodId: map['budget_period_id'] as String,
       allocatedAmountMinor: map['allocated_amount_minor'] as int,
       spentAmountMinor: map['spent_amount_minor'] as int,
@@ -63,6 +79,8 @@ class EnvelopeModel {
       name: entity.name,
       icon: entity.icon,
       colorToken: entity.colorToken,
+      kind: entity.kind.name,
+      targetAmountMinor: entity.targetAmount?.minorUnits,
       budgetPeriodId: entity.budgetPeriodId.value,
       allocatedAmountMinor: entity.allocatedAmount.minorUnits,
       spentAmountMinor: entity.spentAmount.minorUnits,
@@ -82,6 +100,8 @@ class EnvelopeModel {
       'name': name,
       'icon': icon,
       'color_token': colorToken,
+      'kind': kind,
+      'target_amount_minor': targetAmountMinor,
       'budget_period_id': budgetPeriodId,
       'allocated_amount_minor': allocatedAmountMinor,
       'spent_amount_minor': spentAmountMinor,
@@ -102,6 +122,10 @@ class EnvelopeModel {
       name: name,
       icon: icon,
       colorToken: colorToken,
+      kind: EnvelopeKind.fromName(kind),
+      targetAmount: targetAmountMinor == null
+          ? null
+          : Money.fromMinor(targetAmountMinor!, currencyEnum),
       budgetPeriodId: BudgetPeriodId(budgetPeriodId),
       allocatedAmount: Money.fromMinor(allocatedAmountMinor, currencyEnum),
       spentAmount: Money.fromMinor(spentAmountMinor, currencyEnum),

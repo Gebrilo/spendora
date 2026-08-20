@@ -36,8 +36,63 @@ void main() {
       expect(statements.firstWhere((s) => s.contains('last_alert_level')), contains('DEFAULT 0'));
     });
 
+    test('upgrading from v2 adds the savings envelope columns', () {
+      final statements = migrationStatements(from: 2, to: 3);
+
+      expect(statements, hasLength(2));
+      for (final statement in statements) {
+        expect(statement, startsWith('ALTER TABLE envelopes ADD COLUMN '));
+      }
+      expect(statements.any((s) => s.contains(' kind ')), isTrue);
+      expect(statements.any((s) => s.contains(' target_amount_minor ')), isTrue);
+    });
+
+    test('existing envelopes migrate to the spending kind', () {
+      // The whole safety of this migration. Every envelope that already
+      // exists was created as a budget to spend down, and reinterpreting any
+      // of them as a savings goal would both change what its figures mean and
+      // switch its budget alerts off.
+      final kind = migrationStatements(from: 2, to: 3)
+          .firstWhere((s) => s.contains('kind'));
+
+      expect(kind, contains("NOT NULL DEFAULT 'spending'"));
+    });
+
+    test('the goal column is nullable so "no goal" stays distinguishable', () {
+      final target = migrationStatements(from: 2, to: 3)
+          .firstWhere((s) => s.contains('target_amount_minor'));
+
+      // NOT NULL DEFAULT 0 would read back as a goal of zero on every
+      // pre-v3 row, which is not the same thing as no goal at all.
+      expect(target.contains('NOT NULL'), isFalse);
+      expect(target.contains('DEFAULT'), isFalse);
+    });
+
+    test('a v1 database is taken all the way to v3 in one pass', () {
+      final statements = migrationStatements(from: 1, to: 3);
+
+      expect(statements, hasLength(9));
+      // v2 before v3: the order the statements are returned in is the order
+      // they are executed in.
+      expect(
+        statements.indexWhere((s) => s.contains('last_alert_level')),
+        lessThan(statements.indexWhere((s) => s.contains('kind'))),
+      );
+    });
+
+    test('stopping at v2 does not apply the v3 columns', () {
+      final statements = migrationStatements(from: 1, to: 2);
+
+      expect(statements.any((s) => s.contains('kind')), isFalse);
+      expect(
+        statements.any((s) => s.contains('target_amount_minor')),
+        isFalse,
+      );
+    });
+
     test('already-current database needs no work', () {
       expect(migrationStatements(from: 2, to: 2), isEmpty);
+      expect(migrationStatements(from: 3, to: 3), isEmpty);
     });
   });
 }

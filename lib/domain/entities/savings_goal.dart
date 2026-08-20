@@ -4,8 +4,17 @@ import '../value_objects/value_objects.dart';
 
 /// Represents a savings goal that the user is working towards.
 ///
-/// Savings goals track progress towards a target amount,
-/// optionally with a target date.
+/// **SUPERSEDED — do not build on this.**
+///
+/// Savings goals are modelled as envelopes with `EnvelopeKind.savings` and an
+/// `Envelope.targetAmount`, which is what the user asked for: the goal lives
+/// in the same list as the budgets rather than in a parallel feature.
+///
+/// This entity and `SavingsGoalRepository` were never implemented past the
+/// domain layer - no data model, no repository implementation, no UI, and
+/// nothing anywhere writes the `savings_goals` table - so nothing is lost by
+/// leaving them here unused. They are kept only so the history of the schema
+/// stays readable next to the still-present table. Extend `Envelope` instead.
 class SavingsGoal extends Equatable {
   /// Unique identifier
   final SavingsGoalId id;

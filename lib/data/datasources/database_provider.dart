@@ -31,7 +31,7 @@ class DatabaseKeyUnavailableException implements Exception {
 /// platform secure storage (Android Keystore / iOS Keychain).
 class DatabaseProvider {
   static const String _databaseName = 'spendora.db';
-  static const int _databaseVersion = 2;
+  static const int _databaseVersion = 3;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -199,6 +199,9 @@ class DatabaseProvider {
         updated_at TEXT NOT NULL,
         -- v2: mirrors the ALTER in migrations.dart. Keep in sync.
         last_alert_level INTEGER NOT NULL DEFAULT 0,
+        -- v3: mirrors the ALTERs in migrations.dart. Keep in sync.
+        kind TEXT NOT NULL DEFAULT 'spending',
+        target_amount_minor INTEGER,
         FOREIGN KEY (budget_period_id) REFERENCES budget_periods(id)
       )
     ''');
@@ -242,6 +245,18 @@ class DatabaseProvider {
       )
     ''');
 
+    // SUPERSEDED by the savings envelope kind (v3).
+    //
+    // Savings goals are now envelopes with `kind = 'savings'` and a
+    // `target_amount_minor`, which is what the user asked for: one list where
+    // a goal sits alongside the budgets. `SavingsGoal`, `SavingsGoalRepository`
+    // and this table were never implemented beyond the domain layer - there is
+    // no model, no repository implementation, no UI and no writer - so this
+    // table is empty on every install that exists.
+    //
+    // It is kept, rather than dropped, only because dropping it buys nothing
+    // and a DROP in a migration is the kind of statement that is dangerous to
+    // get wrong. Do not build on it; extend `Envelope`/`EnvelopeKind` instead.
     await db.execute('''
       CREATE TABLE savings_goals (
         id TEXT PRIMARY KEY,

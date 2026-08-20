@@ -3,6 +3,10 @@ import '../value_objects/entity_id.dart';
 import '../value_objects/money.dart';
 
 /// Repository interface for SavingsGoal persistence.
+///
+/// **SUPERSEDED and unimplemented** — see the note on `SavingsGoal`. Savings
+/// goals are envelopes with `EnvelopeKind.savings`; nothing implements this
+/// interface and nothing should.
 abstract class SavingsGoalRepository {
   /// Retrieves all savings goals, ordered by displayOrder.
   Future<List<SavingsGoal>> getAll();
