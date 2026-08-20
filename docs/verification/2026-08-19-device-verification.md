@@ -66,7 +66,7 @@ Both are queued as fixes; neither blocks.
 ## Not yet covered
 
 - **v1 → v2 migration over real pre-existing data.** Verified earlier in the session on this emulator against a populated v1 database: the migration ran once cleanly, 0 `no such column`, all data intact. Not re-run against this build, because a clean install never exercises it. **Re-run before release.**
-- **Release permission set** (`aapt dump permissions` on an `--release` build) — the `INTERNET` check from Task 20 step 6. Debug analysis says the claim holds: `INTERNET` comes only from Flutter's `debug`/`profile` source sets, and `ACCESS_NETWORK_STATE`/`WAKE_LOCK` come from `androidx.work` and grant no network access. **Confirm on a real release build.**
+- ~~Release permission set.~~ **Done.** `aapt2 dump permissions` on the signed release APK confirms **no `INTERNET`**, so the local-only claim is now proven rather than inferred — the app cannot open a network socket at all. The set is exactly: `READ_SMS`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS`, `VIBRATE`, `USE_BIOMETRIC`, `USE_FINGERPRINT`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SHORT_SERVICE`, `WAKE_LOCK`, `ACCESS_NETWORK_STATE`. Re-run before every release, since it holds by inheritance from transitive manifests.
 - **Background scan ingesting anything.** Blocked: `com.spendora/sms` is registered in `MainActivity.configureFlutterEngine`, so it exists only on the activity engine. WorkManager's engine gets `MissingPluginException`, which maps to "permission not granted", so the sweep runs correctly over nothing. Needs the handler moved into a plugin package.
 - **Notification taps.** `onDeepLink` is unset, so a tap opens the app but does not route. Payloads are correct and ready.
 - Doze / OEM battery behaviour over many hours.
@@ -102,3 +102,11 @@ The agent that wrote these fixes died before reporting, so each was mutation-tes
 | Point the in-app mark back at the launcher tile | yes |
 
 Two earlier attempts at the timeout and keyboard mutations were **false kills**: the regexes left dangling syntax, so the tests failed to compile rather than catching anything. Both were redone as syntactically valid mutations and confirmed with a clean analyzer run.
+
+## Release build — 1.0.0 (versionCode 1)
+
+Signed with the project's own release keystore, not the debug key. `apksigner verify` reports `Verifies` under APK Signature Scheme v2, signer `CN=Spendora, O=Spendora, C=EG`, certificate SHA-256 `216c8e6f…af0198dc`, matching the keystore.
+
+The signature change was demonstrated rather than assumed: installing the release APK over the previously installed debug-signed copy fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match`. That is the exact failure a debug-signed install would have caused months later, and for this app it is unrecoverable — the fix is an uninstall, which erases the encrypted database and its Keystore entry.
+
+Installed clean and launched: onboarding renders, no crash, nothing in logcat.
