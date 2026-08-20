@@ -77,14 +77,16 @@ void main() {
     });
 
     group('savings envelope columns', () {
-      Map<String, dynamic> row({String? kind, int? targetAmountMinor}) => {
+      Map<String, dynamic> row({
+        String kind = 'savings',
+        int? targetAmountMinor = 100000,
+      }) => {
             'id': 'env-1',
             'name': 'Holiday',
             'icon': 'savings',
             'color_token': null,
-            if (kind != null) 'kind': kind,
-            if (targetAmountMinor != null)
-              'target_amount_minor': targetAmountMinor,
+            'kind': kind,
+            'target_amount_minor': targetAmountMinor,
             'budget_period_id': 'period-1',
             'allocated_amount_minor': 25000,
             'spent_amount_minor': 0,
@@ -98,9 +100,7 @@ void main() {
           };
 
       test('a savings row round-trips its kind and goal', () {
-        final entity =
-            EnvelopeModel.fromMap(row(kind: 'savings', targetAmountMinor: 100000))
-                .toEntity();
+        final entity = EnvelopeModel.fromMap(row()).toEntity();
 
         expect(entity.kind, EnvelopeKind.savings);
         expect(entity.targetAmount, Money.fromMinor(100000, Currency.egp));
@@ -115,7 +115,11 @@ void main() {
         // Guards the upgrade path and every pre-v3 fixture: a missing `kind`
         // must not throw, and must not be read as a savings goal - that would
         // reinterpret an existing budget and silence its alerts.
-        final entity = EnvelopeModel.fromMap(row()).toEntity();
+        final preV3 = Map<String, dynamic>.from(row())
+          ..remove('kind')
+          ..remove('target_amount_minor');
+
+        final entity = EnvelopeModel.fromMap(preV3).toEntity();
 
         expect(entity.kind, EnvelopeKind.spending);
         expect(entity.targetAmount, isNull);
