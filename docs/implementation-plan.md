@@ -243,7 +243,8 @@ test/
 - `android/app/src/main/AndroidManifest.xml` - SMS permission, backup rules, share intent
 - `android/app/src/main/res/xml/backup_rules.xml`
 - `android/app/src/main/res/xml/data_extraction_rules.xml`
-- `android/app/src/main/kotlin/.../MainActivity.kt` - SMS and Share method channels
+- `android/app/src/main/kotlin/.../MainActivity.kt` - Share and Security method channels
+- `packages/spendora_sms/` - the SMS method channel, as a plugin so it is registered on every FlutterEngine and not just the activity's
 
 ## Progress Checklist
 
