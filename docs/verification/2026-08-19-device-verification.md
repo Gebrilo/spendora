@@ -134,3 +134,27 @@ Every function on the data path is byte-identical apart from `contentResolver` b
 The two Activity-only methods report a `NO_ACTIVITY` platform error when detached. That choice is deliberate and worth preserving: Dart maps a `PlatformException` to `denied` and a `MissingPluginException` to `unknown`, so failing as "not implemented" would have reinstated the exact ambiguity the whole change exists to remove.
 
 The SharedPreferences keys behind `permanentlyDenied` (`spendora_prefs` / `sms_permission_denied`) are unchanged, so that state survives the upgrade rather than silently resetting.
+
+### The first background sweep that ingested anything
+
+The agent's own run, on the committed build, app backgrounded, one message seeded while it was away:
+
+```
+bg-scan: sweep starting
+bg-scan: sms channel answered, permission=granted
+bg-scan: scan done in 835ms: SmsScanResult(scanned: 8, matched: 8, processed: 1,
+         skipped: 0, duplicates: 7, failed: 0, needsReview: 1)
+bg-scan: announcing review alert: 1 transaction just arrived, 7 waiting in total.
+```
+
+`SMS CHANNEL UNREACHABLE` appears zero times. The `duplicates: 7` is the dedup check doing its job against the seven already ingested in the foreground, and `processed: 1` is the one that was new — so this is the first sweep in the project's history to actually ingest a transaction rather than succeed over nothing.
+
+Foreground scanning still works and was checked in the same pass: 6 scanned, 6 found, 6 new transactions.
+
+**Scope this claim carefully.** The last line proves the review alert was *composed and dispatched* from the background isolate, which is more than was known before. It does not prove it rendered in the notification shade — nothing read `dumpsys notification` at that moment. Channel creation and posting from the WorkManager isolate remains partly unproven; check the shade directly next time a sweep is observed.
+
+### Maintenance note: the plugin pins its SDK levels by hand
+
+`packages/spendora_sms/android/build.gradle.kts` hardcodes `compileSdk = 36` and `minSdk = 24`, because a plugin module cannot read `flutter.compileSdkVersion` the way `android/app` does. The app's values are dynamic and the plugin's are not, so a Flutter upgrade moves one and not the other, silently.
+
+Not urgent — a plugin `minSdk` at or below the app's is fine, and Flutter raises these rather than lowering them. But it is drift by construction, and the place it will surface is a confusing build failure well after the upgrade that caused it.
