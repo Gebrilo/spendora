@@ -110,3 +110,27 @@ Signed with the project's own release keystore, not the debug key. `apksigner ve
 The signature change was demonstrated rather than assumed: installing the release APK over the previously installed debug-signed copy fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match`. That is the exact failure a debug-signed install would have caused months later, and for this app it is unrecoverable — the fix is an uninstall, which erases the encrypted database and its Keystore entry.
 
 Installed clean and launched: onboarding renders, no crash, nothing in logcat.
+
+## SMS plugin port — reviewed
+
+The move of `com.spendora/sms` out of `MainActivity` into `packages/spendora_sms` rewrote 446 lines of Kotlin and deleted 258. The risk in that is not a crash, which a device finds immediately, but a subtle change to what the inbox query returns — that would corrupt ingestion quietly and no test would catch it.
+
+Compared function by function against `4539f3c^`, normalising only the receiver change:
+
+| Function | Result |
+|---|---|
+| `readSmsMessages` | identical |
+| `countSmsMessages` | identical |
+| `buildSelection` | identical |
+| `buildSelectionArgs` | identical |
+| `parseSmsQuery` | identical |
+| `hasSmsPermission` | identical |
+| `checkSmsPermissionStatus` | **differs, correctly** |
+
+Every function on the data path is byte-identical apart from `contentResolver` becoming `context.contentResolver`, which is the necessary adaptation — there is no Activity in the background isolate.
+
+`checkSmsPermissionStatus` differs because `shouldShowRequestPermissionRationale` needs an Activity and there is none in the isolate; the call is now guarded. The branch that matters is unchanged and Context-only: permission granted still returns `granted` in the background, which is the whole point of the change.
+
+The two Activity-only methods report a `NO_ACTIVITY` platform error when detached. That choice is deliberate and worth preserving: Dart maps a `PlatformException` to `denied` and a `MissingPluginException` to `unknown`, so failing as "not implemented" would have reinstated the exact ambiguity the whole change exists to remove.
+
+The SharedPreferences keys behind `permanentlyDenied` (`spendora_prefs` / `sms_permission_denied`) are unchanged, so that state survives the upgrade rather than silently resetting.
