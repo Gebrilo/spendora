@@ -22,6 +22,12 @@ import '../notifications/budget_alert_evaluator.dart';
 /// [sync] therefore runs the read-decide-write step documented in
 /// `budget_alert_evaluator.dart` right after storing the new spend.
 ///
+/// Savings envelopes take part in the spend recomputation - money can be put
+/// into one and taken back out - but never in the alerts: see
+/// `budget_alert_evaluator.dart`. Income assigned to a savings envelope counts
+/// as a contribution rather than being ignored, which is what makes it the
+/// "credit" envelope it is meant to be.
+///
 /// The alert is handed out through the injected [onAlert] callback rather than a
 /// notification service, so this class keeps no dependency on the notification
 /// subsystem: the decision of *what* a notification says (and whether the body
@@ -92,6 +98,16 @@ class EnvelopeSpendSync {
       } else if (tx.transactionType == TransactionType.refund) {
         // A refund against an envelope gives budget back.
         spentMinor -= tx.amount.minorUnits.abs();
+      } else if (envelope.isSavings && tx.transactionType.isIncome) {
+        // A deposit into a savings envelope is the whole point of one: it is
+        // money in, so it counts as negative spend and raises `savedAmount`
+        // (= allocated + rollover - spent). Only for savings envelopes -
+        // income landing in a *spending* envelope is not a contribution to
+        // its budget and has never counted towards one.
+        //
+        // Ordered after the refund branch, which is also an inflow type and
+        // is already handled for both kinds.
+        spentMinor -= tx.amount.minorUnits.abs();
       }
     }
 
@@ -131,10 +147,15 @@ class EnvelopeSpendSync {
     final lastAnnouncedLevel =
         await _envelopeRepository.getAlertLevel(envelopeId);
 
+    // The kind is what keeps a savings envelope out of the spending alerts
+    // entirely: `evaluateBudgetAlert` returns null for one before it looks at
+    // the percentage at all, so no amount of saving can announce an
+    // overspend. See the note at the top of `budget_alert_evaluator.dart`.
     final alert = evaluateBudgetAlert(
       usedPercentage: usedPercentage,
       lastAnnouncedLevel: lastAnnouncedLevel,
       warnPercent: warnPercent,
+      kind: updated.kind,
     );
 
     if (alert != null) {

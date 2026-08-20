@@ -47,7 +47,23 @@
 /// `test/unit/application/budget_alert_evaluator_test.dart` drives that exact
 /// sequence over a run of transactions and asserts each crossing is announced
 /// once.
+///
+/// ## Savings envelopes are not evaluated at all
+///
+/// Both alerts here describe money *leaving* an envelope, and both read worse
+/// the further along you are. An `EnvelopeKind.savings` envelope runs the
+/// other way: money goes in and 100% of the goal is the thing the user was
+/// aiming at. Announcing "Envelope overspent" because someone finished saving
+/// for their holiday would be the single worst thing this module could do, so
+/// [evaluateBudgetAlert] refuses to grade a savings envelope at all and
+/// returns null for one whatever its usage figure says.
+///
+/// The guard lives here rather than in the caller on purpose: this is the one
+/// function every alert in the app is decided by, so a future caller cannot
+/// reintroduce the bug by forgetting to check the kind first.
 library;
+
+import '../../../domain/enums/envelope_kind.dart';
 
 /// How far past its budget an envelope has gone.
 enum BudgetAlertLevel {
@@ -142,6 +158,13 @@ int normalizeWarnPercent(int warnPercent) {
 /// drops back under the threshold, and in any case at the next budget period,
 /// since the level is stored per envelope and envelopes are per period).
 ///
+/// [kind] decides whether the envelope is graded on spending at all.
+/// `EnvelopeKind.savings` returns null immediately — see the note at the top
+/// of this file. It defaults to `EnvelopeKind.spending` so the many existing
+/// call sites and tests that predate savings envelopes keep their meaning; the
+/// default is the safe one, because a spending envelope evaluated as such is
+/// exactly what used to happen.
+///
 /// A non-finite [usedPercentage] returns null: NaN or an infinity means the
 /// percentage calculation is broken, not that the user overspent, and a
 /// broken number must not raise a user-visible alert. `Envelope
@@ -152,7 +175,11 @@ BudgetAlertLevel? evaluateBudgetAlert({
   required double usedPercentage,
   required int lastAnnouncedLevel,
   required int warnPercent,
+  EnvelopeKind kind = EnvelopeKind.spending,
 }) {
+  // Checked before anything else, so no later branch can reach an alert for a
+  // savings envelope however its percentage was computed.
+  if (!kind.usesSpendingAlerts) return null;
   if (!usedPercentage.isFinite) return null;
   if (usedPercentage <= 0) return null;
 

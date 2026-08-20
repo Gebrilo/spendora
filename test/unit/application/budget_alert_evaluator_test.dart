@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/services/notifications/budget_alert_evaluator.dart';
+import 'package:spendora/domain/enums/envelope_kind.dart';
 
 void main() {
   group('evaluateBudgetAlert', () {
@@ -520,6 +521,86 @@ void main() {
           reason: '$used',
         );
       }
+    });
+  });
+
+  group('the envelope kind', () {
+    test('a savings envelope is never graded, at any usage', () {
+      // Every figure that produces an alert for a spending envelope, all the
+      // way past the overspent band. "You have overspent your holiday fund"
+      // is the outcome this guard exists to make impossible.
+      for (final used in <double>[0.1, 50, 80, 99.9, 100, 250]) {
+        expect(
+          evaluateBudgetAlert(
+            usedPercentage: used,
+            lastAnnouncedLevel: 0,
+            warnPercent: 80,
+            kind: EnvelopeKind.savings,
+          ),
+          isNull,
+          reason: '\$used',
+        );
+      }
+    });
+
+    test('the same figures alert for a spending envelope', () {
+      // The control for the test above: proves those inputs are ones that
+      // genuinely would have alerted, so the nulls come from the kind.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 100,
+          lastAnnouncedLevel: 0,
+          warnPercent: 80,
+          kind: EnvelopeKind.spending,
+        ),
+        BudgetAlertLevel.overspent,
+      );
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 85,
+          lastAnnouncedLevel: 0,
+          warnPercent: 80,
+          kind: EnvelopeKind.spending,
+        ),
+        BudgetAlertLevel.nearingBudget,
+      );
+    });
+
+    test('omitting the kind grades as spending', () {
+      // Every call site that predates savings envelopes relies on this, and
+      // the safe default is the one that keeps alerting.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 100,
+          lastAnnouncedLevel: 0,
+          warnPercent: 80,
+        ),
+        BudgetAlertLevel.overspent,
+      );
+    });
+
+    test('a low warn percent cannot drag a savings envelope into an alert',
+        () {
+      // A hostile or legacy threshold is clamped to 1, which would otherwise
+      // alert on the very first piastre withdrawn.
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 1,
+          lastAnnouncedLevel: 0,
+          warnPercent: 0,
+          kind: EnvelopeKind.savings,
+        ),
+        isNull,
+      );
+      expect(
+        evaluateBudgetAlert(
+          usedPercentage: 1,
+          lastAnnouncedLevel: 0,
+          warnPercent: 0,
+          kind: EnvelopeKind.spending,
+        ),
+        BudgetAlertLevel.nearingBudget,
+      );
     });
   });
 }

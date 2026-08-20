@@ -34,11 +34,18 @@ void main() {
   late List<({Envelope envelope, BudgetAlertLevel level})> delivered;
   late List<Transaction> transactions;
 
-  Envelope envelopeRow({required int allocatedMinor, required int spentMinor}) {
+  Envelope envelopeRow({
+    required int allocatedMinor,
+    required int spentMinor,
+    EnvelopeKind kind = EnvelopeKind.spending,
+    int? targetMinor,
+  }) {
     return Envelope(
       id: envelopeId,
       name: 'Groceries',
       icon: 'shopping_cart',
+      kind: kind,
+      targetAmount: targetMinor == null ? null : Money.egp(targetMinor),
       budgetPeriodId: periodId,
       allocatedAmount: Money.egp(allocatedMinor),
       spentAmount: Money.egp(spentMinor),
@@ -57,6 +64,19 @@ void main() {
         transactionDate: fixedDate,
       );
 
+  Transaction deposit(int minorUnits) => Transaction(
+        id: TransactionId.generate(),
+        accountId: accountId,
+        envelopeId: envelopeId,
+        transactionType: TransactionType.income,
+        amount: Money.egp(minorUnits),
+        transactionDate: fixedDate,
+        source: TransactionSource.manual,
+        status: TransactionStatus.confirmed,
+        createdAt: fixedDate,
+        updatedAt: fixedDate,
+      );
+
   Transaction refund(int minorUnits) => Transaction(
         id: TransactionId.generate(),
         accountId: accountId,
@@ -71,7 +91,12 @@ void main() {
       );
 
   /// Stubs the envelope row so reads reflect earlier writes.
-  void stubEnvelopeRow({required int allocatedMinor, int alertLevel = 0}) {
+  void stubEnvelopeRow({
+    required int allocatedMinor,
+    int alertLevel = 0,
+    EnvelopeKind kind = EnvelopeKind.spending,
+    int? targetMinor,
+  }) {
     var spentMinor = 0;
     var storedLevel = alertLevel;
 
@@ -79,6 +104,8 @@ void main() {
       (_) async => envelopeRow(
         allocatedMinor: allocatedMinor,
         spentMinor: spentMinor,
+        kind: kind,
+        targetMinor: targetMinor,
       ),
     );
     when(() => envelopeRepo.updateSpentAmount(envelopeId, any()))
@@ -361,6 +388,136 @@ void main() {
 
       expect(delivered, hasLength(1));
       expect(delivered.single.envelope.id, envelopeId);
+    });
+  });
+
+  group('savings envelopes are never graded on spending', () {
+    // The failure this whole group exists to prevent: telling the user they
+    // have *overspent* their holiday fund because they finished saving into
+    // it. A savings envelope reaching 100% is the goal being met.
+
+    test('a savings envelope at 100% raises no overspent alert', () async {
+      // Allocated 100.00 and every piastre of it withdrawn again, so
+      // usedPercentage is exactly 100 - the figure that makes a spending
+      // envelope overspent.
+      stubEnvelopeRow(
+        allocatedMinor: 10000,
+        kind: EnvelopeKind.savings,
+        targetMinor: 10000,
+      );
+      transactions = [purchase(10000)];
+
+      await buildSync().sync(envelopeId);
+
+      expect(delivered, isEmpty);
+      verifyNever(() => envelopeRepo.setAlertLevel(envelopeId, 100));
+    });
+
+    test('a savings envelope well past 100% still raises nothing', () async {
+      stubEnvelopeRow(
+        allocatedMinor: 10000,
+        kind: EnvelopeKind.savings,
+        targetMinor: 10000,
+      );
+      transactions = [purchase(25000)];
+
+      await buildSync().sync(envelopeId);
+
+      expect(delivered, isEmpty);
+      verifyNever(() => envelopeRepo.setAlertLevel(envelopeId, 100));
+    });
+
+    test('a savings envelope in the warning band raises nothing', () async {
+      stubEnvelopeRow(
+        allocatedMinor: 10000,
+        kind: EnvelopeKind.savings,
+        targetMinor: 10000,
+      );
+      transactions = [purchase(8500)];
+
+      await buildSync().sync(envelopeId);
+
+      expect(delivered, isEmpty);
+      verifyNever(() => envelopeRepo.setAlertLevel(envelopeId, 80));
+    });
+
+    test('the same figures on a spending envelope do alert', () async {
+      // The control. Without it, a mutation that broke alerts for *every*
+      // envelope would pass the three tests above.
+      stubEnvelopeRow(allocatedMinor: 10000);
+      transactions = [purchase(10000)];
+
+      await buildSync().sync(envelopeId);
+
+      expect(delivered.map((d) => d.level), [BudgetAlertLevel.overspent]);
+    });
+  });
+
+  group('savings envelopes take money in', () {
+    test('income assigned to a savings envelope counts as a contribution',
+        () async {
+      stubEnvelopeRow(
+        allocatedMinor: 0,
+        kind: EnvelopeKind.savings,
+        targetMinor: 100000,
+      );
+      transactions = [deposit(25000)];
+
+      await buildSync().sync(envelopeId);
+
+      // Stored as negative spend, which is what raises savedAmount.
+      final stored = verify(
+        () => envelopeRepo.updateSpentAmount(envelopeId, captureAny()),
+      ).captured.single as Money;
+      expect(stored, Money.egp(-25000));
+    });
+
+    test('a withdrawal takes it back out again', () async {
+      stubEnvelopeRow(
+        allocatedMinor: 0,
+        kind: EnvelopeKind.savings,
+        targetMinor: 100000,
+      );
+      transactions = [deposit(25000), purchase(10000)];
+
+      await buildSync().sync(envelopeId);
+
+      final stored = verify(
+        () => envelopeRepo.updateSpentAmount(envelopeId, captureAny()),
+      ).captured.single as Money;
+      expect(stored, Money.egp(-15000));
+    });
+
+    test('income into a spending envelope is still ignored', () async {
+      // Income is not a contribution to a budget you spend down, and never
+      // has been; only the savings kind changes that.
+      stubEnvelopeRow(allocatedMinor: 10000);
+      transactions = [deposit(25000)];
+
+      await buildSync().sync(envelopeId);
+
+      final stored = verify(
+        () => envelopeRepo.updateSpentAmount(envelopeId, captureAny()),
+      ).captured.single as Money;
+      expect(stored, Money.egp(0));
+    });
+
+    test('an ignored deposit does not count', () async {
+      stubEnvelopeRow(
+        allocatedMinor: 0,
+        kind: EnvelopeKind.savings,
+        targetMinor: 100000,
+      );
+      transactions = [
+        deposit(25000).copyWith(status: TransactionStatus.ignored),
+      ];
+
+      await buildSync().sync(envelopeId);
+
+      final stored = verify(
+        () => envelopeRepo.updateSpentAmount(envelopeId, captureAny()),
+      ).captured.single as Money;
+      expect(stored, Money.egp(0));
     });
   });
 }
