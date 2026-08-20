@@ -71,6 +71,31 @@ Both are queued as fixes; neither blocks.
 - **Notification taps.** `onDeepLink` is unset, so a tap opens the app but does not route. Payloads are correct and ready.
 - Doze / OEM battery behaviour over many hours.
 
-## Re-verification needed
+## Re-verification after the fixes — `5fd6a29`
 
-This log covers `19bfb11`. The onboarding steps have pending fixes (Arabic-Indic digit handling, sub-piastre amounts, the keyboard and layout issues above). Re-run sections 2 and 5 once those land.
+Both defects from section 5 are fixed and confirmed on a clean install:
+
+- **Welcome step is centred.** Content now sits balanced in the viewport instead of pinned to the top.
+- **Keyboard no longer follows the user.** Typed an amount on step 2 with `mInputShown=true`, tapped Continue, and step 3 arrives with `mInputShown=false` and no keyboard on screen.
+
+The welcome copy also works "envelopes" into the blurb, which it previously never mentioned.
+
+Still covered by tests only, not by this device pass:
+
+- **Arabic-Indic digit entry.** `adb shell input text` does not reliably send non-ASCII, and a real check needs an Arabic keyboard configured on the device. Four widget tests cover it and all four fail when the mapping is removed, so the behaviour is verified — just not on hardware. Worth a manual pass on a real phone with an Arabic layout before release, since this is the input an Egyptian user is most likely to use.
+
+## Mutation results for the fixes
+
+The agent that wrote these fixes died before reporting, so each was mutation-tested independently. Every mutant compiled clean (0 analyzer errors), so none of these is a false kill from broken syntax:
+
+| Mutation | Killed |
+|---|---|
+| Guard the double instead of the `Money` (sub-piastre bug returns) | yes |
+| Drop the Arabic-Indic digit mapping | yes, 4 tests |
+| Remove the selection filter in the create loop | yes |
+| Make the 30-second permission timeout never fire | yes, 2 tests |
+| Stop writing `notifyEnvelopeThreshold` | yes |
+| Make the keyboard dismissal a no-op | yes, 2 tests |
+| Remove the centring min-height constraint | yes |
+
+Two earlier attempts at the timeout and keyboard mutations were **false kills**: the regexes left dangling syntax, so the tests failed to compile rather than catching anything. Both were redone as syntactically valid mutations and confirmed with a clean analyzer run.
