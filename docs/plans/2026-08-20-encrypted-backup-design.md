@@ -34,7 +34,11 @@ Encrypting under a passphrase means the file is inert wherever it ends up. The p
 | Nonce | 12 random bytes, per backup |
 | Package | `cryptography` (pure Dart — no platform channel, so it also works under test) |
 
-PBKDF2 rather than a raw hash because the input is a human passphrase and the attacker has the file: iteration count is the only thing standing between a weak passphrase and a dictionary attack. 200,000 is a compromise between that and the patience of someone restoring on a mid-range phone; it should be measured on a real device and adjusted if it exceeds roughly two seconds.
+PBKDF2 rather than a raw hash because the input is a human passphrase and the attacker has the file: iteration count is the only thing standing between a weak passphrase and a dictionary attack.
+
+**Measured, not assumed.** `cryptography`'s PBKDF2 is pure Dart, with no native acceleration unless `cryptography_flutter` is added. On the desktop VM: 10k = 51 ms, 50k = 189 ms, 100k = 365 ms, 200k = 724 ms — linear, as expected. A mid-range phone runs roughly three to five times slower, so 200,000 should land near two to four seconds. That is acceptable for something done once when changing phones, and the iteration count is the only defence a weak passphrase has, so it stays. Confirm it on a device and reconsider only if it exceeds about three seconds.
+
+**The derivation must run off the UI isolate.** Being `async` does not make pure-Dart PBKDF2 yield: it holds the isolate for its whole duration, so on the main isolate it freezes the app for those seconds — no spinner animates, because the frame never runs. Derive inside `compute()` for both export and import.
 
 GCM rather than CBC because it authenticates. That is not only integrity for its own sake — it is what lets a **wrong passphrase be detected and reported as a wrong passphrase**, instead of producing plausible garbage that the importer then tries to parse into the user's budget. A `SecretBoxAuthenticationError` is the wrong-passphrase signal.
 
