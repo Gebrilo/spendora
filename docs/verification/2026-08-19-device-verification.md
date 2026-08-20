@@ -80,6 +80,8 @@ Both defects from section 5 are fixed and confirmed on a clean install:
 
 The welcome copy also works "envelopes" into the blurb, which it previously never mentioned.
 
+- **Welcome logo is the mark, not the launcher tile.** The step drew `spendora.png`, the full-bleed alpha-free launcher source, so the flat `#04AF54` square showed as wedges around the tile's rounded corners. It now draws `spendora_mark.png` and renders with clean edges on device.
+
 Still covered by tests only, not by this device pass:
 
 - **Arabic-Indic digit entry.** `adb shell input text` does not reliably send non-ASCII, and a real check needs an Arabic keyboard configured on the device. Four widget tests cover it and all four fail when the mapping is removed, so the behaviour is verified — just not on hardware. Worth a manual pass on a real phone with an Arabic layout before release, since this is the input an Egyptian user is most likely to use.
@@ -97,5 +99,6 @@ The agent that wrote these fixes died before reporting, so each was mutation-tes
 | Stop writing `notifyEnvelopeThreshold` | yes |
 | Make the keyboard dismissal a no-op | yes, 2 tests |
 | Remove the centring min-height constraint | yes |
+| Point the in-app mark back at the launcher tile | yes |
 
 Two earlier attempts at the timeout and keyboard mutations were **false kills**: the regexes left dangling syntax, so the tests failed to compile rather than catching anything. Both were redone as syntactically valid mutations and confirmed with a clean analyzer run.
