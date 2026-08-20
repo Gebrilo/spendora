@@ -1,4 +1,3 @@
-import '../../../domain/entities/envelope.dart';
 import '../../../domain/entities/merchant_rule.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/repositories/merchant_rule_repository.dart';
@@ -19,11 +18,22 @@ class CategorizationResult {
   /// Matching rule (if any).
   final MerchantRule? matchingRule;
 
+  /// The canonical merchant name the engine matched on.
+  ///
+  /// Surfaced because normalization has already happened by the time a result
+  /// exists, and the ingestion pipeline needs the same canonical spelling to
+  /// store on the transaction. Recomputing it there would give merchant
+  /// display and merchant matching two separate normalizers to drift apart.
+  ///
+  /// Null only when there was nothing to normalize (an empty raw merchant).
+  final String? merchantNormalized;
+
   const CategorizationResult({
     this.envelopeId,
     required this.confidence,
     required this.source,
     this.matchingRule,
+    this.merchantNormalized,
   });
 
   /// Whether this is a high-confidence match.
@@ -31,13 +41,6 @@ class CategorizationResult {
 
   /// Whether this needs user review.
   bool get needsReview => confidence < 0.90 || envelopeId == null;
-
-  /// No categorization found.
-  static const unknown = CategorizationResult(
-    envelopeId: null,
-    confidence: 0.0,
-    source: CategorizationSource.none,
-  );
 }
 
 /// Source of a categorization decision.
@@ -63,8 +66,9 @@ enum CategorizationSource {
 /// Priority order:
 /// 1. User-defined merchant rules
 /// 2. Learned merchant mappings
-/// 3. Built-in default rules
-/// 4. Heuristic matching
+/// 3. Built-in rules stored in the rules table
+/// 4. The shipped [DefaultMerchantRules] table
+/// 5. Heuristic matching
 class CategorizationEngine {
   final MerchantRuleRepository _ruleRepository;
   final EnvelopeRepository _envelopeRepository;
@@ -72,6 +76,15 @@ class CategorizationEngine {
 
   // Cache of active rules
   List<MerchantRule>? _rulesCache;
+
+  /// Confidence for a match against the shipped [DefaultMerchantRules] table.
+  ///
+  /// Mirrors `MerchantRule.builtin`'s own 0.85 - the same knowledge, whether
+  /// read from the table or from a row - and so sits deliberately under
+  /// `MessageIngestionService.autoConfirmThreshold`. A shipped guess about
+  /// somebody else's spending suggests an envelope; it does not get to confirm
+  /// one on the user's behalf.
+  static const _defaultRuleConfidence = 0.85;
 
   // Keyword to envelope mappings for heuristics
   static const _heuristicKeywords = <String, String>{
@@ -107,6 +120,7 @@ class CategorizationEngine {
   ) async {
     final normalized = _normalizer.normalize(rawMerchant);
     final key = _normalizer.generateKey(normalized);
+    final displayName = normalized.isEmpty ? null : normalized;
 
     // 1. Check user-defined rules first
     final userRule = await _findUserRule(key);
@@ -116,6 +130,7 @@ class CategorizationEngine {
         confidence: 1.0,
         source: CategorizationSource.userRule,
         matchingRule: userRule,
+        merchantNormalized: displayName,
       );
     }
 
@@ -127,6 +142,7 @@ class CategorizationEngine {
         confidence: learnedRule.confidence,
         source: CategorizationSource.learnedRule,
         matchingRule: learnedRule,
+        merchantNormalized: displayName,
       );
     }
 
@@ -138,17 +154,40 @@ class CategorizationEngine {
         confidence: builtinRule.confidence,
         source: CategorizationSource.builtinRule,
         matchingRule: builtinRule,
+        merchantNormalized: displayName,
       );
     }
 
-    // 4. Try heuristic matching
-    final heuristicResult = await _tryHeuristic(normalized, periodId);
-    if (heuristicResult != null) {
-      return heuristicResult;
+    // 4. Fall back to the shipped merchant table
+    final defaultEnvelopeId =
+        await _findDefaultRuleEnvelope(normalized, periodId);
+    if (defaultEnvelopeId != null) {
+      return CategorizationResult(
+        envelopeId: defaultEnvelopeId,
+        confidence: _defaultRuleConfidence,
+        source: CategorizationSource.builtinRule,
+        merchantNormalized: displayName,
+      );
     }
 
-    // 5. No match found
-    return CategorizationResult.unknown;
+    // 5. Try heuristic matching
+    final heuristicResult = await _tryHeuristic(normalized, periodId);
+    if (heuristicResult != null) {
+      return CategorizationResult(
+        envelopeId: heuristicResult.envelopeId,
+        confidence: heuristicResult.confidence,
+        source: heuristicResult.source,
+        matchingRule: heuristicResult.matchingRule,
+        merchantNormalized: displayName,
+      );
+    }
+
+    // 6. No match found
+    return CategorizationResult(
+      confidence: 0.0,
+      source: CategorizationSource.none,
+      merchantNormalized: displayName,
+    );
   }
 
   /// Records user confirmation of a categorization.
@@ -249,6 +288,90 @@ class CategorizationEngine {
     return null;
   }
 
+  /// Resolves [normalized] against [DefaultMerchantRules], returning the
+  /// envelope the shipped table names, or null when nothing matches.
+  ///
+  /// This step exists because the rules *table* starts empty: nothing ever
+  /// inserted [DefaultMerchantRules] as rows, so step 3 above had no built-in
+  /// rules to find and every recognised Egyptian merchant - Carrefour, Shell,
+  /// KFC - arrived from SMS with no envelope at all. The heuristics below could
+  /// not save it either: they look for generic words like "market", and
+  /// normalization has by then already collapsed "CARREFOUR MAADI" to the brand
+  /// name "Carrefour", which contains none of them.
+  ///
+  /// Reading the shipped table directly rather than seeding rows keeps the
+  /// mapping something the app can ship updates for, and leaves the rules table
+  /// meaning only "rules this user has". A user who moves Carrefour elsewhere
+  /// gets a learned or user rule, and steps 1-2 outrank this.
+  ///
+  /// Matching is on whole words, not raw substrings. The table contains
+  /// entries as short as "h&m", and a plain `contains` against a
+  /// punctuation-stripped key files "Rahma Market" under Shopping because
+  /// "rahmamarket" happens to contain "hm". Punctuation is still folded away
+  /// within a word, so "McDonald's" meets the table's "mcdonalds".
+  ///
+  /// The first matching entry wins. The table is a list of distinct brands and
+  /// normalization has already reduced the name to one of them, so two entries
+  /// disagreeing about one merchant is not a case that arises.
+  ///
+  /// Returns null when the named envelope does not exist in [periodId] - a
+  /// budget with no Fuel envelope should fall through to the heuristics rather
+  /// than be told about a category it does not have.
+  Future<EnvelopeId?> _findDefaultRuleEnvelope(
+    String normalized,
+    BudgetPeriodId periodId,
+  ) async {
+    final words = _wordKey(normalized);
+    if (words.isEmpty) return null;
+
+    for (final entry in DefaultMerchantRules.defaults.entries) {
+      final pattern = _wordKey(entry.key);
+      if (pattern.isEmpty) continue;
+      if (!_wholeWordMatch(pattern).hasMatch(words)) continue;
+
+      return _findEnvelopeByName(entry.value, periodId);
+    }
+    return null;
+  }
+
+  /// Lowercases [input] and drops punctuation while keeping spaces.
+  ///
+  /// Spaces have to survive - they are the word boundaries the match relies on
+  /// - but the punctuation inside a word must not become one, or "McDonald's"
+  /// would stop meeting the table's "mcdonalds".
+  static String _wordKey(String input) => input
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9 ]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  /// A cached matcher for [pattern] that will not fire inside a longer word.
+  ///
+  /// Cached because the table is scanned once per ingested message and the
+  /// expressions never vary; compiling 30-odd of them per SMS would be pure
+  /// waste on a batch import of a 90-day inbox.
+  static RegExp _wholeWordMatch(String pattern) =>
+      _wordMatchers[pattern] ??= RegExp(
+        '(?<![a-z0-9])${RegExp.escape(pattern)}(?![a-z0-9])',
+      );
+
+  static final Map<String, RegExp> _wordMatchers = {};
+
+  /// Looks up an active envelope of [name] in [periodId], case-insensitively.
+  Future<EnvelopeId?> _findEnvelopeByName(
+    String name,
+    BudgetPeriodId periodId,
+  ) async {
+    final envelopes =
+        await _envelopeRepository.getActiveByBudgetPeriod(periodId);
+    final target = name.toLowerCase();
+
+    for (final envelope in envelopes) {
+      if (envelope.name.toLowerCase() == target) return envelope.id;
+    }
+    return null;
+  }
+
   Future<CategorizationResult?> _tryHeuristic(
     String normalized,
     BudgetPeriodId periodId,
@@ -257,15 +380,11 @@ class CategorizationEngine {
 
     for (final entry in _heuristicKeywords.entries) {
       if (lowercase.contains(entry.key)) {
-        // Find envelope by name
-        final envelopes = await _envelopeRepository.getActiveByBudgetPeriod(periodId);
-        final envelope = envelopes.where(
-          (e) => e.name.toLowerCase() == entry.value.toLowerCase(),
-        ).firstOrNull;
+        final envelopeId = await _findEnvelopeByName(entry.value, periodId);
 
-        if (envelope != null) {
+        if (envelopeId != null) {
           return CategorizationResult(
-            envelopeId: envelope.id,
+            envelopeId: envelopeId,
             confidence: 0.70,
             source: CategorizationSource.heuristic,
           );

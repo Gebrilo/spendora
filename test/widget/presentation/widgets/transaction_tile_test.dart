@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spendora/core/constants/transaction_labels.dart';
 import 'package:spendora/domain/enums/transaction_status.dart';
 import 'package:spendora/domain/enums/transaction_type.dart';
 import 'package:spendora/presentation/widgets/transaction_tile.dart';
@@ -71,7 +72,11 @@ void main() {
       expect(find.byIcon(Icons.local_atm), findsOneWidget);
     });
 
-    testWidgets('shows review indicator for needsReview status', (tester) async {
+    // An SMS the engine could not place is stored as needsReview, and the only
+    // thing distinguishing it in the list used to be a coloured dot. These two
+    // pin the wording, because "Needs review" is what tells the user the import
+    // is waiting for them rather than already filed.
+    testWidgets('says a needsReview transaction is waiting', (tester) async {
       final transaction = TestData.transaction(
         status: TransactionStatus.needsReview,
       );
@@ -82,8 +87,28 @@ void main() {
         ),
       );
 
-      // Should have a warning indicator
-      expect(find.byType(TransactionTile), findsOneWidget);
+      expect(
+        find.textContaining(TransactionLabels.needsReview),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('says nothing of the sort about a confirmed one',
+        (tester) async {
+      final transaction = TestData.transaction(
+        status: TransactionStatus.confirmed,
+      );
+
+      await tester.pumpWidget(
+        wrapWithMaterial(
+          TransactionTile(transaction: transaction),
+        ),
+      );
+
+      expect(
+        find.textContaining(TransactionLabels.needsReview),
+        findsNothing,
+      );
     });
 
     testWidgets('calls onTap when tapped', (tester) async {
@@ -134,6 +159,25 @@ void main() {
       );
 
       expect(find.textContaining('Yesterday'), findsOneWidget);
+    });
+
+    // A type the parser could not pin down used to render as a bare "Unknown"
+    // next to the envelope and review state, where it reads as the name of a
+    // category rather than as a missing fact about the transaction.
+    testWidgets('names an unclassified type without saying "Unknown"',
+        (tester) async {
+      final transaction = TestData.transaction(
+        type: TransactionType.unknown,
+      );
+
+      await tester.pumpWidget(
+        wrapWithMaterial(
+          TransactionTile(transaction: transaction),
+        ),
+      );
+
+      expect(find.textContaining('Unclassified'), findsOneWidget);
+      expect(find.textContaining('Unknown'), findsNothing);
     });
 
     testWidgets('shows transaction type in subtitle', (tester) async {

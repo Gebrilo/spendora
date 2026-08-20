@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/constants/transaction_labels.dart';
 import '../../core/theme/colors.dart';
 import '../../core/theme/radii.dart';
 import '../../core/theme/spacing.dart';
@@ -158,10 +159,22 @@ class TransactionTile extends StatelessWidget {
     return AppColors.info;
   }
 
+  /// Builds the second line: what kind of transaction this is, and whether the
+  /// user still has to do something about it.
+  ///
+  /// The review marker leads rather than trails. The line is a single ellipsized
+  /// row, so anything at the end is the first thing a narrow screen drops - and
+  /// "this import could not be placed in an envelope" is precisely the part that
+  /// must survive. The warning dot on the icon says the same thing wordlessly;
+  /// this spells it out, so an SMS import that landed in the review inbox reads
+  /// as waiting for the user instead of as an ordinary confirmed purchase.
   String _getSubtitle(Transaction transaction, bool showDate) {
     final parts = <String>[];
 
-    // Add category/envelope if available (would need envelope lookup)
+    if (transaction.needsReview) {
+      parts.add(TransactionLabels.needsReview);
+    }
+
     parts.add(transaction.transactionType.displayName);
 
     if (showDate) {

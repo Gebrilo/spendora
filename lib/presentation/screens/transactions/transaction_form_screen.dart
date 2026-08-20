@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../application/providers/providers.dart';
+import '../../../core/constants/transaction_labels.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../domain/entities/account.dart';
 import '../../../domain/entities/envelope.dart';
@@ -410,7 +411,7 @@ class _EnvelopePicker extends ConsumerWidget {
           items: [
             const DropdownMenuItem<EnvelopeId?>(
               value: null,
-              child: Text('Uncategorized (review later)'),
+              child: Text(TransactionLabels.uncategorizedEnvelope),
             ),
             ...envelopes.map(
               (Envelope envelope) => DropdownMenuItem<EnvelopeId?>(

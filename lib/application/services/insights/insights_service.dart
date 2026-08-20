@@ -1,3 +1,4 @@
+import '../../../core/constants/transaction_labels.dart';
 import '../../../domain/entities/transaction.dart';
 import '../../../domain/enums/transaction_type.dart';
 import '../../../domain/repositories/transaction_repository.dart';
@@ -132,7 +133,7 @@ class InsightsService {
     if (uncategorizedAmount > 0) {
       result.add(EnvelopeSpending(
         envelopeId: null,
-        envelopeName: 'Uncategorized',
+        envelopeName: TransactionLabels.uncategorizedEnvelope,
         amountSpent: Money.fromMinorUnits(uncategorizedAmount, Currency.egp),
         budgetAmount: Money.zero(Currency.egp),
         percentage: totalSpending > 0 ? (uncategorizedAmount / totalSpending * 100) : 0.0,
@@ -163,7 +164,9 @@ class InsightsService {
     for (final tx in transactions) {
       if (tx.transactionType == TransactionType.purchase ||
           tx.transactionType == TransactionType.cashExpense) {
-        final merchantName = tx.merchantNormalized ?? tx.merchantRaw ?? 'Unknown';
+        final merchantName = tx.merchantNormalized ??
+            tx.merchantRaw ??
+            TransactionLabels.unknownMerchant;
 
         if (merchantSpending.containsKey(merchantName)) {
           final existing = merchantSpending[merchantName]!;

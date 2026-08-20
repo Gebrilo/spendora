@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../core/constants/transaction_labels.dart';
 import '../../../domain/entities/account.dart';
 import '../../../domain/entities/parsed_transaction.dart';
 import '../../../domain/entities/raw_financial_message.dart';
@@ -112,6 +113,7 @@ class MessageIngestionService {
       parsed: parsed,
       accountId: account.id,
       envelopeId: categorization.envelopeId,
+      merchantNormalized: categorization.merchantNormalized,
       status: status,
     );
 
@@ -294,10 +296,16 @@ class MessageIngestionService {
   }
 
   /// Creates a Transaction entity from parsed data.
+  ///
+  /// [merchantNormalized] is the canonical spelling the categorization engine
+  /// matched on, stored alongside the raw one so lists show "Carrefour" rather
+  /// than the bank's "CARREFOUR MAADI", and so merchant grouping in insights
+  /// counts every branch of a shop once.
   Transaction _createTransaction({
     required ParsedTransaction parsed,
     required AccountId accountId,
     required EnvelopeId? envelopeId,
+    required String? merchantNormalized,
     required TransactionStatus status,
   }) {
     final now = DateTime.now();
@@ -308,6 +316,7 @@ class MessageIngestionService {
       transactionType: parsed.type,
       amount: parsed.amount,
       merchantRaw: parsed.merchantRaw,
+      merchantNormalized: merchantNormalized,
       transactionDate: parsed.transactionDate,
       source: parsed.source,
       sourceReferenceHash: parsed.sourceHash,
@@ -321,7 +330,7 @@ class MessageIngestionService {
   /// Formats a description for the ingestion result.
   String _formatDescription(ParsedTransaction parsed) {
     final amount = parsed.amount.format();
-    final merchant = parsed.merchantRaw ?? 'Unknown';
+    final merchant = parsed.merchantRaw ?? TransactionLabels.unknownMerchant;
     return '$amount at $merchant';
   }
 }

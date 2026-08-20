@@ -24,8 +24,15 @@ enum TransactionType {
   /// Manual balance adjustment
   adjustment('Adjustment', 'tune', TransactionDirection.neutral),
 
-  /// Unclassified transaction
-  unknown('Unknown', 'help_outline', TransactionDirection.neutral);
+  /// Unclassified transaction.
+  ///
+  /// The display name says "Unclassified" rather than a bare "Unknown"
+  /// because this string is shown on the same line as an envelope and a review
+  /// state, and read there a lone "Unknown" looks like the name of a category
+  /// the user has been filed under. Only the *kind* of transaction is unknown
+  /// here; see `TransactionLabels` for the words used when the merchant or the
+  /// envelope is the missing part.
+  unknown('Unclassified', 'help_outline', TransactionDirection.neutral);
 
   const TransactionType(this.displayName, this.iconName, this.direction);
 
