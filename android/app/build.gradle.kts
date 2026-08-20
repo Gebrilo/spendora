@@ -1,3 +1,23 @@
+import java.io.FileInputStream
+import java.util.Properties
+
+// Release signing material, kept out of git (see android/.gitignore).
+//
+// Absent on a fresh clone, which must still be able to build, so the release
+// type falls back to the debug key and says so loudly rather than failing. The
+// warning matters: a debug-signed release installs and runs perfectly, and the
+// only symptom is that months later a properly-signed build cannot upgrade over
+// it. Android rejects an update signed with a different key, and the way past
+// that is an uninstall, which erases the encrypted database and the Keystore
+// entry holding its key. There is no cloud copy by design.
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -17,7 +37,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // Fixed, and not to be changed: Android treats a new applicationId as a
+        // different app, so an installed copy would be orphaned with its data.
         applicationId = "com.spendora.spendora"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -31,11 +52,31 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn(
+                    "Spendora: android/key.properties is missing, so this " +
+                        "release build is signed with the DEBUG key. It will " +
+                        "run, but no properly-signed build can ever upgrade " +
+                        "over it - that needs an uninstall, which erases all " +
+                        "budget data. Do not distribute or rely on this APK.",
+                )
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
