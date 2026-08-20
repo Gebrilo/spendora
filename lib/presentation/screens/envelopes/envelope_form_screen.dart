@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../application/providers/providers.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../domain/entities/envelope.dart';
+import '../../../domain/enums/envelope_kind.dart';
 import '../../../domain/enums/rollover_mode.dart';
 import '../../../domain/value_objects/money.dart';
 import '../../widgets/envelope_icons.dart';
@@ -26,9 +27,13 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _amountController;
+  late final TextEditingController _goalController;
   late String _icon;
+  late EnvelopeKind _kind;
   late RolloverMode _rolloverMode;
   bool _saving = false;
+
+  bool get _isSavings => _kind.isSavings;
 
   @override
   void initState() {
@@ -41,7 +46,13 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
           ? ''
           : envelope.allocatedAmount.majorUnits.toStringAsFixed(2),
     );
+    _goalController = TextEditingController(
+      text: envelope?.targetAmount == null
+          ? ''
+          : envelope!.targetAmount!.majorUnits.toStringAsFixed(2),
+    );
     _icon = envelope?.icon ?? envelopeIconNames.first;
+    _kind = envelope?.kind ?? EnvelopeKind.spending;
     _rolloverMode = envelope?.rolloverMode ?? RolloverMode.positiveOnly;
   }
 
@@ -49,6 +60,7 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
   void dispose() {
     _nameController.dispose();
     _amountController.dispose();
+    _goalController.dispose();
     super.dispose();
   }
 
@@ -89,16 +101,50 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
             ),
             const SizedBox(height: Spacing.lg),
 
+            SegmentedButton<EnvelopeKind>(
+              segments: [
+                for (final kind in EnvelopeKind.values)
+                  ButtonSegment<EnvelopeKind>(
+                    value: kind,
+                    label: Text(kind.displayName),
+                    icon: Icon(
+                      kind.isSavings ? Icons.savings_outlined : Icons.wallet,
+                    ),
+                  ),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (selection) {
+                setState(() {
+                  _kind = selection.first;
+                  if (_kind.isSavings) {
+                    // A goal that reset every month would not be a goal, so a
+                    // savings envelope always carries its balance forward.
+                    // The rollover picker below is hidden for the same reason.
+                    _rolloverMode = RolloverMode.all;
+                  }
+                });
+              },
+            ),
+            const SizedBox(height: Spacing.sm),
+            Text(
+              _kind.description,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: Spacing.lg),
+
             TextFormField(
               controller: _amountController,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
               ],
-              decoration: const InputDecoration(
-                labelText: 'Monthly allocation',
+              decoration: InputDecoration(
+                labelText:
+                    _isSavings ? 'Amount already saved' : 'Monthly allocation',
                 prefixText: 'E£ ',
-                border: OutlineInputBorder(),
+                border: const OutlineInputBorder(),
               ),
               validator: (value) {
                 final amount = double.tryParse((value ?? '').trim());
@@ -107,6 +153,32 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
                 return null;
               },
             ),
+
+            if (_isSavings) ...[
+              const SizedBox(height: Spacing.lg),
+              TextFormField(
+                controller: _goalController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Goal amount',
+                  helperText: 'What you are saving up to',
+                  prefixText: 'E£ ',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  // Only built while the savings segment is selected, so a
+                  // spending envelope is never blocked by this field.
+                  final goal = double.tryParse((value ?? '').trim());
+                  if (goal == null) return 'Enter a goal amount';
+                  if (goal <= 0) return 'The goal must be more than zero';
+                  return null;
+                },
+              ),
+            ],
             const SizedBox(height: Spacing.xl),
 
             Text('Icon', style: theme.textTheme.titleSmall),
@@ -117,20 +189,25 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
             ),
             const SizedBox(height: Spacing.xl),
 
-            Text('Rollover', style: theme.textTheme.titleSmall),
-            const SizedBox(height: Spacing.sm),
-            ...RolloverMode.values.map(
-              (mode) => RadioListTile<RolloverMode>(
-                value: mode,
-                groupValue: _rolloverMode,
-                onChanged: (value) {
-                  if (value != null) setState(() => _rolloverMode = value);
-                },
-                title: Text(mode.displayName),
-                subtitle: Text(mode.description),
-                contentPadding: EdgeInsets.zero,
+            // A savings envelope has no rollover choice to make: its whole
+            // point is that the money stays put between periods, so the
+            // picker is hidden rather than offered with two wrong answers.
+            if (!_isSavings) ...[
+              Text('Rollover', style: theme.textTheme.titleSmall),
+              const SizedBox(height: Spacing.sm),
+              ...RolloverMode.values.map(
+                (mode) => RadioListTile<RolloverMode>(
+                  value: mode,
+                  groupValue: _rolloverMode,
+                  onChanged: (value) {
+                    if (value != null) setState(() => _rolloverMode = value);
+                  },
+                  title: Text(mode.displayName),
+                  subtitle: Text(mode.description),
+                  contentPadding: EdgeInsets.zero,
+                ),
               ),
-            ),
+            ],
 
             if (widget.isEditing) ...[
               const SizedBox(height: Spacing.xl),
@@ -169,6 +246,11 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
     final navigator = Navigator.of(context);
     final actions = ref.read(envelopeActionsProvider);
     final amount = Money.egpMajor(double.parse(_amountController.text.trim()));
+    // Null for a spending envelope, which the entity would drop anyway; the
+    // validator guarantees the field parses whenever savings is selected.
+    final goal = _isSavings
+        ? Money.egpMajor(double.parse(_goalController.text.trim()))
+        : null;
 
     try {
       final existing = widget.envelope;
@@ -177,6 +259,8 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
           name: _nameController.text,
           icon: _icon,
           allocatedAmount: amount,
+          kind: _kind,
+          targetAmount: goal,
           rolloverMode: _rolloverMode,
         );
       } else {
@@ -185,6 +269,8 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
           name: _nameController.text,
           icon: _icon,
           allocatedAmount: amount,
+          kind: _kind,
+          targetAmount: goal,
           rolloverMode: _rolloverMode,
         );
       }

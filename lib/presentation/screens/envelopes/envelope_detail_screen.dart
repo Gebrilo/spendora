@@ -105,7 +105,9 @@ class _EnvelopeDetail extends ConsumerWidget {
                   padding: const EdgeInsets.all(Spacing.xl),
                   child: Center(
                     child: Text(
-                      'Nothing spent from this envelope yet',
+                      envelope.isSavings
+                          ? 'Nothing paid into this goal yet'
+                          : 'Nothing spent from this envelope yet',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -162,6 +164,13 @@ class _EnvelopeDetail extends ConsumerWidget {
   }
 }
 
+/// The envelope's headline figures.
+///
+/// Two readings of the same row. A spending envelope shows what is left of its
+/// budget and how much of it has gone. A savings envelope shows what has been
+/// put by and how close that is to the goal - counting *up*, so a full bar is
+/// the goal met rather than an overspend, and is never painted in the error
+/// colour.
 class _BudgetCard extends StatelessWidget {
   final Envelope envelope;
 
@@ -170,8 +179,13 @@ class _BudgetCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final overspent = envelope.isOverspent;
-    final progress = (envelope.usedPercentage / 100).clamp(0.0, 1.0);
+    final savings = envelope.isSavings;
+    // Only a spending envelope can be overspent.
+    final overspent = !savings && envelope.isOverspent;
+    final goalReached = envelope.isGoalReached;
+    final percentage =
+        savings ? envelope.goalPercentage : envelope.usedPercentage;
+    final progress = (percentage / 100).clamp(0.0, 1.0);
 
     return Card(
       child: Padding(
@@ -198,9 +212,14 @@ class _BudgetCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Remaining', style: theme.textTheme.bodySmall),
+                      Text(
+                        savings ? 'Saved' : 'Remaining',
+                        style: theme.textTheme.bodySmall,
+                      ),
                       MoneyText(
-                        money: envelope.availableAmount,
+                        money: savings
+                            ? envelope.savedAmount
+                            : envelope.availableAmount,
                         style: theme.textTheme.headlineSmall,
                         colorize: overspent,
                       ),
@@ -208,7 +227,7 @@ class _BudgetCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${envelope.usedPercentage.round()}%',
+                  '${percentage.round()}%',
                   style: theme.textTheme.titleMedium?.copyWith(
                     color: overspent ? theme.colorScheme.error : null,
                   ),
@@ -227,22 +246,45 @@ class _BudgetCard extends StatelessWidget {
             ),
             const SizedBox(height: Spacing.lg),
 
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _Figure(label: 'Allocated', money: envelope.allocatedAmount),
-                _Figure(label: 'Spent', money: envelope.spentAmount),
-                _Figure(
-                  label: 'Rollover',
-                  money: envelope.rolloverAmount,
-                ),
-              ],
-            ),
+            if (savings)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _Figure(label: 'Saved', money: envelope.savedAmount),
+                  _Figure(
+                    label: 'Goal',
+                    money:
+                        envelope.targetAmount ?? Money.zero(envelope.currency),
+                  ),
+                  _Figure(
+                    label: goalReached ? 'Reached' : 'To go',
+                    money: envelope.remainingToGoal,
+                  ),
+                ],
+              )
+            else
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _Figure(label: 'Allocated', money: envelope.allocatedAmount),
+                  _Figure(label: 'Spent', money: envelope.spentAmount),
+                  _Figure(
+                    label: 'Rollover',
+                    money: envelope.rolloverAmount,
+                  ),
+                ],
+              ),
             const SizedBox(height: Spacing.md),
             Text(
-              'Rollover: ${envelope.rolloverMode.displayName}',
+              savings
+                  ? (goalReached
+                      ? 'Goal reached — the money stays here until you need it'
+                      : 'Money you put aside here stays until you need it')
+                  : 'Rollover: ${envelope.rolloverMode.displayName}',
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: goalReached
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ],

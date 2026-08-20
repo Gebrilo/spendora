@@ -7,6 +7,7 @@ import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/transaction.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
+import 'package:spendora/domain/enums/envelope_kind.dart';
 import 'package:spendora/domain/enums/rollover_mode.dart';
 import 'package:spendora/domain/enums/transaction_source.dart';
 import 'package:spendora/domain/enums/transaction_status.dart';
@@ -75,10 +76,15 @@ class TestData {
     String icon = 'shopping_cart',
     RolloverMode rolloverMode = RolloverMode.none,
     Currency currency = Currency.egp,
+    EnvelopeKind kind = EnvelopeKind.spending,
+    int? target,
   }) {
     return Envelope(
       id: EnvelopeId(id ?? 'test-envelope-${DateTime.now().millisecondsSinceEpoch}'),
       name: name,
+      kind: kind,
+      targetAmount:
+          target == null ? null : Money.fromMinorUnits(target, currency),
       budgetPeriodId: BudgetPeriodId(periodId ?? 'test-period'),
       allocatedAmount: Money.fromMinorUnits(allocated, currency),
       spentAmount: Money.fromMinorUnits(spent, currency),

@@ -5,10 +5,18 @@ import '../../core/theme/radii.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/theme/typography.dart';
 import '../../domain/entities/envelope.dart';
+import '../../domain/value_objects/money.dart';
 import 'envelope_icons.dart';
 import 'money_text.dart';
 
 /// Card displaying envelope summary information.
+///
+/// Reads two ways depending on `envelope.kind`. A spending envelope shows what
+/// is left of its budget and how much of it has gone; a savings envelope shows
+/// what has been put by and how far that is towards the goal. The percentage
+/// and the bar switch source with it - `goalPercentage` counts *up* towards
+/// success, so a full bar on a savings card is good news and is never painted
+/// in the overspent colour.
 class EnvelopeCard extends StatelessWidget {
   /// The envelope to display.
   final Envelope envelope;
@@ -34,8 +42,18 @@ class EnvelopeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = AppColors.getEnvelopeColor(colorIndex);
-    final progress = envelope.usedPercentage / 100;
-    final isOverspent = envelope.isOverspent;
+    final isSavings = envelope.isSavings;
+    // Only a spending envelope can be overspent. A savings envelope that has
+    // taken in more than its goal has done well, not badly.
+    final isOverspent = !isSavings && envelope.isOverspent;
+    final percentage =
+        isSavings ? envelope.goalPercentage : envelope.usedPercentage;
+    final progress = percentage / 100;
+    final headline = isSavings ? envelope.savedAmount : envelope.availableAmount;
+    final goalReached = envelope.isGoalReached;
+    final barColor = isOverspent
+        ? AppColors.expense
+        : (goalReached ? AppColors.success : color);
 
     return InkWell(
       onTap: onTap,
@@ -81,7 +99,7 @@ class EnvelopeCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       MoneyText(
-                        money: envelope.availableAmount,
+                        money: headline,
                         style: MoneyTypography.inlineSmall.copyWith(
                           color: isOverspent
                               ? AppColors.expense
@@ -95,11 +113,13 @@ class EnvelopeCard extends StatelessWidget {
 
                 // Percentage
                 Text(
-                  '${envelope.usedPercentage.toStringAsFixed(0)}%',
+                  '${percentage.toStringAsFixed(0)}%',
                   style: theme.textTheme.labelLarge?.copyWith(
                     color: isOverspent
                         ? AppColors.expense
-                        : theme.colorScheme.onSurfaceVariant,
+                        : (goalReached
+                            ? AppColors.success
+                            : theme.colorScheme.onSurfaceVariant),
                   ),
                 ),
               ],
@@ -113,9 +133,7 @@ class EnvelopeCard extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: progress.clamp(0.0, 1.0),
                 backgroundColor: color.withOpacity(0.1),
-                valueColor: AlwaysStoppedAnimation(
-                  isOverspent ? AppColors.expense : color,
-                ),
+                valueColor: AlwaysStoppedAnimation(barColor),
                 minHeight: 6,
               ),
             ),
@@ -123,28 +141,53 @@ class EnvelopeCard extends StatelessWidget {
             // Detailed info
             if (showDetails) ...[
               const SizedBox(height: Spacing.md),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _DetailItem(
-                    label: 'Allocated',
-                    money: envelope.allocatedAmount,
-                    theme: theme,
-                  ),
-                  _DetailItem(
-                    label: 'Spent',
-                    money: envelope.spentAmount,
-                    theme: theme,
-                  ),
-                  _DetailItem(
-                    label: 'Remaining',
-                    money: envelope.availableAmount,
-                    theme: theme,
-                    isHighlighted: true,
-                    color: isOverspent ? AppColors.expense : color,
-                  ),
-                ],
-              ),
+              if (isSavings)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _DetailItem(
+                      label: 'Saved',
+                      money: envelope.savedAmount,
+                      theme: theme,
+                    ),
+                    _DetailItem(
+                      label: 'Goal',
+                      money: envelope.targetAmount ??
+                          Money.zero(envelope.currency),
+                      theme: theme,
+                    ),
+                    _DetailItem(
+                      label: goalReached ? 'Reached' : 'To go',
+                      money: envelope.remainingToGoal,
+                      theme: theme,
+                      isHighlighted: true,
+                      color: goalReached ? AppColors.success : color,
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _DetailItem(
+                      label: 'Allocated',
+                      money: envelope.allocatedAmount,
+                      theme: theme,
+                    ),
+                    _DetailItem(
+                      label: 'Spent',
+                      money: envelope.spentAmount,
+                      theme: theme,
+                    ),
+                    _DetailItem(
+                      label: 'Remaining',
+                      money: envelope.availableAmount,
+                      theme: theme,
+                      isHighlighted: true,
+                      color: isOverspent ? AppColors.expense : color,
+                    ),
+                  ],
+                ),
             ],
           ],
         ),

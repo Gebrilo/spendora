@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/envelope.dart';
+import '../../domain/enums/envelope_kind.dart';
 import '../../domain/enums/rollover_mode.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
@@ -20,10 +21,15 @@ class EnvelopeActions {
   EnvelopeActions(this._ref);
 
   /// Creates an envelope in the current budget period.
+  ///
+  /// [targetAmount] is the savings goal and is only kept when [kind] is
+  /// `EnvelopeKind.savings`; `Envelope.create` drops it otherwise.
   Future<Envelope> create({
     required String name,
     required String icon,
     required Money allocatedAmount,
+    EnvelopeKind kind = EnvelopeKind.spending,
+    Money? targetAmount,
     RolloverMode rolloverMode = RolloverMode.positiveOnly,
   }) async {
     final period = await _ref.read(currentBudgetPeriodProvider.future);
@@ -35,6 +41,8 @@ class EnvelopeActions {
             icon: icon,
             budgetPeriodId: period.id,
             allocatedAmount: allocatedAmount,
+            kind: kind,
+            targetAmount: targetAmount,
             rolloverMode: rolloverMode,
             displayOrder: existing.length,
           ),
@@ -44,12 +52,18 @@ class EnvelopeActions {
     return envelope;
   }
 
-  /// Updates an envelope's name, icon, allocation, or rollover mode.
+  /// Updates an envelope's name, icon, allocation, kind, goal or rollover
+  /// mode.
+  ///
+  /// Switching [kind] back to spending clears any goal - see
+  /// `Envelope.copyWith`.
   Future<Envelope> update(
     Envelope envelope, {
     String? name,
     String? icon,
     Money? allocatedAmount,
+    EnvelopeKind? kind,
+    Money? targetAmount,
     RolloverMode? rolloverMode,
   }) async {
     final updated = await _ref.read(envelopeRepositoryProvider).update(
@@ -57,6 +71,8 @@ class EnvelopeActions {
             name: name?.trim(),
             icon: icon,
             allocatedAmount: allocatedAmount,
+            kind: kind,
+            targetAmount: targetAmount,
             rolloverMode: rolloverMode,
             updatedAt: DateTime.now(),
           ),

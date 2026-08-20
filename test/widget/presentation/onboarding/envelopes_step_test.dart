@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/providers/envelope_actions.dart';
 import 'package:spendora/domain/entities/envelope.dart';
+import 'package:spendora/domain/enums/envelope_kind.dart';
 import 'package:spendora/domain/enums/rollover_mode.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
@@ -21,6 +22,8 @@ class _RecordingEnvelopeActions implements EnvelopeActions {
     required String name,
     required String icon,
     required Money allocatedAmount,
+    EnvelopeKind kind = EnvelopeKind.spending,
+    Money? targetAmount,
     RolloverMode rolloverMode = RolloverMode.positiveOnly,
   }) async {
     created.add((
@@ -42,6 +45,8 @@ class _RecordingEnvelopeActions implements EnvelopeActions {
     String? name,
     String? icon,
     Money? allocatedAmount,
+    EnvelopeKind? kind,
+    Money? targetAmount,
     RolloverMode? rolloverMode,
   }) =>
       throw UnimplementedError();

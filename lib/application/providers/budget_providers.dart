@@ -42,37 +42,58 @@ final envelopeByIdProvider = FutureProvider.family<Envelope?, EnvelopeId>((ref, 
   return repository.getById(id);
 });
 
-/// Computed provider for total allocated amount.
+/// Sums [amount] over the current period's *spending* envelopes.
+///
+/// Savings envelopes are excluded from all three budget totals below, and
+/// that exclusion is the point of this helper rather than an optimisation.
+/// The figures feed the Home screen's "available" and "spent" headline, which
+/// answer "how much have I got left to spend this month?". Money deliberately
+/// put aside in a holiday fund is not available to spend - rolling it in would
+/// overstate what the user can safely spend by exactly the amount they were
+/// trying to protect. Its withdrawals are not month's spending either.
+///
+/// [totalSavedProvider] reports the savings side separately.
+Money _sumOverSpending(
+  Ref ref,
+  Money Function(Envelope envelope) amount,
+) {
+  final envelopesAsync = ref.watch(currentEnvelopesProvider);
+  return envelopesAsync.whenOrNull(
+        data: (envelopes) {
+          final spending = envelopes.where((e) => !e.isSavings);
+          if (spending.isEmpty) return Money.zeroEgp;
+          return spending.map(amount).reduce((a, b) => a + b);
+        },
+      ) ??
+      Money.zeroEgp;
+}
+
+/// Computed provider for total allocated amount, across spending envelopes.
 final totalAllocatedProvider = Provider<Money>((ref) {
-  final envelopesAsync = ref.watch(currentEnvelopesProvider);
-  return envelopesAsync.whenOrNull(
-        data: (envelopes) {
-          if (envelopes.isEmpty) return Money.zeroEgp;
-          return envelopes.map((e) => e.allocatedAmount).reduce((a, b) => a + b);
-        },
-      ) ??
-      Money.zeroEgp;
+  return _sumOverSpending(ref, (e) => e.allocatedAmount);
 });
 
-/// Computed provider for total spent amount.
+/// Computed provider for total spent amount, across spending envelopes.
 final totalSpentProvider = Provider<Money>((ref) {
-  final envelopesAsync = ref.watch(currentEnvelopesProvider);
-  return envelopesAsync.whenOrNull(
-        data: (envelopes) {
-          if (envelopes.isEmpty) return Money.zeroEgp;
-          return envelopes.map((e) => e.spentAmount).reduce((a, b) => a + b);
-        },
-      ) ??
-      Money.zeroEgp;
+  return _sumOverSpending(ref, (e) => e.spentAmount);
 });
 
-/// Computed provider for total available amount.
+/// Computed provider for total available amount, across spending envelopes.
 final totalAvailableProvider = Provider<Money>((ref) {
+  return _sumOverSpending(ref, (e) => e.availableAmount);
+});
+
+/// Computed provider for the total put by across savings envelopes.
+///
+/// The counterpart to the three above: what the budget totals leave out, so
+/// that money set aside is reportable rather than simply invisible.
+final totalSavedProvider = Provider<Money>((ref) {
   final envelopesAsync = ref.watch(currentEnvelopesProvider);
   return envelopesAsync.whenOrNull(
         data: (envelopes) {
-          if (envelopes.isEmpty) return Money.zeroEgp;
-          return envelopes.map((e) => e.availableAmount).reduce((a, b) => a + b);
+          final savings = envelopes.where((e) => e.isSavings);
+          if (savings.isEmpty) return Money.zeroEgp;
+          return savings.map((e) => e.savedAmount).reduce((a, b) => a + b);
         },
       ) ??
       Money.zeroEgp;
