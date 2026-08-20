@@ -75,14 +75,13 @@ class AppTheme {
         indicatorColor: AppColors.primaryContainer,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textTheme.labelMedium?.copyWith(
+            return _navigationLabelStyle(
+              textTheme,
               color: AppColors.primary,
-              fontWeight: FontWeight.w600,
+              selected: true,
             );
           }
-          return textTheme.labelMedium?.copyWith(
-            color: AppColors.textSecondaryLight,
-          );
+          return _navigationLabelStyle(textTheme, color: AppColors.textSecondaryLight);
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
@@ -275,14 +274,13 @@ class AppTheme {
         indicatorColor: AppColors.primaryDark,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textTheme.labelMedium?.copyWith(
+            return _navigationLabelStyle(
+              textTheme,
               color: AppColors.primaryLight,
-              fontWeight: FontWeight.w600,
+              selected: true,
             );
           }
-          return textTheme.labelMedium?.copyWith(
-            color: AppColors.textSecondaryDark,
-          );
+          return _navigationLabelStyle(textTheme, color: AppColors.textSecondaryDark);
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
@@ -352,4 +350,26 @@ class AppTheme {
       textTheme: textTheme,
     );
   }
+}
+
+/// Label style for the bottom navigation bar.
+///
+/// `labelMedium` carries `letterSpacing: 0.5`, which is right for a standalone
+/// label and wrong inside a five-way navigation bar: it adds six points to
+/// "Transactions", the longest destination, and that is enough to tip it onto a
+/// second line on a narrow screen or at a raised system font scale. The bar then
+/// grows and one label sits at a different height from the other four.
+///
+/// Tightening the spacing is not on its own enough, and it is worth recording
+/// why. Five destinations split a 360dp phone into 72dp each, and
+/// "Transactions" needs about 70dp at 12sp before any letter spacing at all --
+/// so it wrapped at the default scale and there was no type tuning that would
+/// have saved it. That label is now "Activity"; this style keeps the remaining
+/// four comfortable rather than merely fitting.
+TextStyle? _navigationLabelStyle(TextTheme textTheme, {required Color color, bool selected = false}) {
+  return textTheme.labelMedium?.copyWith(
+    color: color,
+    fontWeight: selected ? FontWeight.w600 : null,
+    letterSpacing: 0.1,
+  );
 }
