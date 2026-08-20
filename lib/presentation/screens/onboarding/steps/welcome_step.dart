@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../application/providers/preferences_providers.dart';
 import '../../../../core/theme/spacing.dart';
 import '../../../widgets/spendora_logo.dart';
+import 'onboarding_step_body.dart';
 
 /// First onboarding step: what Spendora is, and an optional name to greet by.
 ///
@@ -61,56 +62,51 @@ class _WelcomeStepState extends ConsumerState<WelcomeStep> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(Spacing.screenPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Spacing.section),
-          // Centred because this Column stretches its children.
-          const Center(child: SpendoraLogo(size: 72)),
-          const SizedBox(height: Spacing.xxl),
-          Text(
-            'Welcome to Spendora',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall,
+    return OnboardingStepBody(
+      children: [
+        // Centred because this Column stretches its children.
+        const Center(child: SpendoraLogo(size: 72)),
+        const SizedBox(height: Spacing.xxl),
+        Text(
+          'Welcome to Spendora',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall,
+        ),
+        const SizedBox(height: Spacing.md),
+        Text(
+          'Give every pound a job. Split your month into envelopes and '
+          'spend from them. Your budget stays on this device, nothing is '
+          'uploaded, and there is no account to create.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-          const SizedBox(height: Spacing.md),
-          Text(
-            'Give every pound a job. Split your month into envelopes and '
-            'spend from them. Your budget stays on this device, nothing is '
-            'uploaded, and there is no account to create.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+        ),
+        const SizedBox(height: Spacing.section),
+        TextFormField(
+          controller: _nameController,
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.done,
+          // Done closes the keyboard, it does not advance. Plenty of people
+          // press it for no reason beyond getting the keyboard out of the
+          // way, and answering that by skipping to step 2 moves them past a
+          // page they were still reading. `Get started` is right underneath
+          // and visible the moment the keyboard drops, so the deliberate
+          // version of the gesture costs one tap; the accidental version
+          // costs nothing at all.
+          onFieldSubmitted: (_) => FocusScope.of(context).unfocus(),
+          decoration: const InputDecoration(
+            labelText: 'Your name (optional)',
+            helperText: 'Only used to greet you on this device.',
+            border: OutlineInputBorder(),
           ),
-          const SizedBox(height: Spacing.section),
-          TextFormField(
-            controller: _nameController,
-            textCapitalization: TextCapitalization.words,
-            textInputAction: TextInputAction.done,
-            // Done closes the keyboard, it does not advance. Plenty of people
-            // press it for no reason beyond getting the keyboard out of the
-            // way, and answering that by skipping to step 2 moves them past a
-            // page they were still reading. `Get started` is right underneath
-            // and visible the moment the keyboard drops, so the deliberate
-            // version of the gesture costs one tap; the accidental version
-            // costs nothing at all.
-            onFieldSubmitted: (_) => FocusScope.of(context).unfocus(),
-            decoration: const InputDecoration(
-              labelText: 'Your name (optional)',
-              helperText: 'Only used to greet you on this device.',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: Spacing.xxl),
-          FilledButton(
-            onPressed: _saving ? null : _continue,
-            child: const Text('Get started'),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: Spacing.xxl),
+        FilledButton(
+          onPressed: _saving ? null : _continue,
+          child: const Text('Get started'),
+        ),
+      ],
     );
   }
 }

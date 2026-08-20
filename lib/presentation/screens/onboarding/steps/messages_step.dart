@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../application/providers/message_ingestion_providers.dart';
 import '../../../../application/services/message_ingestion/sms_permission_service.dart';
 import '../../../../core/theme/spacing.dart';
+import 'onboarding_step_body.dart';
 
 /// Third onboarding step: how bank messages reach Spendora.
 ///
@@ -51,8 +52,9 @@ class _MessagesStepState extends ConsumerState<MessagesStep> {
   }
 
   Future<void> _refreshStatus() async {
-    final SmsPermissionStatus status =
-        await ref.read(smsPermissionServiceProvider).checkPermission();
+    final SmsPermissionStatus status = await ref
+        .read(smsPermissionServiceProvider)
+        .checkPermission();
     if (!mounted) return;
     setState(() => _status = status);
   }
@@ -61,8 +63,9 @@ class _MessagesStepState extends ConsumerState<MessagesStep> {
     if (_requesting) return;
     setState(() => _requesting = true);
 
-    final SmsPermissionStatus status =
-        await ref.read(smsPermissionServiceProvider).requestPermission();
+    final SmsPermissionStatus status = await ref
+        .read(smsPermissionServiceProvider)
+        .requestPermission();
     if (!mounted) return;
     // No branch advances by itself, granted included. The page has an answer
     // for every outcome — the confirmation note, or the copy explaining what a
@@ -98,63 +101,58 @@ class _MessagesStepState extends ConsumerState<MessagesStep> {
     final theme = Theme.of(context);
     final bool isIos = ref.watch(isIosProvider);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(Spacing.screenPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Spacing.xxl),
-          Icon(
-            Icons.sms_outlined,
-            size: Spacing.sectionLg,
-            color: theme.colorScheme.primary,
-          ),
-          const SizedBox(height: Spacing.xxl),
-          Text(
-            isIos ? 'Share your bank messages' : 'Read your bank messages',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall,
-          ),
-          const SizedBox(height: Spacing.md),
-          Text(
-            isIos
-                ? 'iOS does not let any app read your messages. Instead, open '
+    return OnboardingStepBody(
+      children: [
+        Icon(
+          Icons.sms_outlined,
+          size: Spacing.sectionLg,
+          color: theme.colorScheme.primary,
+        ),
+        const SizedBox(height: Spacing.xxl),
+        Text(
+          isIos ? 'Share your bank messages' : 'Read your bank messages',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall,
+        ),
+        const SizedBox(height: Spacing.md),
+        Text(
+          isIos
+              ? 'iOS does not let any app read your messages. Instead, open '
                     'a bank message in Messages, tap Share, and choose '
                     'Spendora. The message is parsed on this device and turned '
                     'into a transaction for you to confirm.'
-                : 'Spendora can turn bank SMS into transactions for you. Every '
+              : 'Spendora can turn bank SMS into transactions for you. Every '
                     'message is parsed on this device, the text is never '
                     'uploaded and never stored — only the amount, merchant and '
                     'date end up in your budget.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-          if (!isIos && _status != null) ...[
-            const SizedBox(height: Spacing.lg),
-            _StatusNote(status: _status!),
-          ],
-          const SizedBox(height: Spacing.section),
-          if (isIos || !_canAsk)
-            FilledButton(
-              onPressed: widget.onContinue,
-              child: const Text('Continue'),
-            )
-          else ...[
-            FilledButton(
-              onPressed: _requesting ? null : _grant,
-              child: const Text('Grant SMS access'),
-            ),
-            const SizedBox(height: Spacing.sm),
-            TextButton(
-              onPressed: widget.onContinue,
-              child: const Text('Skip for now'),
-            ),
-          ],
+        ),
+        if (!isIos && _status != null) ...[
           const SizedBox(height: Spacing.lg),
+          _StatusNote(status: _status!),
         ],
-      ),
+        const SizedBox(height: Spacing.section),
+        if (isIos || !_canAsk)
+          FilledButton(
+            onPressed: widget.onContinue,
+            child: const Text('Continue'),
+          )
+        else ...[
+          FilledButton(
+            onPressed: _requesting ? null : _grant,
+            child: const Text('Grant SMS access'),
+          ),
+          const SizedBox(height: Spacing.sm),
+          TextButton(
+            onPressed: widget.onContinue,
+            child: const Text('Skip for now'),
+          ),
+        ],
+        const SizedBox(height: Spacing.lg),
+      ],
     );
   }
 }
@@ -173,20 +171,20 @@ class _StatusNote extends StatelessWidget {
       // Phrased for both readings of it: the user who arrives already granted,
       // and the user who granted a second ago and is being told it worked.
       SmsPermissionStatus.granted => (
-          Icons.check_circle_outline,
-          'SMS access is granted. Nothing more to do here.',
-        ),
+        Icons.check_circle_outline,
+        'SMS access is granted. Nothing more to do here.',
+      ),
       SmsPermissionStatus.permanentlyDenied => (
-          Icons.info_outline,
-          'SMS access is blocked for Spendora, and asking again will not '
-              'prompt you. Turn it on under Settings if you change your mind — '
-              'sharing or pasting a message works either way.',
-        ),
+        Icons.info_outline,
+        'SMS access is blocked for Spendora, and asking again will not '
+            'prompt you. Turn it on under Settings if you change your mind — '
+            'sharing or pasting a message works either way.',
+      ),
       SmsPermissionStatus.notSupported => (
-          Icons.info_outline,
-          'This device cannot read SMS. You can still share or paste a bank '
-              'message into Spendora.',
-        ),
+        Icons.info_outline,
+        'This device cannot read SMS. You can still share or paste a bank '
+            'message into Spendora.',
+      ),
       SmsPermissionStatus.denied || SmsPermissionStatus.unknown => null,
     };
 
