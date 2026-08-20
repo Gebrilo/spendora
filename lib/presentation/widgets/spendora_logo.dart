@@ -2,8 +2,23 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/colors.dart';
 
-/// The square Spendora mark, bundled from `assets/icon/`.
-const String kSpendoraMarkAsset = 'assets/icon/spendora.png';
+/// The square Spendora mark for use *inside* the app, bundled from
+/// `assets/icon/`.
+///
+/// Deliberately not `spendora.png`. That file is the launcher source: the
+/// rounded tile composited onto a full-bleed flat `#04AF54` square, with no
+/// alpha channel, because a launcher icon has to fill its frame and the App
+/// Store rejects an iOS icon that carries alpha. Drawn on a page instead of in
+/// a launcher grid, that flat square reads as four green wedges around the
+/// tile's rounded corners -- the artwork looks mis-cropped, which on the first
+/// screen of a first run is the worst place for it.
+///
+/// This asset is the same tile cropped to its own edges with transparency
+/// preserved, so it sits on whatever the page background happens to be. It is
+/// derived from `spendora_foreground.png` (the adaptive-icon layer) with the
+/// 66% safe-zone padding removed, so `size` means the size of the mark rather
+/// than the size of a frame the mark is floating in.
+const String kSpendoraMarkAsset = 'assets/icon/spendora_mark.png';
 
 /// The horizontal Spendora lockup (mark + wordmark), bundled from
 /// `assets/icon/`.

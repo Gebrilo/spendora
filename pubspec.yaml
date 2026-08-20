@@ -71,10 +71,11 @@ flutter:
   uses-material-design: true
 
   assets:
-    # The Spendora mark, its adaptive-icon foreground and the horizontal
-    # wordmark lockup. SpendoraLogo/SpendoraLockup render these in-app, and the
-    # flutter_launcher_icons block below generates the platform launcher icons
-    # from the same files.
+    # spendora_mark.png and spendora_lockup.png are what SpendoraLogo and
+    # SpendoraLockup draw in-app. spendora.png and spendora_foreground.png are
+    # inputs to the flutter_launcher_icons block below and are not drawn on any
+    # screen: spendora.png is full-bleed and alpha-free for the launcher, which
+    # on a page shows as green wedges around the tile's rounded corners.
     - assets/icon/
   # Further asset folders will be added as needed
   #   - assets/images/
