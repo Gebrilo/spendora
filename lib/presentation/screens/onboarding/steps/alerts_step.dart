@@ -63,7 +63,7 @@ class _AlertsStepState extends ConsumerState<AlertsStep> {
   /// that true if the flow is ever re-entered after a reset.
   late final UserPreferences _initial =
       ref.read(userPreferencesProvider).valueOrNull ??
-          UserPreferences.defaults();
+      UserPreferences.defaults();
 
   late bool _threshold = _initial.notifyEnvelopeThreshold;
   late bool _salary = _initial.notifySalary;
@@ -82,8 +82,9 @@ class _AlertsStepState extends ConsumerState<AlertsStep> {
     // writing the whole screen makes the stored state exactly what the user was
     // looking at when they tapped Finish.
     try {
-      final PreferencesActions preferences =
-          ref.read(preferencesActionsProvider);
+      final PreferencesActions preferences = ref.read(
+        preferencesActionsProvider,
+      );
       await preferences.setNotifyEnvelopeThreshold(enabled: _threshold);
       await preferences.setNotifySalary(enabled: _salary);
       await preferences.setNotifySummary(enabled: _summary);
@@ -130,9 +131,10 @@ class _AlertsStepState extends ConsumerState<AlertsStep> {
       // rather than throwing for the same reason: there is nothing to do about
       // a refusal beyond what the app already does, and treating it as a
       // failure is exactly the trap this step exists to avoid.
-      await service
-          .requestPermission()
-          .timeout(_permissionTimeout, onTimeout: () => false);
+      await service.requestPermission().timeout(
+        _permissionTimeout,
+        onTimeout: () => false,
+      );
     } catch (error, stackTrace) {
       // `requestPermission` is documented never to throw, but `init()` can, and
       // a plugin can surprise us on an OEM build. Whatever happened, it must
@@ -202,7 +204,8 @@ class _AlertsStepState extends ConsumerState<AlertsStep> {
                 _AlertSwitch(
                   switchKey: AlertsStep.genericKey,
                   title: 'Hide details in notifications',
-                  subtitle: 'Keep amounts and merchant names off the lock '
+                  subtitle:
+                      'Keep amounts and merchant names off the lock '
                       'screen. Alerts still tell you to look, just not what at.',
                   value: _generic,
                   onChanged: (value) => setState(() => _generic = value),
