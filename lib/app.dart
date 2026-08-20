@@ -21,6 +21,7 @@ class SpendoraApp extends ConsumerStatefulWidget {
 
 class _SpendoraAppState extends ConsumerState<SpendoraApp> {
   late final GoRouter _router;
+  late final ProviderSubscription<String?> _deepLinkSubscription;
 
   @override
   void initState() {
@@ -28,9 +29,7 @@ class _SpendoraAppState extends ConsumerState<SpendoraApp> {
     // Read, not watch: the gate is a listenable the router subscribes to
     // itself, so rebuilding this widget when onboarding completes would only
     // discard the router.
-    _router = createRouter(
-      onboardingGate: ref.read(onboardingGateProvider),
-    );
+    _router = createRouter(onboardingGate: ref.read(onboardingGateProvider));
 
     // Awaits notification `init()` and re-registers the two OS-side summary
     // alarms, once per app start. That re-registration is not belt and braces:
@@ -42,10 +41,57 @@ class _SpendoraAppState extends ConsumerState<SpendoraApp> {
     // alerts does not depend on this line: every delivery path awaits the same
     // cached init through `readyNotificationServiceProvider`.
     ref.read(notificationStartupProvider);
+
+    // Turns a tapped notification into a navigation.
+    //
+    // `listenManual` with `fireImmediately`, in initState, rather than
+    // `ref.listen` in build. A cold-start tap is reported from inside
+    // notification `init()`, which can finish before this widget first builds,
+    // and a listener only sees changes made *after* it registers -- so that
+    // link would sit in the queue unread and holding it would buy nothing.
+    // Firing immediately covers the already-queued case; the subscription
+    // covers taps that arrive while the app is running. (`ref.listen` has no
+    // `fireImmediately` in Riverpod 2.6, which is the other half of the
+    // reason.)
+    _deepLinkSubscription = ref.listenManual<String?>(
+      notificationDeepLinkProvider,
+      (_, String? next) => _openDeepLink(next),
+      fireImmediately: true,
+    );
+  }
+
+  /// Navigates to a queued notification deep link, after the current frame.
+  ///
+  /// Deferred because both halves are illegal during a build, and this can be
+  /// called from one: `take()` writes to a provider and `go` mutates the
+  /// navigation stack.
+  void _openDeepLink(String? next) {
+    if (next == null) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // Re-read rather than trusting `next`: a newer tap may have replaced it
+      // in between, and `take` is what makes the navigation happen once.
+      final String? link = ref
+          .read(notificationDeepLinkProvider.notifier)
+          .take();
+      if (link == null) return;
+
+      // `go`, not `push`: these open a destination rather than stacking one on
+      // top of wherever the user happened to be, so the back gesture leaves the
+      // app instead of unwinding a history they never walked.
+      //
+      // Onboarding needs no special case here. The router's own redirect sends
+      // every location to /onboarding until it is finished, so a summary tapped
+      // by a user who has not set up yet lands in setup rather than on a
+      // half-built envelopes screen.
+      _router.go(link);
+    });
   }
 
   @override
   void dispose() {
+    _deepLinkSubscription.close();
     _router.dispose();
     super.dispose();
   }

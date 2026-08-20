@@ -40,6 +40,7 @@ import '../../domain/entities/user_preferences.dart';
 import '../services/notifications/app_notification.dart';
 import '../services/notifications/budget_alert_evaluator.dart';
 import '../services/notifications/local_notification_service.dart';
+import '../services/notifications/notification_deep_links.dart';
 import '../services/notifications/notification_service.dart';
 import '../services/notifications/summary_scheduler.dart';
 import 'preferences_providers.dart';
@@ -50,12 +51,59 @@ import 'preferences_providers.dart';
 /// reach for [readyNotificationServiceProvider] instead: calling `show` or
 /// `scheduleWeekly` on this instance before `init()` has completed is the
 /// silent-failure case `LocalNotificationService` asserts on in debug builds.
+/// Deep links from tapped notifications, held until something can route them.
+///
+/// A queue of one rather than a stream, and the distinction is what makes cold
+/// start work. Tapping a notification while the app is dead launches it, and
+/// the tap is reported during `init()` — before `SpendoraApp` has built a
+/// router to receive it. A stream would deliver that to nobody. Holding the
+/// value means the listener picks it up whenever it does appear, in either
+/// order.
+///
+/// Only the newest link is kept. Two taps before the router exists is one user
+/// changing their mind, not a queue to replay, and the second is the answer.
+class NotificationDeepLinkQueue extends StateNotifier<String?> {
+  /// Creates an empty queue.
+  NotificationDeepLinkQueue() : super(null);
+
+  /// Records a tapped notification's payload, if it names a route this app
+  /// emits.
+  ///
+  /// Validated here rather than at the point of navigation so an unroutable
+  /// payload never becomes pending state at all: see
+  /// [resolveNotificationDeepLink] for why one can arrive.
+  void push(String? payload) {
+    final String? target = resolveNotificationDeepLink(payload);
+    if (target == null) return;
+    state = target;
+  }
+
+  /// Returns the pending link and clears it, so a rebuild does not navigate a
+  /// second time.
+  String? take() {
+    final String? pending = state;
+    state = null;
+    return pending;
+  }
+}
+
+/// The pending deep link from a tapped notification, or null.
+final notificationDeepLinkProvider =
+    StateNotifierProvider<NotificationDeepLinkQueue, String?>(
+  (ref) => NotificationDeepLinkQueue(),
+);
+
 final notificationServiceProvider = Provider<NotificationService>((ref) {
-  // `onDeepLink` is left unset: routing a tapped notification needs the router,
-  // which lives in `lib/presentation`, and this layer stays clear of it. The
-  // deep link still travels with the notification as its payload, so whoever
-  // wires tap handling has the value waiting for them.
-  return LocalNotificationService();
+  // The service is handed a sink, not the router. Routing needs `GoRouter`,
+  // which lives in `lib/presentation`; this layer records *that* a link was
+  // tapped and leaves acting on it to whoever is watching
+  // [notificationDeepLinkProvider]. That also keeps the callback safe in the
+  // WorkManager isolate, where there is no router and nothing is listening:
+  // pushing there sets a value in a container that is about to be torn down,
+  // which costs nothing and crashes nothing.
+  return LocalNotificationService(
+    onDeepLink: ref.read(notificationDeepLinkProvider.notifier).push,
+  );
 });
 
 /// The delivery boundary with `init()` already awaited.

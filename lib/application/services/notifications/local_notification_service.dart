@@ -119,6 +119,8 @@ class LocalNotificationService implements NotificationService {
         onDidReceiveNotificationResponse: _handleResponse,
       );
 
+      await _reportLaunchingNotification();
+
       final AndroidFlutterLocalNotificationsPlugin? android = _plugin
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
@@ -275,6 +277,34 @@ class LocalNotificationService implements NotificationService {
 
   void _handleResponse(NotificationResponse response) =>
       onDeepLink?.call(response.payload);
+
+  /// Reports the notification that launched the app, if one did.
+  ///
+  /// `onDidReceiveNotificationResponse` only fires while the app is running.
+  /// A tap that *starts* a dead app is not delivered through it at all -- the
+  /// tap happened before there was a callback to receive it -- and is instead
+  /// waiting in the launch details. Without this, a notification tapped from a
+  /// cold start opens the app on Home and silently loses the link, which is the
+  /// most common way anyone taps one of these: the summaries arrive on a
+  /// Thursday evening and at the start of a month, precisely when the app has
+  /// not been open.
+  ///
+  /// Failures are swallowed. This runs inside `init()`, and a launch detail
+  /// that cannot be read is not a reason to leave the notification subsystem
+  /// uninitialised -- that would cost every future alert to salvage one.
+  Future<void> _reportLaunchingNotification() async {
+    if (onDeepLink == null) return;
+
+    try {
+      final NotificationAppLaunchDetails? details =
+          await _plugin.getNotificationAppLaunchDetails();
+      if (details == null || !details.didNotificationLaunchApp) return;
+      onDeepLink?.call(details.notificationResponse?.payload);
+    } catch (error, stackTrace) {
+      debugPrint('Spendora: could not read the launching notification: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
 
   NotificationDetails _detailsFor(NotificationChannelId channel) =>
       NotificationDetails(
