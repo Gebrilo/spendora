@@ -1,6 +1,12 @@
 # Encrypted backup and restore — design
 
-**Status:** approved (passphrase encryption confirmed by the user, 2026-08-20)
+**Status:** designed and approved, **not implemented**.
+
+An implementation was started on 2026-08-21 and discarded before it was tested or wired to anything. Nothing in the app exports or imports a backup today; the only way data leaves the device is not at all, and the only way it is lost is an uninstall. That gap is real and this document is the plan for closing it, not a description of something that exists.
+
+The three dependencies it needed — `cryptography`, `share_plus`, `file_picker` — were removed again with the code. Re-add them when picking this up, and note that **`file_picker` declares `READ_EXTERNAL_STORAGE`**, which merges into the release manifest and will show up in the pre-release permission audit. Either accept and document it, or find a picker that does not need it; do not let it appear unexplained in a permission list the app otherwise keeps deliberately short.
+
+Passphrase encryption was confirmed by the user on 2026-08-20.
 
 **Goal:** let a user move their budget to a new phone, or recover it after losing one, without breaking the promise that their financial history stays theirs.
 
