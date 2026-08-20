@@ -13,9 +13,14 @@ import '../../widgets/money_text.dart';
 class AccountsScreen extends ConsumerWidget {
   const AccountsScreen({super.key});
 
+  /// Key of the "make this the default account" button inside the edit sheet.
+  /// Present only for an account that is not already the default.
+  static const Key setDefaultKey = ValueKey<String>('account-set-default');
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accountsAsync = ref.watch(accountsProvider);
+    final defaultAccount = ref.watch(defaultAccountProvider).valueOrNull;
 
     return Scaffold(
       appBar: AppBar(
@@ -40,6 +45,8 @@ class AccountsScreen extends ConsumerWidget {
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final account = accounts[index];
+              final isDefault = account.id == defaultAccount?.id;
+
               return ListTile(
                 leading: Icon(_iconFor(account.type)),
                 title: Text(account.name),
@@ -49,6 +56,10 @@ class AccountsScreen extends ConsumerWidget {
                     if (account.institution != null) account.institution!,
                     if (account.maskedCardDigits != null)
                       '•••• ${account.maskedCardDigits}',
+                    // Told here rather than only in the edit sheet, because
+                    // "which one does Home open on" is a question about the
+                    // list, and answering it should not cost a tap per row.
+                    if (isDefault) 'Default',
                   ].join(' · '),
                 ),
                 trailing: MoneyText(money: account.currentBalance),
@@ -116,6 +127,16 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
   bool _saving = false;
 
   bool get _isEditing => widget.account != null;
+
+  /// Whether the account being edited is already the one Home opens on.
+  ///
+  /// Read live rather than passed in, so the row disappears the moment the
+  /// button is pressed instead of inviting a second, pointless reorder.
+  bool get _isDefault {
+    final account = widget.account;
+    if (account == null) return false;
+    return ref.watch(defaultAccountProvider).valueOrNull?.id == account.id;
+  }
 
   @override
   void initState() {
@@ -242,6 +263,16 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
               child: Text(_isEditing ? 'Save' : 'Add account'),
             ),
 
+            if (_isEditing && !_isDefault) ...[
+              const SizedBox(height: Spacing.sm),
+              TextButton.icon(
+                key: AccountsScreen.setDefaultKey,
+                onPressed: _saving ? null : _setDefault,
+                icon: const Icon(Icons.push_pin_outlined),
+                label: const Text('Make this the default account'),
+              ),
+            ],
+
             if (_isEditing) ...[
               const SizedBox(height: Spacing.sm),
               TextButton.icon(
@@ -299,6 +330,27 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
       setState(() => _saving = false);
       messenger.showSnackBar(
         SnackBar(content: Text('Could not save account: $error')),
+      );
+    }
+  }
+
+  /// Moves this account to the front of the display order, which is what
+  /// "default" means — see `defaultAccountProvider`.
+  Future<void> _setDefault() async {
+    final account = widget.account;
+    if (account == null) return;
+
+    setState(() => _saving = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    try {
+      await ref.read(accountActionsProvider).setDefault(account.id);
+      navigator.pop();
+    } catch (error) {
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not set the default account: $error')),
       );
     }
   }

@@ -6,6 +6,7 @@ import '../../../application/providers/providers.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../../domain/entities/account.dart';
 import '../../../domain/value_objects/money.dart';
 import '../../widgets/envelope_card.dart';
 import '../../navigation/app_router.dart';
@@ -21,6 +22,12 @@ class HomeScreen extends ConsumerWidget {
     final totalAvailable = ref.watch(totalAvailableProvider);
     final totalSpent = ref.watch(totalSpentProvider);
     final envelopesAsync = ref.watch(currentEnvelopesProvider);
+    // The whole ordered list, not just the default one: index 0 *is* the
+    // default (see `defaultAccountProvider`), and the rest are what the pager
+    // swipes to. Reading the list once keeps the card the user lands on and the
+    // pages behind it from being answered by two separate futures.
+    final accounts =
+        ref.watch(activeAccountsProvider).valueOrNull ?? const <Account>[];
     final needsReviewAsync = ref.watch(needsReviewCountProvider);
     // `valueOrNull` rather than `when`: the only frame where preferences are
     // genuinely absent is a cold read with no startup preload, and a nameless
@@ -56,8 +63,9 @@ class HomeScreen extends ConsumerWidget {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(Spacing.screenPadding),
-              child: _BudgetSummaryCard(
-                availableToSpend: totalAvailable,
+              child: _AvailableBalance(
+                accounts: accounts,
+                envelopeAvailable: totalAvailable,
                 spentThisMonth: totalSpent,
               ),
             ),
@@ -182,7 +190,149 @@ String homeGreeting({required DateTime now, String? displayName}) {
   return '$timeOfDay, $displayName';
 }
 
+/// The balance card, or a swipeable pager of them when there is more than one
+/// account.
+///
+/// ## One account is not a carousel
+///
+/// With a single account there is no `PageView` and no dot row at all, rather
+/// than a one-page pager with one dot. A dot row of one promises content that
+/// does not exist, and it costs the user a swipe to find that out. The
+/// affordance appears exactly when there is somewhere to swipe to.
+///
+/// ## With no accounts the card falls back to envelope totals
+///
+/// The onboarding bank step is skippable and the accounts screen starts empty,
+/// so "no accounts" is a real state and not an error. A zeroed balance card
+/// there would be a worse answer than the envelope-derived "available to spend"
+/// this screen has always shown, which is still true and still useful.
+class _AvailableBalance extends StatefulWidget {
+  const _AvailableBalance({
+    required this.accounts,
+    required this.envelopeAvailable,
+    required this.spentThisMonth,
+  });
+
+  /// Active accounts in display order. The first is the default one.
+  final List<Account> accounts;
+
+  /// Shown when [accounts] is empty: the envelope-derived headline figure.
+  final Money envelopeAvailable;
+
+  /// This month's spending, shown on every page.
+  final Money spentThisMonth;
+
+  @override
+  State<_AvailableBalance> createState() => _AvailableBalanceState();
+}
+
+class _AvailableBalanceState extends State<_AvailableBalance> {
+  final PageController _controller = PageController();
+
+  int _page = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AvailableBalance oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Deleting an account while the last page is showing would otherwise leave
+    // the dot row lit past the end of the list.
+    final int last = widget.accounts.isEmpty ? 0 : widget.accounts.length - 1;
+    if (_page > last) setState(() => _page = last);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Account> accounts = widget.accounts;
+
+    if (accounts.isEmpty) {
+      return _BudgetSummaryCard(
+        title: 'Available to spend',
+        availableToSpend: widget.envelopeAvailable,
+        spentThisMonth: widget.spentThisMonth,
+      );
+    }
+
+    if (accounts.length == 1) {
+      return _BudgetSummaryCard(
+        title: accounts.single.displayName,
+        availableToSpend: accounts.single.currentBalance,
+        spentThisMonth: widget.spentThisMonth,
+      );
+    }
+
+    return Column(
+      children: [
+        // A `PageView` demands a bounded height and this sits inside a
+        // sliver, so the box is explicit. Every page is the same card, so one
+        // height fits all of them.
+        SizedBox(
+          height: MediaQuery.textScalerOf(context).scale(_pagerBaseHeight),
+          child: PageView.builder(
+            key: homeAccountPagerKey,
+            controller: _controller,
+            itemCount: accounts.length,
+            onPageChanged: (index) => setState(() => _page = index),
+            itemBuilder: (context, index) => _BudgetSummaryCard(
+              title: accounts[index].displayName,
+              availableToSpend: accounts[index].currentBalance,
+              spentThisMonth: widget.spentThisMonth,
+            ),
+          ),
+        ),
+        const SizedBox(height: Spacing.md),
+        Row(
+          key: homeAccountPageIndicatorKey,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var i = 0; i < accounts.length; i++)
+              Container(
+                width: 8,
+                height: 8,
+                margin: const EdgeInsets.symmetric(horizontal: Spacing.xs),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: i == _page
+                      ? AppColors.primary
+                      : Theme.of(context).colorScheme.surfaceContainerHighest,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Height of one balance card at the default text scale: the card's own
+/// vertical padding plus the two figures it stacks and the gap between them.
+///
+/// Written in [Spacing] terms rather than as a bare number, and scaled by
+/// `MediaQuery.textScalerOf` at use. Everything inside the card is text, so a
+/// constant box would overflow the moment somebody turns their font size up —
+/// which is exactly the accessibility setting a budgeting app's largest number
+/// should survive.
+const double _pagerBaseHeight =
+    Spacing.xl * 2 + Spacing.page * 2 + Spacing.xxl;
+
+/// Key of the account pager. Absent with fewer than two accounts, which is what
+/// makes "no swipe affordance for a single account" assertable.
+const Key homeAccountPagerKey = ValueKey<String>('home-account-pager');
+
+/// Key of the dot row under the pager. Absent for the same reason.
+const Key homeAccountPageIndicatorKey =
+    ValueKey<String>('home-account-page-indicator');
+
 class _BudgetSummaryCard extends StatelessWidget {
+  /// What the headline figure is: the account it belongs to, or the
+  /// envelope-derived "Available to spend" when there is no account to name.
+  final String title;
+
   /// Both fields were `dynamic`, which in a budgeting app is the worst place
   /// to lose type checking: `MoneyText` takes a `Money`, so a wrong type got
   /// past the compiler and failed at runtime on the screen the user opens
@@ -195,6 +345,7 @@ class _BudgetSummaryCard extends StatelessWidget {
   final Money spentThisMonth;
 
   const _BudgetSummaryCard({
+    required this.title,
     required this.availableToSpend,
     required this.spentThisMonth,
   });
@@ -227,7 +378,9 @@ class _BudgetSummaryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Available to spend',
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: Colors.white.withOpacity(0.8),
             ),

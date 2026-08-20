@@ -16,6 +16,32 @@ final activeAccountsProvider = FutureProvider<List<Account>>((ref) async {
   return repository.getActive();
 });
 
+/// The account Home opens on, or null while none exists.
+///
+/// ## What "default" means
+///
+/// The first *active* account in display order — which is exactly the rule
+/// `TransactionActions._defaultAccountId()` already applies when it decides
+/// which account a hand-typed transaction belongs to. Making Home invent a
+/// second, different notion of "default" would mean the balance the user is
+/// looking at and the account their next manual entry lands in could be two
+/// different banks.
+///
+/// The rule is deliberately not a stored `isDefault` flag on [Account]. Display
+/// order is already persisted, already user-visible, and already the tie-break
+/// everywhere else, so a flag would be a second source of truth that could
+/// disagree with it — and `Account.create` defaults `displayOrder` to 0, so a
+/// newly added account would need the flag cleared on every sibling to avoid
+/// two defaults at once.
+///
+/// It is selectable rather than merely emergent: `AccountActions.setDefault`
+/// moves an account to the front of the order, and Settings then Bank Accounts
+/// offers it on every account that is not already there.
+final defaultAccountProvider = FutureProvider<Account?>((ref) async {
+  final accounts = await ref.watch(activeAccountsProvider.future);
+  return accounts.isEmpty ? null : accounts.first;
+});
+
 /// Provider for the cash account.
 final cashAccountProvider = FutureProvider<Account>((ref) async {
   final repository = ref.watch(accountRepositoryProvider);
