@@ -159,6 +159,7 @@ void main() {
   Future<void> walkToTheEnd(WidgetTester tester) async {
     for (final label in const [
       'Get started',
+      'Set this up later',
       'Continue',
       'Skip for now',
       'Finish',
@@ -299,7 +300,12 @@ void main() {
       await tester.pumpWidget(flow(service: service));
       await tester.pumpAndSettle();
 
-      for (final label in const ['Get started', 'Continue', 'Skip for now']) {
+      for (final label in const [
+        'Get started',
+        'Set this up later',
+        'Continue',
+        'Skip for now',
+      ]) {
         await tester.tap(find.text(label).hitTestable());
         await tester.pumpAndSettle();
       }
@@ -327,7 +333,12 @@ void main() {
       await tester.pumpWidget(flow(service: service));
       await tester.pumpAndSettle();
 
-      for (final label in const ['Get started', 'Continue', 'Skip for now']) {
+      for (final label in const [
+        'Get started',
+        'Set this up later',
+        'Continue',
+        'Skip for now',
+      ]) {
         await tester.tap(find.text(label).hitTestable());
         await tester.pumpAndSettle();
       }
@@ -350,7 +361,12 @@ void main() {
       await tester.pumpWidget(flow());
       await tester.pumpAndSettle();
 
-      for (final label in const ['Get started', 'Continue', 'Skip for now']) {
+      for (final label in const [
+        'Get started',
+        'Set this up later',
+        'Continue',
+        'Skip for now',
+      ]) {
         await tester.tap(find.text(label).hitTestable());
         await tester.pumpAndSettle();
       }

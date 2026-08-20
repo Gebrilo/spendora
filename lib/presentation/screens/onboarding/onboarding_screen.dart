@@ -7,6 +7,7 @@ import '../../../core/theme/spacing.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/onboarding_gate.dart';
 import 'steps/alerts_step.dart';
+import 'steps/bank_step.dart';
 import 'steps/envelopes_step.dart';
 import 'steps/messages_step.dart';
 import 'steps/welcome_step.dart';
@@ -45,6 +46,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   /// The steps, in order.
   late final List<OnboardingStepBuilder> _steps = [
     (context, onContinue) => WelcomeStep(onContinue: onContinue),
+    // Accounts before envelopes: an envelope is a plan for money that has to
+    // already exist somewhere, so the amounts on the envelopes step read as a
+    // division of a real balance rather than a number pulled out of the air.
+    (context, onContinue) => BankStep(onContinue: onContinue),
     (context, onContinue) => EnvelopesStep(onContinue: onContinue),
     (context, onContinue) => MessagesStep(onContinue: onContinue),
     (context, onContinue) => AlertsStep(onContinue: onContinue),

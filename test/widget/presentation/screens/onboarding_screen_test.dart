@@ -96,6 +96,7 @@ void main() {
   Future<void> walkToTheEnd(WidgetTester tester) async {
     for (final label in const [
       'Get started',
+      'Set this up later',
       'Continue',
       'Continue',
       'Finish',
@@ -136,6 +137,8 @@ void main() {
 
       await tester.tap(find.text('Get started'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Set this up later').hitTestable());
+      await tester.pumpAndSettle();
 
       await tester.showKeyboard(
         find.byKey(EnvelopesStep.amountKey('Groceries')),
@@ -149,7 +152,7 @@ void main() {
       // The messages step has no text field at all, so the numeric keyboard
       // raised by the amount fields would be sitting over a page with nothing
       // to type into. The container drops focus because it owns the PageView:
-      // one fix for four steps.
+      // one fix for every step.
       expect(tester.testTextInput.isVisible, isFalse);
     });
 
@@ -158,6 +161,8 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Get started'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Set this up later').hitTestable());
       await tester.pumpAndSettle();
 
       await tester.showKeyboard(
@@ -169,7 +174,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.testTextInput.isVisible, isFalse);
-      expect(find.text('Welcome to Spendora'), findsOneWidget);
+      expect(find.text('Add your bank account'), findsOneWidget);
     });
 
     testWidgets('a failed write keeps the user in onboarding',
