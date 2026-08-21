@@ -1488,6 +1488,111 @@ git commit -m "Read amounts and dates written in Arabic numerals"
 
 ---
 
+### Task 17: Stop a pasted message importing twice
+
+`_generateHash` feeds `message.receivedAt.toIso8601String().substring(0, 10)` into the dedup hash. For an SMS read out of the inbox that is the message's own timestamp and stable, so a re-scan correctly recognises a duplicate. For a **pasted or shared** message it is `DateTime.now()` — so the same message pasted on two different days hashes differently and imports twice, and the user gets a duplicate transaction with no indication why.
+
+Found while implementing Task 6, and outside every other task.
+
+**Now is the cheap moment to fix it.** Changing the hash inputs invalidates every stored `source_reference_hash`, so the next scan re-imports everything once, beside the existing rows. That is normally an unacceptable cost — but Tasks 4, 12 and 15 already require the user to delete their wrongly-imported rows and re-scan, because those tasks change the *amount* a message parses to and the amount is itself part of the hash. The duplicate wave is therefore already paid for. Deferring this fix means paying it a second time later.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`_generateHash` and its seven call sites)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing test**
+
+```dart
+    test('hashes a pasted message the same on any day', () {
+      // The same message, shared twice - which is how a share-intent import
+      // arrives: receivedAt is "now", not the bank's timestamp.
+      RawFinancialMessage pastedOn(DateTime day) => RawFinancialMessage(
+            body: _accountDebit,
+            sender: null,
+            receivedAt: day,
+            source: TransactionSource.sharedText,
+          );
+
+      final first = parser.parse(pastedOn(DateTime(2026, 8, 19, 13, 2)));
+      final second = parser.parse(pastedOn(DateTime(2026, 8, 25, 9, 0)));
+
+      expect(first, isA<ParseSuccess>());
+      expect(second, isA<ParseSuccess>());
+      expect((second as ParseSuccess).transaction.sourceHash,
+          (first as ParseSuccess).transaction.sourceHash);
+    });
+
+    test('still tells two same-day, same-amount transactions apart', () {
+      // The reason a date is in the hash at all: a repeated charge must not
+      // collapse into its predecessor.
+      final a = parser.parse(_createMessage(
+        'Your card ending with#7956 was charged for EGP 50.00 at CAFE on 19/08/26 at 09:00',
+      ));
+      final b = parser.parse(_createMessage(
+        'Your card ending with#7956 was charged for EGP 50.00 at CAFE on 19/08/26 at 17:30',
+      ));
+
+      expect((a as ParseSuccess).transaction.sourceHash,
+          isNot((b as ParseSuccess).transaction.sourceHash));
+    });
+```
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "hashes a pasted"`
+Expected: the first FAILS — two different hashes for one message.
+
+**Step 2: Write the implementation**
+
+Take the date from the transaction rather than from the delivery. `_extractTransactionDate` already gives it, and every call site has `body` in scope, so pass the resolved date in:
+
+```dart
+  String _generateHash(RawFinancialMessage message, Money? amount, DateTime transactionDate) {
+    final components = [
+      bankId,
+      message.sender ?? '',
+      amount?.minorUnits.toString() ?? '',
+      // The transaction's own date, not the message's arrival date. Those are
+      // the same thing for an inbox SMS, but a pasted or shared message arrives
+      // with `DateTime.now()`, so hashing arrival made one message hash
+      // differently on Monday and Tuesday and import twice. A date belongs in
+      // the hash - without one, a subscription charging the same amount at the
+      // same merchant every month collapses into a single transaction - but it
+      // has to be the date the transaction happened.
+      transactionDate.toIso8601String().substring(0, 10),
+      // The message content itself, not merely its length: two distinct
+      // transactions on the same day for the same amount routinely produce
+      // equal-length bodies, and hashing the length collapsed them into one,
+      // silently discarding the second as a duplicate. normalizedBody is used
+      // so that case and surrounding whitespace still dedupe correctly.
+      message.normalizedBody,
+    ];
+    ...
+```
+
+At each of the seven call sites, hoist the date so it is computed once and used for both fields:
+
+```dart
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
+    ...
+      transactionDate: transactionDate,
+      sourceHash: _generateHash(message, amount, transactionDate),
+```
+
+That is tidier than the status quo as well: the date is currently derived twice per parse.
+
+**Step 3: Run**
+
+`flutter test test/unit` and `flutter test test/integration`. The integration suite has a `generates unique deduplication hashes` test — read it before assuming a failure is wrong, but it should pass: distinct messages still hash distinctly.
+
+**Step 4: Commit**
+
+```bash
+git commit -m "Hash an import by when it happened, not when it arrived"
+```
+
+**Tell the user in the commit body that stored hashes change**, so the release notes can say re-scanning is a one-time duplicate rather than a bug.
+
+---
+
 ### Task 15: Persist the balance the bank reports
 
 Every task above extracts `ParsedTransaction.balanceAfter` and then throws it away. `_createTransaction` in `MessageIngestionService` copies fields one by one and never mentions it; `Transaction` has no field for it; the `transactions` table has no column. Measured: nothing in `lib/` outside the parser reads `balanceAfter` or `metadata` at all. `referenceNumber` and `bankId` are dropped at the same place.
