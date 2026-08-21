@@ -29,13 +29,25 @@ So: outflows are silently dropped, inflows survive, and the survivors are named 
 
 **Out of scope:** booking credit-card charges against a credit-card account rather than the first bank account (`_resolveAccount`), and surfacing skipped/unrecognised messages in the import screen's diagnostics. Both are worth doing; neither is needed to fix direction, amount, or naming.
 
+**Known limitations this plan does not remove.** All measured, all pre-existing rather than caused by any task here. They share one shape: `salaryPatterns`, `refundPatterns` and `feePatterns` each match a bare word, so *any* total ordering of the checks in `classify` has a loser. The durable fix is narrowing those three patterns, not reordering further — and each wants its own change with its own evidence about the wordings CIB actually sends.
+
+1. **An incidental charge outranks the purchase.** `feePatterns` has a broad `charges?\s+(?:of|for)` and fee precedes purchase, so `...was charged for EGP 1338.00 at Instashop. Charges of EGP 5.00 apply for foreign currency.` classifies as `fee`.
+2. **A "salary account" debit reads as income.** `salaryPatterns` has a bare `salary`, and purchase sits below it, so `Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT` classifies as `salary` — a +250 inflow for a debit. "Salary account/card" is common phrasing in Egypt, so this is worth fixing on its own; the five samples in Task 10's regression table do not use it and will not catch it.
+
+**Two Minor residuals from Task 1's review, deliberately deferred to Task 10's final sweep** rather than re-opening Task 1:
+
+- The `have\s+been` alternative in the new purchase pattern also matches the conditional perfect: `EGP 500.00 would have been charged for your card had the limit allowed` books a phantom EGP 500 purchase (`could`/`should`/`might have been` slip through identically; `will be`/`may be` correctly do not). No plausible CIB SMS uses that tense, which is why it was not held for. Cheapest close, if wanted: a lookbehind on the auxiliary group — `(?<!\b(?:would|could|should|might|must)\s)(?:was|is|has\s+been|have\s+been)`.
+- The decline guard in `cib_parser_test.dart` asserts `unknown`, a fall-through value. It would go green for the wrong reason if the message stopped matching for an unrelated cause. Asserting the invariant the test's own comment states is sturdier and survives a future `declined` classification without an edit: `expect(parser.classify(msg), isNot(MessageClassification.purchase));` plus `expect(parser.parse(msg), isA<ParseSkipped>());`
+
 **Branch:** work on `feat/sms-transaction-direction`, cut from the current branch.
 
 ---
 
 ### Task 1: Classify "was charged for" / "was debited with" as a purchase
 
-CIB's current card wording puts a preposition after the verb (`charged for`, `debited with`), which no existing purchase pattern allows. Also move the fee check ahead of the purchase check, so a future "a fee of EGP 20 was charged for SMS alerts" cannot be booked as a purchase.
+CIB's current card wording puts a preposition after the verb (`charged for`, `debited with`), which no existing purchase pattern allows. Also move the purchase check *below* the fee check, so a "a fee of EGP 20 was charged for SMS alerts" cannot be booked as a purchase.
+
+> **Corrected after review.** This task first shipped with `_isFee` promoted to the *top* of the financial block and a bare `\b(?:charged|debited)\s+(?:for|with)\b` pattern. Both were wrong, measured: fee-first also outranked the withdrawal, salary and refund checks, so a fee-worded refund ("Reversal of the monthly service fee ... has been credited") flipped from `refund` to `fee` — an inflow booked as an outflow, the very bug class this plan exists to fix. And the bare pattern ignored negation, so a decline notice ("Your card has **not** been charged for this amount") booked a phantom EGP 500 purchase. The text below is the corrected version; move `_isPurchase` down rather than `_isFee` up, and require the auxiliary verb.
 
 **Files:**
 - Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`purchasePatterns`)
@@ -112,32 +124,47 @@ In `cib_patterns.dart`, append to the `purchasePatterns` list, after the existin
 
 ```dart
     // "was charged for EGP 1338.00", "was debited with EGP 250.00" - CIB's
-    // current wording. The older patterns allow only "debited for/at", so a
-    // preposition the bank actually uses made every card charge unclassifiable
-    // and therefore silently dropped.
-    RegExp(r'\b(?:charged|debited)\s+(?:for|with)\b', caseSensitive: false),
+    // current wording. No older pattern reaches it: the account form has no
+    // "card" for the card pattern to anchor on, and the card form writes
+    // "ending with#7956", whose separator that pattern's digit run cannot
+    // cross. Matching the verb with its auxiliary and preposition sidesteps
+    // both - and requiring the auxiliary is what keeps "has not been charged"
+    // in a decline notice from booking a purchase.
+    RegExp(r'\b(?:was|is|has\s+been|have\s+been)\s+(?:charged|debited)\s+(?:for|with)\b', caseSensitive: false),
 ```
 
-In `cib_message_parser.dart`, inside `classify`, move the fee check above the purchase check so the block reads:
+The auxiliary is load-bearing, not decoration. Without it, `Your transaction of EGP 500.00 at NOON was declined. Your card has not been charged for this amount.` parses as a real EGP 500 purchase, and `The amount of EGP 250.00 debited with your card at TALABAT has been reversed` books an inflow as an outflow. Both were measured. Do not narrow it further to `was` alone: that drops "has been charged for", a wording CIB plausibly sends.
+
+In `cib_message_parser.dart`, inside `classify`, move the *purchase* check below the fee check so the block reads:
 
 ```dart
     // Check for financial transaction types.
-    // Order matters twice over. The fee check leads because a fee message is
-    // also phrased as a charge, and would otherwise be booked as a purchase.
-    // The specific credit types must come before the incoming-transfer
-    // patterns, which match a bare "credited" and would otherwise swallow
-    // every salary and refund message.
-    if (_isFee(body)) return MessageClassification.fee;
-    if (_isPurchase(body)) return MessageClassification.purchase;
+    // Order matters twice over. Fee precedes purchase because a fee message is
+    // also phrased as a charge, and would otherwise be booked as a purchase -
+    // but it must not precede the withdrawal, salary and refund checks, because
+    // feePatterns matches a bare "charges of" and a fee-worded refund would
+    // then be booked as an outflow. The specific credit types must come before
+    // the incoming-transfer patterns, which match a bare "credited" and would
+    // otherwise swallow every salary and refund message.
     if (_isAtmWithdrawal(body)) return MessageClassification.atmWithdrawal;
     if (_isSalary(body)) return MessageClassification.salary;
     if (_isRefund(body)) return MessageClassification.refund;
+    if (_isFee(body)) return MessageClassification.fee;
+    if (_isPurchase(body)) return MessageClassification.purchase;
     if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
     if (_isOutgoingTransfer(body)) return MessageClassification.outgoingTransfer;
     if (_isBalanceInquiry(body)) return MessageClassification.balanceInquiry;
 ```
 
-(Delete the now-duplicated `if (_isFee(body)) ...` line that sat after `_isRefund`.)
+The only invariant needed is *fee before purchase*. Task 7 later swaps the two transfer checks; that is independent of this ordering.
+
+**Also add three precedence guards** to the same test group — the first two pin what this reorder must not change, the third pins the auxiliary. For the decline case, measure what it actually classifies as and assert that value, commenting that the invariant is "not a purchase":
+
+```dart
+    test('still classifies a reversed fee as a refund, not a fee', () { ... });   // 'Reversal of the monthly service fee of EGP 20.00 has been credited to your account'
+    test('still classifies a withdrawal quoting charges as a withdrawal', () { ... }); // 'Cash withdrawal of EGP 2000.00 from ATM. Charges of EGP 15.00 applied.'
+    test('does not book a declined transaction as a purchase', () { ... });       // 'Your transaction of EGP 500.00 at NOON was declined. Your card has not been charged for this amount.'
+```
 
 **Step 4: Run the tests to verify they pass**
 
@@ -253,8 +280,10 @@ git commit -m "Read the amount a CIB message is about, not its first figure"
 
 `cardSuffixPattern` assumes the digits follow the noun directly or after `x`/`*`. CIB writes `ending with#7956`, so every current message loses its card suffix — which is also what `_resolveAccount` matches on to pick the right account.
 
+The same separator defeats a second pattern, found during Task 1's review: the `card ... charged` entry in `purchasePatterns` has its own `ending\s*\**\s*\d{2,4}` run, so `...ending with#7956 was charged EGP 1338.00 at Instashop` — the same separator with no preposition — still classifies as `unknown` even after Task 1. Fix both here, since both are the same misreading of the same separator.
+
 **Files:**
-- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`cardSuffixPattern`)
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`cardSuffixPattern`, and the `card ... charged` entry in `purchasePatterns`)
 - Test: `test/unit/application/cib_parser_test.dart`
 
 **Step 1: Write the failing tests**
@@ -284,7 +313,26 @@ Expected: FAIL — `cardSuffix` is `null`.
 
 **Step 3: Write the implementation**
 
-In `cib_patterns.dart`, replace `cardSuffixPattern`:
+Add a test alongside the two above for the preposition-less variant, then fix both patterns:
+
+```dart
+    test('classifies a charge with no preposition through the same separator', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your credit card ending with#7956 was charged EGP 1338.00 at Instashop',
+        )),
+        MessageClassification.purchase,
+      );
+    });
+```
+
+In `cib_patterns.dart`, widen the digit run in the `card ... charged` entry of `purchasePatterns` to cross the separator, matching how `cardSuffixPattern` below now does it:
+
+```dart
+      r'card\s+(?:ending\s*(?:with|in)?\s*[#*x\s]*\d{2,4}\s+)?(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
+```
+
+Then replace `cardSuffixPattern`:
 
 ```dart
   /// The last four digits of the card or account a message is about.
