@@ -93,6 +93,60 @@ void main() {
     test('already-current database needs no work', () {
       expect(migrationStatements(from: 2, to: 2), isEmpty);
       expect(migrationStatements(from: 3, to: 3), isEmpty);
+      expect(migrationStatements(from: 4, to: 4), isEmpty);
+    });
+
+    test('upgrading from v3 adds the reported-balance column', () {
+      final statements = migrationStatements(from: 3, to: 4);
+
+      expect(statements, hasLength(1));
+      expect(statements.single, startsWith('ALTER TABLE transactions '));
+      expect(statements.single, contains('ADD COLUMN'));
+    });
+
+    // The column definition is shared with DatabaseProvider._onCreate rather
+    // than retyped there, so this assertion covers both. _v2 and _v3 rely on a
+    // comment asking the next person to mirror them by hand and nothing checks
+    // that they did - a fresh install could diverge from an upgraded one in
+    // silence. This one cannot.
+    test('the reported-balance column is the one _onCreate uses', () {
+      final statements = migrationStatements(from: 3, to: 4);
+
+      expect(statements.single, contains(reportedBalanceColumn));
+    });
+
+    test('the reported-balance column is nullable so "no balance stated" '
+        'stays distinguishable', () {
+      final statement = migrationStatements(from: 3, to: 4).single;
+
+      // NOT NULL DEFAULT 0 would read back as a balance of zero on every
+      // pre-v4 row and on every credit-card charge, which is not the same
+      // thing as the message having stated no balance at all.
+      expect(statement.contains('NOT NULL'), isFalse);
+      expect(statement.contains('DEFAULT'), isFalse);
+    });
+
+    test('stopping at v3 does not apply the v4 column', () {
+      final statements = migrationStatements(from: 1, to: 3);
+
+      expect(
+        statements.any((s) => s.contains('reported_balance_minor')),
+        isFalse,
+      );
+    });
+
+    test('a v1 database is taken all the way to v4 in one pass', () {
+      final statements = migrationStatements(from: 1, to: 4);
+
+      expect(statements, hasLength(10));
+      // v3 before v4: the order the statements are returned in is the order
+      // they are executed in.
+      expect(
+        statements.indexWhere((s) => s.contains('kind')),
+        lessThan(
+          statements.indexWhere((s) => s.contains('reported_balance_minor')),
+        ),
+      );
     });
   });
 }

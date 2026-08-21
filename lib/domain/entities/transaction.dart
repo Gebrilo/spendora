@@ -49,6 +49,18 @@ class Transaction extends Equatable {
   /// For transfers: destination account
   final AccountId? transferToAccountId;
 
+  /// The account balance the bank stated in the message this came from.
+  ///
+  /// Null whenever the message stated none, which is the common case: a
+  /// credit-card charge reports the remaining *limit*, which is headroom to
+  /// borrow rather than money held, and is deliberately not stored here. Only
+  /// a figure the bank called a balance lands in this field.
+  ///
+  /// This is what the bank said at the moment the message was sent, not a
+  /// derived running total, so it is only meaningful alongside
+  /// [transactionDate]: an older message carries an older truth.
+  final Money? reportedBalance;
+
   /// When the record was created
   final DateTime createdAt;
 
@@ -70,6 +82,7 @@ class Transaction extends Equatable {
     required this.status,
     this.notes,
     this.transferToAccountId,
+    this.reportedBalance,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -266,6 +279,7 @@ class Transaction extends Equatable {
     TransactionStatus? status,
     String? notes,
     AccountId? transferToAccountId,
+    Money? reportedBalance,
     DateTime? updatedAt,
   }) {
     return Transaction(
@@ -283,6 +297,7 @@ class Transaction extends Equatable {
       status: status ?? this.status,
       notes: notes ?? this.notes,
       transferToAccountId: transferToAccountId ?? this.transferToAccountId,
+      reportedBalance: reportedBalance ?? this.reportedBalance,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );
@@ -305,6 +320,11 @@ class Transaction extends Equatable {
       status: status,
       notes: notes,
       transferToAccountId: transferToAccountId,
+      // Rebuilt field by field rather than via copyWith, so a field left out
+      // here is silently dropped: clearing a category would have thrown away
+      // the balance the bank reported, and with it the account reconciliation
+      // in MessageIngestionService that reads it.
+      reportedBalance: reportedBalance,
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );
@@ -326,6 +346,7 @@ class Transaction extends Equatable {
         status,
         notes,
         transferToAccountId,
+        reportedBalance,
         createdAt,
         updatedAt,
       ];

@@ -322,6 +322,10 @@ class MessageIngestionService {
       sourceReferenceHash: parsed.sourceHash,
       confidenceScore: parsed.confidence,
       status: status,
+      // Every parse method extracts this and it was dropped right here, which
+      // is why the parser's balance handling was invisible to the user: the
+      // figure never reached the database.
+      reportedBalance: parsed.balanceAfter,
       createdAt: now,
       updatedAt: now,
     );

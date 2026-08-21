@@ -97,6 +97,21 @@ void main() {
     'Your card ending 1234 was charged EGP 99.75 at SPINNEYS ZAMALEK '
     'on 16/03/2025.',
   );
+  // States a balance the bank calls a balance, which is what makes it the
+  // sample for the reported-balance field. It carries no date of its own on
+  // purpose, so transactionDate falls back to receivedAt and the tests below
+  // control message ordering by timestamp alone - independent of how the
+  // parser reads dates out of a body.
+  final accountDebitSms = cibSms(
+    'CIB: Your account ending with#1234 was debited with EGP 250.00 '
+    'at TALABAT. Your available balance is EGP 4500.00',
+  );
+  // A credit-card charge reports the remaining *limit* - headroom to borrow,
+  // not money held - so this one must state no balance at all.
+  final cardLimitSms = cibSms(
+    'CIB: Your credit card ending with#7956 was charged for EGP 1338.00 '
+    'at Instashop. Your available limit is EGP 48662.00',
+  );
   final otpSms = cibSms('Your OTP is 123456. Do not share it with anyone.');
   // Classifies as incomingTransfer. The interesting negative for the salary
   // callback: a bare "credited" message is what `classify()` checks
@@ -422,6 +437,30 @@ void main() {
 
       expect(result, isA<IngestionSuccess>());
       expect(stored, hasLength(1));
+    });
+  });
+
+  // Every parse method extracts ParsedTransaction.balanceAfter and
+  // _createTransaction then dropped it: the entity had no field for it, the
+  // table had no column, and nothing outside the parser read it. So the
+  // balance-extraction work was invisible - correct in the parser and absent
+  // from the database.
+  group('MessageIngestionService reported balance', () {
+    test('stores the balance the message reported', () async {
+      final result = await buildService().processMessage(accountDebitSms);
+
+      expect(result, isA<IngestionSuccess>());
+      final created = stored.values.single;
+      expect(created.reportedBalance?.majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('stores no balance when the message stated only a limit', () async {
+      final result = await buildService().processMessage(cardLimitSms);
+
+      expect(result, isA<IngestionSuccess>());
+      // Null rather than zero: an available limit is headroom to borrow, and
+      // recording it as a balance would claim the card holds EGP 48,662.
+      expect(stored.values.single.reportedBalance, isNull);
     });
   });
 }

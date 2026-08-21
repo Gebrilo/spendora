@@ -31,7 +31,7 @@ class DatabaseKeyUnavailableException implements Exception {
 /// platform secure storage (Android Keystore / iOS Keychain).
 class DatabaseProvider {
   static const String _databaseName = 'spendora.db';
-  static const int _databaseVersion = 3;
+  static const int _databaseVersion = 4;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -225,6 +225,11 @@ class DatabaseProvider {
         transfer_to_account_id TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        -- v4: the same definition the ALTER in migrations.dart uses, shared as
+        -- a constant so this DDL cannot drift from the migration. Last of the
+        -- columns because ALTER TABLE ADD COLUMN appends, so an upgraded
+        -- database and a fresh one agree on ordinal position too.
+        $reportedBalanceColumn,
         FOREIGN KEY (account_id) REFERENCES accounts(id),
         FOREIGN KEY (envelope_id) REFERENCES envelopes(id),
         FOREIGN KEY (transfer_to_account_id) REFERENCES accounts(id)

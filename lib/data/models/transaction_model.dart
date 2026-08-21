@@ -23,6 +23,14 @@ class TransactionModel {
   final String status;
   final String? notes;
   final String? transferToAccountId;
+
+  /// The balance the bank stated, in minor units, or null when it stated none.
+  ///
+  /// Nullable all the way down: a credit-card charge reports an available
+  /// limit rather than a balance, and storing that as zero would claim the
+  /// account is empty.
+  final int? reportedBalanceMinor;
+
   final String createdAt;
   final String updatedAt;
 
@@ -42,6 +50,7 @@ class TransactionModel {
     required this.status,
     this.notes,
     this.transferToAccountId,
+    this.reportedBalanceMinor,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -63,6 +72,9 @@ class TransactionModel {
       status: map['status'] as String,
       notes: map['notes'] as String?,
       transferToAccountId: map['transfer_to_account_id'] as String?,
+      // `as int?` rather than a cast through num: the column is INTEGER and
+      // absent on any row written before v4, so null is a real value here.
+      reportedBalanceMinor: map['reported_balance_minor'] as int?,
       createdAt: map['created_at'] as String,
       updatedAt: map['updated_at'] as String,
     );
@@ -85,6 +97,7 @@ class TransactionModel {
       status: entity.status.name,
       notes: entity.notes,
       transferToAccountId: entity.transferToAccountId?.value,
+      reportedBalanceMinor: entity.reportedBalance?.minorUnits,
       createdAt: entity.createdAt.toIso8601String(),
       updatedAt: entity.updatedAt.toIso8601String(),
     );
@@ -107,6 +120,7 @@ class TransactionModel {
       'status': status,
       'notes': notes,
       'transfer_to_account_id': transferToAccountId,
+      'reported_balance_minor': reportedBalanceMinor,
       'created_at': createdAt,
       'updated_at': updatedAt,
     };
@@ -140,6 +154,11 @@ class TransactionModel {
       transferToAccountId: transferToAccountId != null
           ? AccountId(transferToAccountId!)
           : null,
+      // The row's own currency, not a default: the balance the bank reported
+      // is denominated in whatever the transaction was.
+      reportedBalance: reportedBalanceMinor == null
+          ? null
+          : Money.fromMinor(reportedBalanceMinor!, currencyEnum),
       createdAt: DateTime.parse(createdAt),
       updatedAt: DateTime.parse(updatedAt),
     );

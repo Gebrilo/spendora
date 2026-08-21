@@ -40,6 +40,28 @@ const _v3 = <String>[
   'ALTER TABLE envelopes ADD COLUMN target_amount_minor INTEGER',
 ];
 
+/// The reported-balance column, shared with `DatabaseProvider._onCreate`.
+///
+/// Declared once and interpolated into both the migration and the CREATE TABLE
+/// so a fresh install and an upgraded database cannot drift apart. The three
+/// column sets above rely on a comment asking the next person to remember;
+/// this one does not need to be remembered.
+const reportedBalanceColumn = 'reported_balance_minor INTEGER';
+
+/// Columns introduced in version 4: the balance the bank reported.
+///
+/// Mirrored into `DatabaseProvider._onCreate` by construction rather than by
+/// hand - see [reportedBalanceColumn].
+///
+/// Nullable on purpose, and it must stay nullable: NULL means "this message
+/// stated no balance", which is the correct and common case - a credit-card
+/// charge reports an available *limit*, not a balance, and the two must never
+/// be conflated. A `NOT NULL DEFAULT 0` would be indistinguishable from a
+/// genuinely empty account.
+const _v4 = <String>[
+  'ALTER TABLE transactions ADD COLUMN $reportedBalanceColumn',
+];
+
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.
@@ -47,5 +69,6 @@ List<String> migrationStatements({required int from, required int to}) {
   final statements = <String>[];
   if (from < 2 && to >= 2) statements.addAll(_v2);
   if (from < 3 && to >= 3) statements.addAll(_v3);
+  if (from < 4 && to >= 4) statements.addAll(_v4);
   return statements;
 }
