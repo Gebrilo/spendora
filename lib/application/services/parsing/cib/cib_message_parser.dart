@@ -171,10 +171,23 @@ class CibMessageParser implements BankMessageParser {
     return CibPatterns.feePatterns.any((p) => p.hasMatch(body));
   }
 
+  /// A message that only reports a balance.
+  ///
+  /// Phrased as "names a balance and no movement" rather than the earlier
+  /// "contains 'balance' but not 'debit'/'credit'". That test made this the
+  /// last-resort bucket for anything the parser could not recognise - and
+  /// because a balance inquiry is non-financial, those messages were skipped
+  /// silently instead of surfacing as an unrecognised format. Measured on the
+  /// real message set, it was swallowing the outgoing-transfer wording the user
+  /// complained about, and the "you have spent EGP 300.00 at CARREFOUR"
+  /// wording, neither of which mentions "debit" or "credit".
+  ///
+  /// A message the parser still cannot handle now reads as unknown, which is
+  /// worth the change on its own: unknown is honest about the gap, where
+  /// balanceInquiry claimed the message had been understood.
   bool _isBalanceInquiry(String body) {
-    return body.contains('balance') &&
-        !body.contains('debit') &&
-        !body.contains('credit');
+    if (!body.contains('balance')) return false;
+    return !CibPatterns.transactionVerbPattern.hasMatch(body);
   }
 
   // Parse implementations

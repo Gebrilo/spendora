@@ -197,6 +197,42 @@ abstract class CibPatterns {
     caseSensitive: false,
   );
 
+  /// Any verb that means money actually moved.
+  ///
+  /// Used to keep the balance-inquiry check from acting as a catch-all: a
+  /// message reporting a movement is never a balance notification, however
+  /// prominently it quotes the balance afterwards.
+  ///
+  /// Deliberately wider than the verbs any classifier recognises - "settled",
+  /// "deducted" and "paid" name movements no pattern in this file can parse.
+  /// That is the point: this pattern decides only that a message is NOT a
+  /// balance notification, and an unparseable movement must surface as an
+  /// unrecognised format rather than be filed as a balance and dropped without
+  /// trace.
+  ///
+  /// Every verb is word-bounded, because a noun ending in one of them would
+  /// otherwise disqualify a genuine balance notice from being recognised as one
+  /// - the same in-word matching that made "GLOBAL 500 STORE" report a balance
+  /// in [balancePattern], read from the other direction.
+  ///
+  /// The list is exactly the movement verbs [transactionAmountPatterns] already
+  /// parses an amount out of, which is the boundary that keeps it principled
+  /// rather than open-ended: if a verb is enough to name the amount that moved,
+  /// it is enough to prove the message is not a balance notice. "deducted" and
+  /// "reversed" were measured missing - "EGP 50.00 has been deducted. Your
+  /// balance is EGP 200.00" was still being filed as a balance notification and
+  /// dropped, which is this check's own bug reappearing one verb along.
+  ///
+  /// The cost of a verb in this list is small by construction: a genuine
+  /// balance notice that happens to use one reads as unknown instead of
+  /// balanceInquiry, and both are non-financial and skipped. The cost of one
+  /// missing is a real movement discarded in silence.
+  static final transactionVerbPattern = RegExp(
+    r'\b(?:charged|debited|credited|withdrawn|withdrawal|transferred|transfer|'
+    r'purchase|deposited|spent|settled|deducted|reversed|paid)\b',
+    caseSensitive: false,
+  );
+
   /// The date - and, when present, the time - the bank says the transaction
   /// happened, e.g. "on 20/08/26  at 20:40". Day first, as CIB Egypt writes it.
   ///
@@ -326,6 +362,23 @@ abstract class CibPatterns {
     // in a decline notice from booking a purchase.
     RegExp(
       r'\b(?:was|is|has\s+been|have\s+been)\s+(?:charged|debited)\s+(?:for|with)\b',
+      caseSensitive: false,
+    ),
+    // "you spent EGP 300.00 at CARREFOUR". The older `spent\s+(?:at|on)` entry
+    // above assumes the two words are adjacent, but the amount always sits
+    // between them, so it never fired on a real message: measured, this wording
+    // matched nothing in this list and classified as unknown - and with a
+    // balance in the body it was swallowed by the balance-inquiry catch-all, so
+    // the miss was invisible rather than merely wrong.
+    //
+    // Naming the amount between the verb and the place is also what separates a
+    // spend *event* from the running total CIB reports against a credit limit
+    // ("you have spent EGP 20000.00 of your monthly limit"), which must not
+    // become a transaction - the same distinction transactionAmountPatterns
+    // draws for the amount, and the reason the trailing "at"/"on" is required
+    // here too.
+    RegExp(
+      r'spent\s+(?:EGP|LE|E£)\s*[0-9,]+\.?\d*\s+(?:at|on)\b',
       caseSensitive: false,
     ),
   ];

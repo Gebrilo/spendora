@@ -878,6 +878,71 @@ void main() {
         MessageClassification.incomingTransfer,
       );
     });
+
+    test('treats a bare balance notification as a balance inquiry', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: Your available balance is EGP 4500.00 as of 20/08/26',
+        )),
+        MessageClassification.balanceInquiry,
+      );
+    });
+
+    test('leaves an unrecognised money message unknown, not a balance', () {
+      // A wording no pattern covers. It must surface as unrecognised rather
+      // than be quietly filed as a balance notification and dropped.
+      expect(
+        parser.classify(_createMessage(
+          'CIB: EGP 300.00 was settled against your account. Balance: EGP 200.00',
+        )),
+        MessageClassification.unknown,
+      );
+    });
+
+    // "deducted" and "reversed" are movement verbs transactionAmountPatterns
+    // already parses an amount out of, and both were measured missing from
+    // transactionVerbPattern - so this message was still being filed as a
+    // balance notification and dropped, which is the catch-all reappearing one
+    // verb along.
+    test('surfaces a deducted amount as unrecognised, not a balance', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: EGP 50.00 has been deducted. Your balance is EGP 200.00',
+        )),
+        MessageClassification.unknown,
+      );
+    });
+
+    // The wording Task 2 built an amount pattern for, which no purchase pattern
+    // matched: the older "spent at/on" entry assumes the two words are
+    // adjacent, so with a balance in the body the message was swallowed as a
+    // balance inquiry and never imported.
+    test('imports a spend the bank describes rather than names', () {
+      final result = parser.parse(_createMessage(
+        'CIB: You have spent EGP 300.00 at CARREFOUR. Available balance is EGP '
+        '4500.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.amount.majorUnits, closeTo(300.00, 0.01));
+      expect(tx.merchantRaw, 'CARREFOUR');
+    });
+
+    // The other half of that pattern: CIB reports spending against a credit
+    // limit with the same verb, and a running total is not a transaction.
+    // Asserted as "not a purchase" rather than as unknown so the guard survives
+    // a future classification for summary messages.
+    test('never books a running total against the limit as a purchase', () {
+      final message = _createMessage(
+        'CIB: You have spent EGP 20000.00 of your monthly limit. Available '
+        'balance is EGP 4500.00',
+      );
+
+      expect(parser.classify(message), isNot(MessageClassification.purchase));
+      expect(parser.parse(message), isA<ParseSkipped>());
+    });
   });
 }
 
