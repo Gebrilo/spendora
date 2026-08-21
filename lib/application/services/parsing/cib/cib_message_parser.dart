@@ -59,14 +59,18 @@ class CibMessageParser implements BankMessageParser {
     if (_isServiceNotification(body)) return MessageClassification.serviceNotification;
 
     // Check for financial transaction types.
-    // Order matters: the specific credit types must come before the
-    // incoming-transfer patterns, which match a bare "credited" and would
+    // Order matters twice over. Fee precedes purchase because a fee message is
+    // also phrased as a charge, and would otherwise be booked as a purchase -
+    // but it must not precede the withdrawal, salary and refund checks, because
+    // feePatterns matches a bare "charges of" and a fee-worded refund would
+    // then be booked as an outflow. The specific credit types must come before
+    // the incoming-transfer patterns, which match a bare "credited" and would
     // otherwise swallow every salary and refund message.
-    if (_isPurchase(body)) return MessageClassification.purchase;
     if (_isAtmWithdrawal(body)) return MessageClassification.atmWithdrawal;
     if (_isSalary(body)) return MessageClassification.salary;
     if (_isRefund(body)) return MessageClassification.refund;
     if (_isFee(body)) return MessageClassification.fee;
+    if (_isPurchase(body)) return MessageClassification.purchase;
     if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
     if (_isOutgoingTransfer(body)) return MessageClassification.outgoingTransfer;
     if (_isBalanceInquiry(body)) return MessageClassification.balanceInquiry;

@@ -245,6 +245,76 @@ void main() {
       });
     });
   });
+
+  group('current CIB message formats', () {
+    test('classifies a credit-card charge as a purchase', () {
+      expect(
+        parser.classify(_createMessage(_ccCharge)),
+        MessageClassification.purchase,
+      );
+    });
+
+    test('classifies an account debit as a purchase', () {
+      expect(
+        parser.classify(_createMessage(_accountDebit)),
+        MessageClassification.purchase,
+      );
+    });
+
+    test('still classifies a fee as a fee, not a purchase', () {
+      expect(
+        parser.classify(
+          _createMessage('CIB: A service fee of EGP 20.00 was charged for SMS alerts'),
+        ),
+        MessageClassification.fee,
+      );
+    });
+
+    // The fee check sits between the refund and purchase checks, not at the
+    // head of the block: feePatterns matches a bare "charges of", so a fee
+    // promoted above these two would book a refund and a withdrawal as fees -
+    // turning an inflow into an outflow in the refund case.
+    test('still classifies a reversed fee as a refund, not a fee', () {
+      expect(
+        parser.classify(
+          _createMessage(
+            'Reversal of the monthly service fee of EGP 20.00 has been '
+            'credited to your account',
+          ),
+        ),
+        MessageClassification.refund,
+      );
+    });
+
+    test('still classifies a withdrawal quoting charges as a withdrawal', () {
+      expect(
+        parser.classify(
+          _createMessage(
+            'Cash withdrawal of EGP 2000.00 from ATM. Charges of EGP 15.00 '
+            'applied.',
+          ),
+        ),
+        MessageClassification.atmWithdrawal,
+      );
+    });
+
+    // A decline says the money did not move. The invariant that matters is
+    // that it is not a purchase - inventing a charge is worse than missing
+    // one, because an invented EGP 500 spend is indistinguishable from a real
+    // import afterwards. It currently falls through to unknown, which is
+    // asserted only to pin the behaviour, not because unknown is the goal.
+    test('does not book a declined transaction as a purchase', () {
+      expect(
+        parser.classify(
+          _createMessage(
+            'Your transaction of EGP 500.00 at NOON was declined. Your card '
+            'has not been charged for this amount.',
+          ),
+        ),
+        MessageClassification.unknown,
+      );
+    });
+  });
 }
 
 RawFinancialMessage _createMessage(String body) {
@@ -255,3 +325,27 @@ RawFinancialMessage _createMessage(String body) {
     source: TransactionSource.androidSms,
   );
 }
+
+/// The user's real credit-card charge, verbatim - including the double spaces
+/// the bank sends and the trailing URL.
+const _ccCharge =
+    'Your credit card ending with#7956 was charged for EGP 1338.00 at '
+    'Instashop on 20/08/26  at 20:40. Card available limit is EGP  77276.86. '
+    'For more details, please visit https://cib.eg/mb';
+
+const _accountDebit =
+    'Your account ending with#1234 was debited with EGP 250.00 at TALABAT on '
+    '19/08/26 at 13:02. Your available balance is EGP 4500.00';
+
+const _cashWithdrawal =
+    'A cash withdrawal of EGP 2000.00 was made from your account ending '
+    'with#1234 on 18/08/26. Available balance is EGP 2500.00';
+
+const _incomingTransfer =
+    'An amount of EGP 5000.00 has been credited to your account ending '
+    'with#1234 from AHMED ALI via InstaPay on 17/08/26. Available balance is '
+    'EGP 7500.00';
+
+const _outgoingTransfer =
+    'An amount of EGP 1000.00 has been transferred from your account ending '
+    'with#1234 to MOHAMED on 16/08/26. Available balance is EGP 2500.00';

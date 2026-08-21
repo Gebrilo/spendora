@@ -55,6 +55,17 @@ abstract class CibPatterns {
       r'card\s+(?:ending\s*\**\s*\d{2,4}\s+)?(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
       caseSensitive: false,
     ),
+    // "was charged for EGP 1338.00", "was debited with EGP 250.00" - CIB's
+    // current wording. No older pattern reaches it: the account form has no
+    // "card" for the card pattern to anchor on, and the card form writes
+    // "ending with#7956", whose separator that pattern's digit run cannot
+    // cross. Matching the verb with its auxiliary and preposition sidesteps
+    // both - and requiring the auxiliary is what keeps "has not been charged"
+    // in a decline notice from booking a purchase.
+    RegExp(
+      r'\b(?:was|is|has\s+been|have\s+been)\s+(?:charged|debited)\s+(?:for|with)\b',
+      caseSensitive: false,
+    ),
   ];
 
   // ATM patterns
