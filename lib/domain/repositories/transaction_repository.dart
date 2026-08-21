@@ -73,6 +73,23 @@ abstract class TransactionRepository {
   /// Retrieves transactions within a date range (inclusive).
   Future<List<Transaction>> getByDateRange(DateTime startDate, DateTime endDate);
 
+  /// The newest transaction on [accountId] whose message stated a balance.
+  ///
+  /// Null when no transaction on the account has one - a fresh account, or one
+  /// whose only imports were credit-card charges, which report an available
+  /// limit rather than a balance.
+  ///
+  /// "Newest" is by [Transaction.transactionDate], not by insertion order:
+  /// messages arrive out of order, because a backfill scan reads an inbox
+  /// oldest-first and a pasted message can be months old. Reading the bank's
+  /// latest word this way makes the account balance order-independent and
+  /// self-correcting, where accumulating deltas would carry every missed or
+  /// duplicated message forward forever.
+  ///
+  /// Ignored transactions are excluded: the user has said that row is not
+  /// theirs, so the balance it quoted is not evidence about their account.
+  Future<Transaction?> latestWithReportedBalance(AccountId accountId);
+
   /// Creates a new transaction.
   Future<Transaction> create(Transaction transaction);
 

@@ -133,6 +133,9 @@ class MessageIngestionService {
       await _envelopeSpendSync.sync(envelopeId);
     }
 
+    // Step 8: Bring the account's balance up to the bank's latest word.
+    await _reconcileAccountBalance(account);
+
     return IngestionSuccess(
       transactionId: transaction.id.value,
       description: _formatDescription(parsed),
@@ -329,6 +332,50 @@ class MessageIngestionService {
       createdAt: now,
       updatedAt: now,
     );
+  }
+
+  /// Sets [account]'s balance to the one its newest balance-bearing message
+  /// stated.
+  ///
+  /// Derived from the transactions rather than accumulated from them, which is
+  /// the whole point. `AccountRepositoryImpl.updateBalance` had existed with no
+  /// callers, so an account's balance was written once at creation and never
+  /// again - the Home screen's figure did not move for a single import. The
+  /// obvious repair, adding or subtracting each transaction as it arrives, would
+  /// have been wrong in two ways this is not:
+  ///
+  /// - Messages arrive out of order. A backfill scan reads an inbox
+  ///   oldest-first, and a shared or pasted message can be months old. Taking
+  ///   the newest *reported* balance gives the same answer whatever order they
+  ///   were ingested in; summing deltas does not.
+  /// - Deltas accumulate error. One missed message, one duplicate, or one
+  ///   misparsed amount would skew the balance permanently. Here the next
+  ///   message that states a balance corrects the lot.
+  ///
+  /// No "last reconciled" state is needed either: [Transaction.transactionDate]
+  /// already carries it.
+  ///
+  /// Nothing happens when no transaction on the account reported a balance -
+  /// notably a credit-card account, because CIB reports an available *limit*
+  /// for a card rather than a balance. Such an account keeps whatever balance
+  /// it was created with, which is correct: there is no bank statement of it to
+  /// follow.
+  ///
+  /// Errors propagate, matching the envelope sync above. A balance shown as
+  /// current while silently failing to update is worse than a visible failure,
+  /// and the transaction is stored either way.
+  Future<void> _reconcileAccountBalance(Account account) async {
+    final latest =
+        await _transactionRepository.latestWithReportedBalance(account.id);
+    final reported = latest?.reportedBalance;
+    if (reported == null) return;
+
+    // Compared before writing so a message that states no balance - or restates
+    // one already applied - costs no write and no stream emission: updateBalance
+    // notifies every account listener.
+    if (reported == account.currentBalance) return;
+
+    await _accountRepository.updateBalance(account.id, reported);
   }
 
   /// Formats a description for the ingestion result.

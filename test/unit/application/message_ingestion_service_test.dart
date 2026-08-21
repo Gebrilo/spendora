@@ -46,6 +46,17 @@ class _MockSmsInboxReader extends Mock implements SmsInboxReader {}
 /// `create` writes is what the next `findByHash` returns. That makes duplicate
 /// detection real, so "the same salary SMS re-scanned" is exercised end to end
 /// instead of being asserted against a hand-fed stub.
+/// The account as the repository would return it, carrying whatever balance has
+/// been written to it since.
+///
+/// The mock stands in for a table, so a read after a write has to see the write
+/// - otherwise a reconciliation test would pass against the seeded balance and
+/// prove nothing.
+Account _accountWithStoredBalance(Account account, Map<String, Money> balances) {
+  final balance = balances[account.id.value];
+  return balance == null ? account : account.copyWith(currentBalance: balance);
+}
+
 void main() {
   const envelopeId = EnvelopeId('env-groceries');
   final receivedAt = DateTime(2026, 3, 15, 9);
@@ -58,6 +69,9 @@ void main() {
 
   /// Rows the repository "holds", keyed by source reference hash.
   late Map<String, Transaction> stored;
+
+  /// Account balances the repository "holds", keyed by account id.
+  late Map<String, Money> balances;
 
   /// Confidence the categorization engine reports, by raw merchant name.
   late Map<String, double> confidenceByMerchant;
@@ -81,6 +95,16 @@ void main() {
         sender: 'CIB',
         receivedAt: receivedAt,
       );
+
+  /// The same, with a timestamp of its own.
+  ///
+  /// The reconciliation tests below turn on which message is newer, and none of
+  /// their bodies states a date - so transactionDate falls back to this
+  /// timestamp exactly, and the ordering under test is the ordering asserted.
+  /// Deliberately not expressed through dates in the body: how those are read
+  /// is the parser's business and changing there.
+  RawFinancialMessage cibSmsAt(String body, DateTime at) =>
+      RawFinancialMessage.fromSms(body: body, sender: 'CIB', receivedAt: at);
 
   // Real CIB shapes, verified against CibMessageParser: the first classifies
   // as salary, the next two as purchases, the last as a security code (which
@@ -125,6 +149,8 @@ void main() {
 
   setUpAll(() {
     registerFallbackValue(const BudgetPeriodId('fallback-period'));
+    registerFallbackValue(const AccountId('fallback-account'));
+    registerFallbackValue(Money.egp(0));
     registerFallbackValue(<String>[]);
     registerFallbackValue(const Duration(days: 90));
     registerFallbackValue(envelopeId);
@@ -160,7 +186,37 @@ void main() {
       return transaction;
     });
 
-    when(() => accountRepo.getActive()).thenAnswer((_) async => [bankAccount]);
+    balances = {bankAccount.id.value: bankAccount.currentBalance};
+
+    when(() => accountRepo.getActive()).thenAnswer(
+      (_) async => [_accountWithStoredBalance(bankAccount, balances)],
+    );
+    when(() => accountRepo.getById(any())).thenAnswer((invocation) async {
+      final id = invocation.positionalArguments[0] as AccountId;
+      if (id != bankAccount.id) return null;
+      return _accountWithStoredBalance(bankAccount, balances);
+    });
+    when(() => accountRepo.updateBalance(any(), any()))
+        .thenAnswer((invocation) async {
+      final id = invocation.positionalArguments[0] as AccountId;
+      balances[id.value] = invocation.positionalArguments[1] as Money;
+    });
+
+    // The repository's real query, over the rows the create stub holds: newest
+    // transactionDate wins among those that reported a balance, and an ignored
+    // row does not count. Modelled rather than stubbed to a fixed answer, so
+    // "which message is newest" is decided by the same rule production uses.
+    when(() => transactionRepo.latestWithReportedBalance(any()))
+        .thenAnswer((invocation) async {
+      final id = invocation.positionalArguments[0] as AccountId;
+      final candidates = stored.values
+          .where((t) => t.accountId == id)
+          .where((t) => t.reportedBalance != null)
+          .where((t) => t.status != TransactionStatus.ignored)
+          .toList()
+        ..sort((a, b) => b.transactionDate.compareTo(a.transactionDate));
+      return candidates.isEmpty ? null : candidates.first;
+    });
     when(() => periodRepo.getCurrent())
         .thenAnswer((_) async => BudgetPeriod.forMonth(year: 2026, month: 3));
 
@@ -461,6 +517,94 @@ void main() {
       // Null rather than zero: an available limit is headroom to borrow, and
       // recording it as a balance would claim the card holds EGP 48,662.
       expect(stored.values.single.reportedBalance, isNull);
+    });
+  });
+
+  // AccountRepositoryImpl.updateBalance existed, was documented "called
+  // internally when transactions change", was not on the AccountRepository
+  // interface, and had zero callers - so current_balance_minor was written when
+  // an account was created and never again, and the balance on the Home screen
+  // did not move for a single imported transaction.
+  //
+  // The rule is derived, not accumulated: the account's balance is the one
+  // reported by its newest balance-bearing transaction. That is
+  // order-independent and self-correcting, which a running total of deltas
+  // would not be.
+  group('MessageIngestionService account reconciliation', () {
+    // Neither body states a date, so each transaction is dated by its own
+    // message timestamp - see cibSmsAt.
+    final newerDebit = cibSmsAt(
+      'CIB: Your account ending with#1234 was debited with EGP 250.00 '
+      'at TALABAT. Your available balance is EGP 4500.00',
+      DateTime(2026, 8, 19, 10),
+    );
+    final olderDebit = cibSmsAt(
+      'CIB: Your account ending with#1234 was debited with EGP 100.00 '
+      'at SPINNEYS. Your available balance is EGP 9000.00',
+      DateTime(2026, 8, 15, 10),
+    );
+
+    Future<Money> currentBalance() async {
+      final account = await accountRepo.getById(bankAccount.id);
+      return account!.currentBalance;
+    }
+
+    test('sets the account balance from the message', () async {
+      await buildService().processMessage(newerDebit);
+
+      expect((await currentBalance()).majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('an older message does not overwrite a newer balance', () async {
+      final service = buildService();
+      await service.processMessage(newerDebit);
+      await service.processMessage(olderDebit);
+
+      // The 19/08 figure is the bank's latest word, whichever order the two
+      // arrived in - a backfill scan reads an inbox oldest-first and a pasted
+      // message can be months old, so arrival order carries no information.
+      expect((await currentBalance()).majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('the same pair in the other order reaches the same balance', () async {
+      final service = buildService();
+      await service.processMessage(olderDebit);
+      await service.processMessage(newerDebit);
+
+      expect((await currentBalance()).majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('a message stating no balance leaves the account alone', () async {
+      final service = buildService();
+      await service.processMessage(newerDebit);
+      await service.processMessage(cardLimitSms);
+
+      expect((await currentBalance()).majorUnits, closeTo(4500.00, 0.01));
+      // And costs no second write. The card charge leaves the same figure as
+      // the newest balance-bearing message, so re-applying it would be a
+      // no-op write that still wakes every account listener.
+      verify(() => accountRepo.updateBalance(any(), any())).called(1);
+    });
+
+    test('a first-ever message that states no balance changes nothing',
+        () async {
+      await buildService().processMessage(cardLimitSms);
+
+      // Whatever onboarding set, untouched. A credit-card charge reports a
+      // limit, so there is nothing here to reconcile against.
+      expect(await currentBalance(), bankAccount.currentBalance);
+      verifyNever(() => accountRepo.updateBalance(any(), any()));
+    });
+
+    test('a duplicate message does not re-reconcile', () async {
+      final service = buildService();
+      await service.processMessage(newerDebit);
+      await service.processMessage(newerDebit); // same body, same hash
+
+      expect((await currentBalance()).majorUnits, closeTo(4500.00, 0.01));
+      // The duplicate returns before the transaction is stored, so it must not
+      // reach the reconciliation step at all.
+      verify(() => accountRepo.updateBalance(any(), any())).called(1);
     });
   });
 }

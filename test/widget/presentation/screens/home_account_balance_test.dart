@@ -74,6 +74,20 @@ class _FakeAccountRepository implements AccountRepository {
   Future<void> delete(AccountId id, {bool deleteTransactions = false}) async {}
 
   @override
+  Future<void> updateBalance(AccountId id, Money newBalance) async {
+    // Writes the balance rather than ignoring it, so this stays a stand-in for
+    // the table: a no-op here would let a caller that reconciles the wrong
+    // account, or reconciles nothing at all, pass unnoticed.
+    accounts = [
+      for (final account in accounts)
+        if (account.id == id)
+          account.copyWith(currentBalance: newBalance)
+        else
+          account,
+    ];
+  }
+
+  @override
   Future<void> reorder(List<AccountId> orderedIds) async {}
 
   @override

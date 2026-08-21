@@ -95,6 +95,8 @@ void main() {
   setUpAll(() {
     registerFallbackValue(const EnvelopeId('fallback-envelope'));
     registerFallbackValue(const BudgetPeriodId('fallback-period'));
+    registerFallbackValue(const AccountId('fallback-account'));
+    registerFallbackValue(Money.egp(0));
     registerFallbackValue(
       Transaction.expense(
         accountId: const AccountId('acc-1'),
@@ -130,6 +132,13 @@ void main() {
       return stored!;
     });
     when(() => accountRepo.getActive()).thenAnswer((_) async => [bankAccount]);
+    // Ingestion reconciles the account balance after storing. This suite is
+    // about merchant naming and envelope routing, so the query finds nothing
+    // and the balance is left where it is.
+    when(() => transactionRepo.latestWithReportedBalance(any()))
+        .thenAnswer((_) async => null);
+    when(() => accountRepo.updateBalance(any(), any()))
+        .thenAnswer((_) async {});
     when(() => periodRepo.getCurrent()).thenAnswer((_) async => period);
     when(() => envelopeRepo.getActiveByBudgetPeriod(any()))
         .thenAnswer((_) async => envelopes);

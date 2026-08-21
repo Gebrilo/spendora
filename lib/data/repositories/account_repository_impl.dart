@@ -191,7 +191,7 @@ class AccountRepositoryImpl implements AccountRepository {
     });
   }
 
-  /// Updates account balance (called internally when transactions change).
+  @override
   Future<void> updateBalance(AccountId id, Money newBalance) async {
     final db = await _db;
     await db.update(

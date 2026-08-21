@@ -48,6 +48,16 @@ class _FakeAccountRepository implements AccountRepository {
   Future<void> delete(AccountId id, {bool deleteTransactions = false}) async {}
 
   @override
+  Future<void> updateBalance(AccountId id, Money newBalance) async {
+    // `created` is final, so replace in place rather than reassigning.
+    for (var i = 0; i < created.length; i++) {
+      if (created[i].id == id) {
+        created[i] = created[i].copyWith(currentBalance: newBalance);
+      }
+    }
+  }
+
+  @override
   Future<void> reorder(List<AccountId> orderedIds) async {}
 
   @override

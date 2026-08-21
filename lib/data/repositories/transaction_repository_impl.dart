@@ -128,6 +128,25 @@ class TransactionRepositoryImpl implements TransactionRepository {
   }
 
   @override
+  Future<Transaction?> latestWithReportedBalance(AccountId accountId) async {
+    final db = await _db;
+    final maps = await db.query(
+      'transactions',
+      where: 'account_id = ? '
+          'AND reported_balance_minor IS NOT NULL '
+          'AND status != ?',
+      whereArgs: [accountId.value, TransactionStatus.ignored.name],
+      // transaction_date is stored as an ISO-8601 string, which sorts
+      // lexicographically in the same order as chronologically - so DESC here
+      // really is "newest first" without parsing anything.
+      orderBy: 'transaction_date DESC',
+      limit: 1,
+    );
+    if (maps.isEmpty) return null;
+    return TransactionModel.fromMap(maps.first).toEntity();
+  }
+
+  @override
   Future<List<Transaction>> getByDateRange(
     DateTime startDate,
     DateTime endDate,

@@ -260,6 +260,7 @@ void main() {
   setUpAll(() {
     registerFallbackValue(const EnvelopeId('fallback'));
     registerFallbackValue(const BudgetPeriodId('fallback-period'));
+    registerFallbackValue(const AccountId('fallback-account'));
     registerFallbackValue(Money.zero(Currency.egp));
     registerFallbackValue(
       Transaction.expense(
@@ -685,6 +686,13 @@ void main() {
         if (hash != null) stored[hash] = transaction;
         return transaction;
       });
+      // Ingestion reconciles the account balance after storing, so these two
+      // are reached on the salary path. This suite is about notifications, not
+      // balances: the query finds nothing and the balance is left alone.
+      when(() => transactionRepo.latestWithReportedBalance(any()))
+          .thenAnswer((_) async => null);
+      when(() => accountRepo.updateBalance(any(), any()))
+          .thenAnswer((_) async {});
       when(() => accountRepo.getActive()).thenAnswer(
         (_) async => <Account>[
           Account(

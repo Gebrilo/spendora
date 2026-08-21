@@ -1,5 +1,6 @@
 import '../entities/account.dart';
 import '../value_objects/entity_id.dart';
+import '../value_objects/money.dart';
 
 /// Repository interface for Account persistence.
 abstract class AccountRepository {
@@ -26,6 +27,20 @@ abstract class AccountRepository {
 
   /// Updates display order for multiple accounts.
   Future<void> reorder(List<AccountId> orderedIds);
+
+  /// Sets an account's current balance, touching no other column.
+  ///
+  /// On the interface because ingestion has to reconcile a balance after
+  /// storing a transaction. The implementation existed and was documented
+  /// "called internally when transactions change", but was unreachable through
+  /// this interface and had no callers at all, so an account's balance was
+  /// written once at creation and never moved again however many messages were
+  /// imported.
+  ///
+  /// Deliberately not done through [update]: that writes the whole row from an
+  /// entity read earlier, so it would carry a stale name or display order back
+  /// over a concurrent edit. This writes one column.
+  Future<void> updateBalance(AccountId id, Money newBalance);
 
   /// Watch all accounts for changes (reactive stream).
   Stream<List<Account>> watchAll();
