@@ -166,8 +166,22 @@ abstract class CibPatterns {
   /// "Balance: EGP 8,000.00", "Avl Bal: EGP 18,450.00" and "Available balance
   /// is EGP 4500.00" all appear, and the last of those matched nothing while
   /// the connector was assumed to be punctuation.
+  ///
+  /// The noun group is closed by word boundaries on both sides, because the
+  /// short "bal" alternative otherwise matched inside a longer word and read
+  /// that word's neighbouring figure as the balance. "Your card was charged
+  /// for EGP 100.00 at GLOBAL 500 STORE" reported a balance of EGP 500.00,
+  /// taken out of the "BAL" in "GLOBAL" - a merchant's own name, on a message
+  /// that states no balance at all. "HERBALIFE 250", "ANIMAL 300" and "GLOBAL
+  /// VILLAGE 700" read the same way. The right-hand boundary is what rejects
+  /// them; the left-hand one stops a noun being found inside a preceding word.
+  ///
+  /// Do not simplify the boundaries back out. All five real spellings named
+  /// above still read with them in place - including the bare "Your balance is
+  /// 4500" - and "Balance verification pending 1234 approval" and "Your
+  /// balance is unavailable at the moment" correctly yield nothing.
   static final balancePattern = RegExp(
-    r'(?:available\s+balance|avl\s*bal(?:ance)?|balance|bal)'
+    r'\b(?:available\s+balance|avl\s*bal(?:ance)?|balance|bal)\b'
     r'\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
     caseSensitive: false,
   );

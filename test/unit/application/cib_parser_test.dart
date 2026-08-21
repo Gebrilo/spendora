@@ -687,6 +687,20 @@ void main() {
       // "your card" is the user's own side of the sentence, not a payer.
       expect((result as ParseSuccess).transaction.merchantRaw, 'Refund');
     });
+
+    test('does not read a merchant name as the balance', () {
+      final result = parser.parse(_createMessage(
+        'Your card was charged for EGP 100.00 at GLOBAL 500 STORE',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.merchantRaw, 'GLOBAL 500 STORE');
+      // "GLOBAL" ends in the letters "bal", so an unanchored balance pattern
+      // read the 500 out of the merchant's own name. The message states no
+      // balance at all.
+      expect(tx.balanceAfter, isNull);
+    });
   });
 }
 
