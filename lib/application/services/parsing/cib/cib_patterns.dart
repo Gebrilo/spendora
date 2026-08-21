@@ -131,9 +131,26 @@ abstract class CibPatterns {
     ...amountPatterns,
   ];
 
-  // Balance pattern
+  /// The balance the message reports after the transaction.
+  ///
+  /// The connector between the word and the figure is optional and varies:
+  /// "Balance: EGP 8,000.00", "Avl Bal: EGP 18,450.00" and "Available balance
+  /// is EGP 4500.00" all appear, and the last of those matched nothing while
+  /// the connector was assumed to be punctuation.
   static final balancePattern = RegExp(
-    r'(?:balance|bal|avl\s*bal)[:\s]+(?:EGP\s*)?([0-9,]+\.?\d*)',
+    r'(?:available\s+balance|avl\s*bal(?:ance)?|balance|bal)'
+    r'\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+    caseSensitive: false,
+  );
+
+  /// The credit limit still available on a card.
+  ///
+  /// Kept apart from [balancePattern] on purpose: "Card available limit is EGP
+  /// 77276.86" is not money the user holds, and storing it as the balance after
+  /// the transaction would overstate every credit-card account by its whole
+  /// limit.
+  static final availableLimitPattern = RegExp(
+    r'available\s+limit\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
     caseSensitive: false,
   );
 

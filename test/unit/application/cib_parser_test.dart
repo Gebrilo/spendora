@@ -571,6 +571,24 @@ void main() {
       expect(tx.type, TransactionType.purchase);
       expect(tx.amount.majorUnits, closeTo(1338.00, 0.01));
     });
+
+    test('reads a balance written as "balance is EGP X"', () {
+      final result = parser.parse(_createMessage(_accountDebit));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.balanceAfter?.majorUnits,
+          closeTo(4500.00, 0.01));
+    });
+
+    test('records a credit limit as metadata, never as the balance', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      // The message states no balance at all - only how much limit is left.
+      expect(tx.balanceAfter, isNull);
+      expect(tx.metadata['available_limit'], '7727686');
+    });
   });
 }
 

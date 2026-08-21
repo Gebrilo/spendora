@@ -184,6 +184,7 @@ class CibMessageParser implements BankMessageParser {
     final merchant = _extractMerchant(body);
     final cardSuffix = _extractCardSuffix(body);
     final balance = _extractBalance(body);
+    final availableLimit = _extractAvailableLimit(body);
 
     return ParsedTransaction(
       type: TransactionType.purchase,
@@ -196,6 +197,10 @@ class CibMessageParser implements BankMessageParser {
       source: message.source,
       sourceHash: _generateHash(message, amount),
       bankId: bankId,
+      metadata: {
+        if (availableLimit != null)
+          'available_limit': availableLimit.minorUnits.toString(),
+      },
     );
   }
 
@@ -396,6 +401,22 @@ class CibMessageParser implements BankMessageParser {
 
   Money? _extractBalance(String body) {
     final match = CibPatterns.balancePattern.firstMatch(body);
+    if (match != null && match.groupCount >= 1) {
+      final amount = _parseAmountString(match.group(1) ?? '');
+      if (amount != null) {
+        return Money.fromMajor(amount, Currency.egp);
+      }
+    }
+    return null;
+  }
+
+  /// The remaining credit limit, when the message states one.
+  ///
+  /// Returned separately from the balance so a caller can record it without it
+  /// ever being mistaken for the account's money; see
+  /// [CibPatterns.availableLimitPattern].
+  Money? _extractAvailableLimit(String body) {
+    final match = CibPatterns.availableLimitPattern.firstMatch(body);
     if (match != null && match.groupCount >= 1) {
       final amount = _parseAmountString(match.group(1) ?? '');
       if (amount != null) {
