@@ -32,7 +32,9 @@ So: outflows are silently dropped, inflows survive, and the survivors are named 
 **Known limitations this plan does not remove.** All measured, all pre-existing rather than caused by any task here. They share one shape: `salaryPatterns`, `refundPatterns` and `feePatterns` each match a bare word, so *any* total ordering of the checks in `classify` has a loser. The durable fix is narrowing those three patterns, not reordering further — and each wants its own change with its own evidence about the wordings CIB actually sends.
 
 1. **An incidental charge outranks the purchase.** `feePatterns` has a broad `charges?\s+(?:of|for)` and fee precedes purchase, so `...was charged for EGP 1338.00 at Instashop. Charges of EGP 5.00 apply for foreign currency.` classifies as `fee`.
-2. **A "salary account" debit reads as income.** `salaryPatterns` has a bare `salary`, and purchase sits below it, so `Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT` classifies as `salary` — a +250 inflow for a debit. "Salary account/card" is common phrasing in Egypt, so this is worth fixing on its own; the five samples in Task 10's regression table do not use it and will not catch it.
+2. ~~**A "salary account" debit reads as income.**~~ **Now Task 11.** `salaryPatterns` has a bare `salary`, and purchase sits below it, so `Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT` classifies as `salary` — a +250 inflow for a debit. "Salary account/card" is common phrasing in Egypt; the five samples in Task 10's regression table do not use it and will not catch it.
+3. ~~**An Arabic-numeral amount cannot be captured at all.**~~ **Now Task 12.** Every capture group in every amount pattern is `([0-9,]+\.?\d*)`, and `[0-9]`/`\d` are ASCII-only under Dart's regex semantics. So `_convertArabicNumerals` and the `٫` decimal replacement in `_parseAmountString` are unreachable dead code, and the comment claiming Arabic support was false until Task 2 corrected it. Measured: `debited with EGP ١٣٣٨٫٠٠ at TALABAT` yields nothing, and `...debited with EGP ١٣٣٨٫٠٠ at TALABAT. Available balance is EGP 4500.00` yields **4500.00** — the balance, booked as a purchase. Task 2 left the behaviour unchanged but made the comment honest. A real fix normalises the whole body to ASCII digits *before* the patterns run, and `AmountFormatter._asciiFor` in `lib/presentation/screens/onboarding/steps/amount_formatter.dart` already does exactly that translation — including extended Arabic-Indic digits — as a documented Egypt requirement. The parser should reuse it rather than carry a weaker private copy.
+4. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
 
 **Two Minor residuals from Task 1's review, deliberately deferred to Task 10's final sweep** rather than re-opening Task 1:
 
@@ -234,21 +236,55 @@ In `cib_patterns.dart`, add above the existing `amountPatterns`:
   /// take whichever comes first in the text. Anchoring on the verb picks the
   /// amount the sentence is actually about.
   static final transactionAmountPatterns = [
+    // Token, figure, then the verb - "EGP 1338.00 has been charged", "An
+    // instalment of EGP 1000.00 was debited". Tried first because a message
+    // whose amount precedes its verb would otherwise fall through to the
+    // forward pattern below, which then anchors on a *later* verb and reports
+    // that sentence's figure. The verb must follow the figure immediately, bar
+    // an auxiliary, or "balance is EGP 4500.00 after your account was debited"
+    // would match the balance.
     RegExp(
-      r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|purchase|payment|spent)'
+      r'(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)\s+(?:has\s+been|have\s+been|was|were)\s+'
+      r'(?:charged|debited|credited|withdrawn|transferred|deposited|refunded|reversed|settled|deducted|paid)\b',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|deposited|refunded|reversed|settled|deducted|paid|purchase|payment)'
       r'\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)',
+      caseSensitive: false,
+    ),
+    // "you spent EGP 300.00 at CARREFOUR" - an event, and the only form of
+    // "spent" that names a transaction. The bare verb is deliberately absent
+    // from the forward pattern above, because CIB also writes "you have spent
+    // EGP 20000.00 of your monthly limit", a running total against the limit;
+    // read as an amount it overstated a EGP 1338 charge fifteenfold. Requiring
+    // the trailing "at"/"on" keeps the event and rejects the total, and mirrors
+    // how purchasePatterns already distinguishes them. Ordered after the
+    // forward pattern so a forward-form charge in the same message wins.
+    RegExp(
+      r'spent\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)\s+(?:at|on)\b',
       caseSensitive: false,
     ),
     // "An amount of EGP 5000.00 has been credited ...": the figure precedes the
     // verb here, so the verb-first pattern above cannot reach it.
     RegExp(
-      r'amount\s+of\s+(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+      r'amount\s+of\s+(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)',
       caseSensitive: false,
     ),
   ];
 ```
 
-**The currency token is mandatory in the first pattern, and that is load-bearing.** With it optional, the `\s*` separator lets *any* bare digit run adjacent to the verb win. Measured: `card was charged 20/08/26 with EGP 1338.00` yields **20.00** (the day), `Purchase 884321 of EGP 625.40` yields **884321.00** (the reference number), `Cash withdrawal 4471 of EGP 2000.00 from ATM MAADI` yields **4471.00** (the ATM id), and `You have spent 80% of your monthly limit. A purchase of EGP 300.00 was made` yields **80.00**. Requiring `EGP|LE|E£` fixes all four and changes nothing on any of the 17 attested wordings — the five plan samples, the six legacy test messages, the three `amount parsing` messages, and the fee/withdrawal/reversed-fee guards were all verified byte-identical before and after. The accepted consequence: a verb-adjacent figure printed with no currency token no longer matches this pattern and falls through to the generic ones. Every attested CIB message prints `EGP`, and without a currency token the parser could not know the currency anyway.
+**The reverse pattern's auxiliary list is past and perfect forms only, deliberately.** `is` and `are` admit *habitual* clauses where the past and perfect forms describe events, so a standing arrangement mentioned beside a real transaction was read as the transaction. Measured, all three wrong→right: `EGP 15.00 is charged monthly for SMS alerts. Your card was charged for EGP 1338.00 at Instashop` 15.00 → **1338.00**; the same shape with `are credited yearly` 50.00 → **1338.00**; and `EGP 1000.00 is debited monthly for your instalment plan` 1000.00 → **1338.00**.
+
+**Every verb in the forward alternation needs a forward-form test.** The `settled` and `deducted` guards print the figure *before* the verb, so they exercise the reverse pattern; reverting the six added verbs from the forward list changes no test result unless a forward-form guard exists. Use `Available balance is EGP 5000.00. Your card ending 1234 was refunded EGP 500.00 by CARREFOUR` → 500.00, which returns 5000.00 without the forward `refunded`.
+
+> **Corrected after review — second amendment.** A two-pattern version of this task shipped first and was measurably *worse than the code it replaced* on two wordings, because anchoring on a verb only works when the amount follows the verb. `An instalment of EGP 1000.00 was debited ... for your purchase of EGP 12000.00 at B.TECH` reported **12000**, and `EGP 1338.00 has been charged ... You have spent EGP 20000.00 of your monthly limit` reported **20000** — 12x and 15x overstatements, both reaching `ParseSuccess` as purchases, both correct before Task 2 touched them. Three changes fixed it, all measured against 19 attested wordings with zero of them changing: the reverse-order pattern above; dropping `spent` from the forward verb list (in CIB credit-card wording it names a cumulative total against a limit, not a transaction — a genuine "You spent EGP 300.00 at CARREFOUR" still resolves through the generic fallback); and adding `deposited|refunded|reversed|settled|deducted|paid`, which the *classifier* already recognises while the amount extractor could not read them. That last one mattered most: a EGP 500 refund printed after a balance was booked as a EGP 5000 inflow, both before this plan and after its first attempt.
+
+The `amount of` pattern's currency token is **mandatory** for the same reason as the forward pattern's. With it optional, `An amount of 500 reward points has been credited to your loyalty account` invents a EGP 500 inflow from nothing — a violation of this file's own stated invariant that inventing a charge is worse than missing one.
+
+**Build the ordered list once**, as `CibPatterns.orderedAmountPatterns` (reverse, forward, `amount of`, then the generics), and have `_extractAmount` iterate that rather than spreading two lists together on every call. It puts the ordering decision beside the patterns it orders instead of in the parser.
+
+**The currency token is mandatory in the verb-anchored patterns, and that is load-bearing.** With it optional, the `\s*` separator lets *any* bare digit run adjacent to the verb win. Measured: `card was charged 20/08/26 with EGP 1338.00` yields **20.00** (the day), `Purchase 884321 of EGP 625.40` yields **884321.00** (the reference number), `Cash withdrawal 4471 of EGP 2000.00 from ATM MAADI` yields **4471.00** (the ATM id), and `You have spent 80% of your monthly limit. A purchase of EGP 300.00 was made` yields **80.00**. Requiring `EGP|LE|E£` fixes all four and changes nothing on any of the 17 attested wordings — the five plan samples, the six legacy test messages, the three `amount parsing` messages, and the fee/withdrawal/reversed-fee guards were all verified byte-identical before and after. The accepted consequence: a verb-adjacent figure printed with no currency token no longer matches this pattern and falls through to the generic ones. Every attested CIB message prints `EGP`, and without a currency token the parser could not know the currency anyway.
 
 **Both patterns need a test that fails without them.** The verb pattern needs one where a bare digit run sits next to the verb (`CIB: Purchase 884321 of EGP 625.40 at CARREFOUR` → 625.40). The `amount of` pattern is redundant on every attested sample, because the amount happens to come first; it earns its place only on balance-first ordering, so pin it with `Available balance is EGP 7500.00. An amount of EGP 5000.00 has been credited to your account ending with#1234 from AHMED ALI via InstaPay` → 5000.00, which returns 7500.00 without it. An untested pattern should be deleted, not kept.
 
@@ -1092,3 +1128,287 @@ flutter build apk --release
 Check in the app that a card charge now appears as a negative row named after the merchant, an ATM withdrawal as negative, and an incoming transfer as positive under the sender's name.
 
 Already-imported rows are not rewritten by any of this: the source hash covers the message body, so a re-scan will recognise them as duplicates and skip them. Correcting them means deleting those transactions and re-scanning.
+
+---
+
+### Task 11: Stop a "salary account" debit reading as income
+
+`salaryPatterns` matches a bare `salary`, and the salary check runs before the purchase check, so a message that merely *names* the account it debited is classified as income. Measured: `Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT` classifies as `salary` and books **+250** instead of −250. "Salary account" and "salary card" are common phrasing in Egypt, so this is likely present in real data. Reordering cannot fix it — a real salary credit and a salary-account debit both contain the word — so the pattern has to distinguish the payment from the account.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`salaryPatterns`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('classifies a debit from a salary account as a purchase', () {
+      final result = parser.parse(_createMessage(
+        'Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.type.direction, TransactionDirection.outflow);
+    });
+
+    test('classifies a charge on a salary card as a purchase', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your salary card ending with#7956 was charged for EGP 1338.00 at Instashop',
+        )),
+        MessageClassification.purchase,
+      );
+    });
+
+    test('still classifies a real salary credit as salary', () {
+      // Names the account *and* the payment: the payment is what counts.
+      expect(
+        parser.classify(_createMessage(
+          'Your salary account has been credited with your salary of EGP 20000.00',
+        )),
+        MessageClassification.salary,
+      );
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "salary"`
+Expected: the first two FAIL, both classifying as `salary` (the first booking an inflow); the third passes already.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, replace the bare `salary` entry in `salaryPatterns`:
+
+```dart
+  // Salary patterns
+  static final salaryPatterns = [
+    // "salary" alone is not enough: it names the account as often as the
+    // payment, and Egyptian banks label the account that way. Matching it
+    // there classified a debit *from* a salary account as income, so a EGP 250
+    // purchase was booked as +250. The lookahead only declines the reading
+    // where "salary" is followed by the account noun; a message that names both
+    // the account and the payment ("your salary account has been credited with
+    // your salary of EGP 20000.00") still matches on the second mention.
+    RegExp(r'\bsalary\b(?!\s+(?:account|acct|a/c|card))', caseSensitive: false),
+    RegExp(r'payroll', caseSensitive: false),
+    RegExp(r'monthly\s+(?:salary|pay)', caseSensitive: false),
+  ];
+```
+
+Verified against eight wordings with zero wrong: the three tests above, plus `Salary of EGP 35,000.00 has been credited`, `Your salary of EGP 20000.00 has been credited`, `Salary transfer to your account`, `Your monthly salary has been credited`, and a withdrawal from a salary account.
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart` then `flutter test test/unit`
+Expected: PASS, including the pre-existing salary tests.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart test/unit/application/cib_parser_test.dart
+git commit -m "Tell a salary payment apart from the account it names"
+```
+
+---
+
+### Task 12: Read amounts written in Arabic numerals
+
+Every capture group in every amount pattern is `([0-9,]+\.?\d*)`, and `[0-9]`/`\d` are ASCII-only under Dart's regex semantics, so an Arabic-Indic amount is never captured. `_parseAmountString` calls `_convertArabicNumerals` and replaces the Arabic decimal separator `٫`, but both run *after* the regex has already failed — unreachable code that has never converted anything.
+
+Two measured consequences: `debited with EGP ١٣٣٨٫٠٠ at TALABAT` yields no transaction at all, and — worse — `...debited with EGP ١٣٣٨٫٠٠ at TALABAT. Available balance is EGP 4500.00` yields **4500.00**, booking the balance as the purchase. The fix is to normalise the body to ASCII digits *before* the patterns run, rather than after.
+
+**Files:**
+- Create: `lib/core/utils/arabic_digits.dart`
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (the seven parse methods, `_parseAmountString`)
+- Modify: `lib/presentation/screens/onboarding/steps/amount_formatter.dart` (`_asciiFor` delegates its Arabic branches)
+- Test: `test/unit/core/arabic_digits_test.dart` (new), `test/unit/application/cib_parser_test.dart`
+
+**Do not normalise `RawFinancialMessage.normalizedBody`.** It is an input to `_generateHash`, so changing it changes the source hash of every message and every already-imported transaction stops deduplicating — a re-scan would import a second copy of everything. Normalise only in the parser's extraction path, which the hash does not read.
+
+**Step 1: Write the failing test for the helper**
+
+Create `test/unit/core/arabic_digits_test.dart`:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/core/utils/arabic_digits.dart';
+
+void main() {
+  group('ArabicDigits.toAscii', () {
+    test('rewrites Arabic-Indic digits', () {
+      expect(ArabicDigits.toAscii('١٣٣٨'), '1338');
+    });
+
+    test('rewrites the Arabic decimal separator', () {
+      expect(ArabicDigits.toAscii('١٣٣٨٫٠٠'), '1338.00');
+    });
+
+    test('rewrites extended Arabic-Indic digits', () {
+      expect(ArabicDigits.toAscii('۱۳۳۸'), '1338');
+    });
+
+    test('leaves every other character exactly as it was', () {
+      // Arabic *script* is not Arabic *numerals*: only digits are rewritten.
+      expect(ArabicDigits.toAscii('تحويل من أحمد'), 'تحويل من أحمد');
+      expect(ArabicDigits.toAscii('EGP 1338.00 at TALABAT'), 'EGP 1338.00 at TALABAT');
+    });
+  });
+}
+```
+
+**Step 2: Run it to verify it fails**
+
+Run: `flutter test test/unit/core/arabic_digits_test.dart`
+Expected: FAIL to compile — the file does not exist yet.
+
+**Step 3: Write the helper**
+
+Create `lib/core/utils/arabic_digits.dart`:
+
+```dart
+/// Rewrites Arabic numerals as the ASCII digits the rest of the app parses.
+///
+/// Egyptian bank messages arrive in either script, and every amount, date and
+/// card pattern in the parsing layer captures `[0-9]`, which is ASCII-only
+/// under Dart's regex semantics. A body has to be translated *before* those
+/// patterns run: converting after the fact - which is what the parser used to
+/// attempt - cannot help, because the pattern never matched in the first place.
+abstract class ArabicDigits {
+  /// [text] with Arabic-Indic and extended Arabic-Indic digits rewritten as
+  /// ASCII, and the Arabic decimal separator as '.'.
+  ///
+  /// Every other character is preserved exactly, Arabic *script* included: this
+  /// translates numerals, not language, so a merchant or sender name written in
+  /// Arabic survives untouched and can still be shown to the user as the bank
+  /// wrote it.
+  static String toAscii(String text) {
+    final out = StringBuffer();
+    for (final code in text.runes) {
+      out.write(asciiFor(code) ?? String.fromCharCode(code));
+    }
+    return out.toString();
+  }
+
+  /// The ASCII character [code] stands for, or null if it is not an Arabic
+  /// numeral or separator.
+  static String? asciiFor(int code) {
+    // Arabic-Indic ٠..٩
+    if (code >= 0x0660 && code <= 0x0669) {
+      return String.fromCharCode(code - 0x0660 + 0x30);
+    }
+    // Extended Arabic-Indic ۰..۹, from Persian and Urdu layouts.
+    if (code >= 0x06F0 && code <= 0x06F9) {
+      return String.fromCharCode(code - 0x06F0 + 0x30);
+    }
+    // `.` and the Arabic decimal separator ٫ are the same instruction.
+    if (code == 0x066B) return '.';
+    return null;
+  }
+}
+```
+
+**Step 4: Run the helper test**
+
+Run: `flutter test test/unit/core/arabic_digits_test.dart`
+Expected: PASS.
+
+**Step 5: Write the failing parser tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('reads an amount written in Arabic numerals', () {
+      final result = parser.parse(_createMessage(
+        'Your account ending with#1234 was debited with EGP ١٣٣٨٫٠٠ at TALABAT '
+        'on 19/08/26. Available balance is EGP 4500.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      // Not 4500.00: the balance is the figure this used to pick, because the
+      // real amount was invisible to every pattern.
+      expect(tx.amount.majorUnits, closeTo(1338.00, 0.01));
+      expect(tx.merchantRaw, 'TALABAT');
+    });
+
+    test('reads a date written in Arabic numerals', () {
+      final result = parser.parse(_createMessage(
+        'Your account ending with#1234 was debited with EGP 250.00 at TALABAT '
+        'on ٢٠/٠٨/٢٦',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 20));
+    });
+```
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "Arabic"`
+Expected: the first FAILS with 4500.00 (the balance), the second FAILS with the message timestamp.
+
+**Step 6: Normalise in the parser's extraction path**
+
+In `cib_message_parser.dart`, import the helper and translate the body once per parse method. All seven read `final body = message.body;`:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+p = Path('lib/application/services/parsing/cib/cib_message_parser.dart')
+s = p.read_text(encoding='utf-8')
+old = 'final body = message.body;'
+new = 'final body = ArabicDigits.toAscii(message.body);'
+assert s.count(old) == 7, s.count(old)
+p.write_text(s.replace(old, new), encoding='utf-8')
+PY
+```
+
+Add the import, and replace the now-dead conversion in `_parseAmountString` with a comment recording where the work happens instead:
+
+```dart
+  double? _parseAmountString(String str) {
+    // Digits arrive ASCII here: the body is translated by ArabicDigits.toAscii
+    // before any pattern runs, which is the only place it can work - a capture
+    // group of `[0-9,]` never matches an Arabic numeral, so converting after
+    // the match, as this used to, converted nothing.
+    var cleaned = str
+        .replaceAll(RegExp(r'[EGP£LE,\s]', caseSensitive: false), '')
+        .trim();
+
+    return double.tryParse(cleaned);
+  }
+```
+
+Delete `_convertArabicNumerals` entirely — it has no remaining caller.
+
+**Step 7: Have the formatter share the mapping**
+
+In `amount_formatter.dart`, keep the drop-or-keep behaviour and delegate only the numeral mapping, so the two copies cannot drift:
+
+```dart
+  static String? _asciiFor(int code) {
+    if (code >= 0x30 && code <= 0x39) return String.fromCharCode(code);
+    final arabic = ArabicDigits.asciiFor(code);
+    if (arabic != null) return arabic;
+    if (code == 0x2E) return '.';
+    return null;
+  }
+```
+
+**Step 8: Run everything**
+
+Run: `flutter test`
+Expected: PASS, including `test/widget/presentation/onboarding` — the formatter's caret behaviour is covered there and must not change.
+
+**Step 9: Commit**
+
+```bash
+git add lib/core/utils/arabic_digits.dart lib/application/services/parsing/cib/cib_message_parser.dart lib/presentation/screens/onboarding/steps/amount_formatter.dart test/unit/core/arabic_digits_test.dart test/unit/application/cib_parser_test.dart
+git commit -m "Read amounts and dates written in Arabic numerals"
+```
+
+**Note on already-imported rows.** The source hash includes the parsed amount, so a message that previously imported with the *balance* as its amount hashes differently now and will not deduplicate against the corrected parse — a re-scan creates a second, correct row beside the wrong one. That is the same cleanup as Task 10's: delete the wrong rows, then re-scan.
