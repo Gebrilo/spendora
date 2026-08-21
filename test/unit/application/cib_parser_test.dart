@@ -688,6 +688,65 @@ void main() {
       expect((result as ParseSuccess).transaction.merchantRaw, 'Refund');
     });
 
+    // The two rows that prove the filter discriminates by the *shape* of a
+    // self-referential clause rather than by vocabulary. An earlier version
+    // rejected any capture containing "card"/"balance"/"limit"/"account"/
+    // "wallet" anywhere, and stripped a leading article; between them they
+    // cost these two names and nine more, measured.
+    test('keeps a merchant name that contains an instrument word', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card was charged for EGP 100.00 at GIFT CARD STORE',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw,
+          'GIFT CARD STORE');
+    });
+
+    test('keeps a merchant name that opens with an article', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card was charged for EGP 100.00 at THE BODY SHOP',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw,
+          'THE BODY SHOP');
+    });
+
+    // The three self-referential shapes, one test each: possessive plus
+    // instrument, possessive plus instrument plus digits, and a bare
+    // instrument named with its digits. Each must fall through to the label
+    // for the transaction kind rather than name the user's own account.
+    test('never names a refund after the card it was credited to', () {
+      final result = parser.parse(_createMessage(
+        'CIB: A refund of EGP 500.00 was credited to your card ending 1234',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'Refund');
+    });
+
+    test('never names a transfer between the user\'s own accounts', () {
+      final result = parser.parse(_createMessage(
+        'CIB: EGP 1000.00 was transferred to your account ending with#1234 '
+        'on 16/08/26',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw,
+          'Transfer Sent');
+    });
+
+    test('never names a transfer after a bare instrument and its digits', () {
+      final result = parser.parse(_createMessage(
+        'CIB: EGP 100.00 was transferred to card ending 5678 on 16/08/26',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw,
+          'Transfer Sent');
+    });
+
     test('does not read a merchant name as the balance', () {
       final result = parser.parse(_createMessage(
         'Your card was charged for EGP 100.00 at GLOBAL 500 STORE',

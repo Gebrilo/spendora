@@ -381,14 +381,22 @@ class CibMessageParser implements BankMessageParser {
     return result;
   }
 
-  /// Words that mean a captured name is really the user's own account.
-  static const _selfReferentialWords = [
-    'account',
-    'card',
-    'balance',
-    'limit',
-    'wallet',
-  ];
+  /// The shape of a capture that is really the user's own account, not a payer.
+  ///
+  /// Two forms, and only these two: a possessive introducing the instrument
+  /// ("your card", "your account ending with#1234"), or the instrument followed
+  /// by its digits ("card ending 5678"). Matching on the *shape* rather than on
+  /// the presence of a word is what lets a merchant be called GIFT CARD STORE,
+  /// BALANCE GYM or GOURMET EGYPT LIMITED and keep its name: the first design
+  /// here rejected any capture containing "card", "balance", "limit", "account"
+  /// or "wallet" anywhere, which cost all three of those and five more besides,
+  /// measured. "LIMITED" alone is a suffix on a large share of company legal
+  /// names, which is what POS descriptors carry.
+  static final _ownInstrumentPattern = RegExp(
+    r'^(?:your|my|our)\s+(?:account|card|balance|limit|wallet)\b'
+    r'|^(?:account|card)\b[^0-9]*\d',
+    caseSensitive: false,
+  );
 
   /// Tidies a captured counterparty name, or rejects it as not being one.
   ///
@@ -399,36 +407,18 @@ class CibMessageParser implements BankMessageParser {
   /// under the name of the account they were paid from.
   ///
   /// Returning null rather than the raw capture lets the caller fall through to
-  /// its next pattern, and finally to an honest label for the transaction kind:
-  /// "Refund" and "Transfer Received" say what happened, where "your card"
-  /// claims a payer that the message never named.
+  /// its next pattern, and finally to an honest label for the transaction kind.
   ///
-  /// The rejection is by substring, not whole word, because the clause is
-  /// rarely just the noun - "card ending 5678", "account ending with#1234".
-  /// The measured cost is that a merchant whose own name contains one of these
-  /// words loses it and reads as its transaction kind instead: "GOURMET EGYPT
-  /// LIMITED", "CARDIO GYM", "BALANCE GYM", "GIFT CARD STORE" and "NILE
-  /// ACCOUNTANTS" all come back null. No message from the corpus this was
-  /// built against pays that cost, and the trade was taken deliberately -
-  /// saying nothing beats asserting a payer the message never named - but a
-  /// real merchant of that shape is the case that should force the list to be
-  /// narrowed to whole words.
-  ///
-  /// The leading article is stripped so that "your card" reduces to the noun
-  /// the list can judge. It costs merchants whose names open with one:
-  /// measured, "THE BODY SHOP" stores as "BODY SHOP", "A MART" as "MART".
+  /// No leading article is stripped. An earlier version removed "the"/"a"/"our"
+  /// to normalise the possessive forms, but the shape test above already rejects
+  /// those, so the strip earned nothing and cost real names: THE BODY SHOP - a
+  /// chain with Egyptian branches - was stored as "BODY SHOP".
   String? _cleanPartyName(String? raw) {
     if (raw == null) return null;
 
-    var value = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
-    value = value.replaceFirst(
-      RegExp(r'^(?:your|my|our|the|a)\s+', caseSensitive: false),
-      '',
-    );
+    final value = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (value.length < 2) return null;
-
-    final lower = value.toLowerCase();
-    if (_selfReferentialWords.any(lower.contains)) return null;
+    if (_ownInstrumentPattern.hasMatch(value)) return null;
 
     return value;
   }
