@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/arabic_digits.dart';
+
 /// Keeps an amount field to one parseable number, in whichever digits the
 /// user's keyboard produces.
 ///
@@ -69,18 +71,30 @@ class AmountFormatter extends TextInputFormatter {
 
   /// The ASCII character [code] stands for in an amount, or null if it does not
   /// belong in one.
+  ///
+  /// **Null here means "drop this character", which is the opposite of what
+  /// null means from [ArabicDigits.asciiFor].** Same signature, inverted
+  /// contract: this method is a filter, deciding what may appear in an amount
+  /// field, so a letter or a currency symbol returns null and is discarded by
+  /// the caller. The shared helper is a translator, so null there means "not a
+  /// numeral I rewrite - leave it exactly as it was", which is how an Arabic
+  /// merchant name survives an SMS body unharmed.
+  ///
+  /// The two must not be collapsed into one function. Giving this method the
+  /// helper's contract would let every letter through into the amount field;
+  /// giving the helper this one would strip Arabic script out of every
+  /// merchant and sender name. Only the numeral *mapping* is shared, which is
+  /// the part that was duplicated and could drift.
   static String? _asciiFor(int code) {
     if (code >= 0x30 && code <= 0x39) return String.fromCharCode(code);
-    // Arabic-Indic ٠..٩
-    if (code >= 0x0660 && code <= 0x0669) {
-      return String.fromCharCode(code - 0x0660 + 0x30);
-    }
-    // Extended Arabic-Indic ۰..۹, from Persian and Urdu layouts.
-    if (code >= 0x06F0 && code <= 0x06F9) {
-      return String.fromCharCode(code - 0x06F0 + 0x30);
-    }
-    // `.` and the Arabic decimal separator ٫ are the same instruction.
-    if (code == 0x2E || code == 0x066B) return '.';
+    // Arabic-Indic, extended Arabic-Indic and the Arabic decimal separator,
+    // from the one shared table - so a keyboard that works here cannot stop
+    // working when the same digits arrive by SMS.
+    final translated = ArabicDigits.asciiFor(code);
+    if (translated != null) return translated;
+    // ASCII '.' stays local: the helper does not claim it, because a character
+    // that is already ASCII needs no translation.
+    if (code == 0x2E) return '.';
     return null;
   }
 }
