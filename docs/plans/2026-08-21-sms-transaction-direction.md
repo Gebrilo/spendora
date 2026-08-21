@@ -368,11 +368,14 @@ Add a test alongside the two above for the preposition-less variant, then fix bo
     });
 ```
 
-In `cib_patterns.dart`, widen the digit run in the `card ... charged` entry of `purchasePatterns` to cross the separator, matching how `cardSuffixPattern` below now does it:
+In `cib_patterns.dart`, rebuild the card clause of the `card ... charged` entry in `purchasePatterns` so it mirrors `cardSuffixPattern` exactly — noun optional, separator matched as a run, digits optional:
 
 ```dart
-      r'card\s+(?:ending\s*(?:with|in)?\s*[#*x\s]*\d{2,4}\s+)?(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
+      r'card\s*(?:ending|number|no\.?)?\s*(?:with|in)?\s*[#*x\s]*(?:\d{2,4}\s+)?'
+      r'(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
 ```
+
+Mirroring it fully rather than only widening the separator also closes a second pre-existing gap in the same family: `your card xxxx1234 was debited` matches neither the old pattern nor a merely separator-widened one, because both require the literal word "ending" — while `cardSuffixPattern` has always read that form. Verified against 16 wordings with zero wrong, including eight that must *not* match: a balance-only notice, `Card available limit is EGP 77276.86`, a fee charged *to* a card, an OTP, promotional copy, an incoming transfer, a salary credit, and an ATM withdrawal.
 
 Then replace `cardSuffixPattern`:
 
