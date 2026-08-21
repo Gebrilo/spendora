@@ -1485,6 +1485,162 @@ git commit -m "Read amounts and dates written in Arabic numerals"
 
 ---
 
+### Task 15: Persist the balance the bank reports
+
+Every task above extracts `ParsedTransaction.balanceAfter` and then throws it away. `_createTransaction` in `MessageIngestionService` copies fields one by one and never mentions it; `Transaction` has no field for it; the `transactions` table has no column. Measured: nothing in `lib/` outside the parser reads `balanceAfter` or `metadata` at all. `referenceNumber` and `bankId` are dropped at the same place.
+
+That is why Task 4's balance work — which fixed extraction on 14 message rows across ATM, salary, refund, fee and incoming transfers — is invisible to the user today, and why its credit-limit test guards a parser contract rather than anything observable.
+
+**Files:**
+- Modify: `lib/data/datasources/migrations.dart` (new `_v4`)
+- Modify: `lib/data/datasources/database_provider.dart` (`_databaseVersion`, the `transactions` DDL in `_onCreate`)
+- Modify: `lib/domain/entities/transaction.dart` (new field, `copyWith`, `props`)
+- Modify: `lib/data/models/transaction_model.dart` (field, `fromMap`, `toMap`, `fromEntity`, `toEntity`)
+- Modify: `lib/application/services/message_ingestion/message_ingestion_service.dart` (`_createTransaction`)
+- Test: `test/unit/data/migrations_test.dart`, `test/unit/application/message_ingestion_service_test.dart`
+
+**Step 1: Write the failing test**
+
+In `test/unit/application/message_ingestion_service_test.dart`, assert that an ingested message's reported balance survives onto the stored transaction. Follow the file's existing fake-repository setup rather than inventing one:
+
+```dart
+    test('stores the balance the message reported', () async {
+      // 'Your account ending with#1234 was debited with EGP 250.00 at TALABAT
+      //  on 19/08/26. Your available balance is EGP 4500.00'
+      final result = await service.processMessage(_accountDebitMessage);
+
+      expect(result, isA<IngestionSuccess>());
+      final stored = transactionRepository.created.single;
+      expect(stored.reportedBalance?.majorUnits, closeTo(4500.00, 0.01));
+    });
+```
+
+Run it: expect a compile error, because `Transaction` has no `reportedBalance`. That is the red state for this task.
+
+**Step 2: Migrate the schema**
+
+Add to `migrations.dart`, following the `_v2`/`_v3` shape and its stated rule that every change here must be mirrored in `_onCreate`:
+
+```dart
+/// Columns introduced in version 4: the balance the bank reported.
+///
+/// Any change here must be mirrored in `DatabaseProvider._onCreate`, as with
+/// [_v2] and [_v3] above.
+///
+/// Nullable on purpose, and it must stay nullable: NULL means "this message
+/// stated no balance", which is the correct and common case - a credit-card
+/// charge reports an available *limit*, not a balance, and the two must never
+/// be conflated. A `NOT NULL DEFAULT 0` would be indistinguishable from a
+/// genuinely empty account.
+const _v4 = <String>[
+  'ALTER TABLE transactions ADD COLUMN reported_balance_minor INTEGER',
+];
+```
+
+Extend `migrationStatements`: `if (from < 4 && to >= 4) statements.addAll(_v4);`. Bump `_databaseVersion` to 4. Add `reported_balance_minor INTEGER` to the `transactions` DDL in `_onCreate`, positioned to match the migration's result.
+
+`test/unit/data/migrations_test.dart` already verifies that a fresh create and an upgraded database end with identical schemas — make sure it covers v4, since that test is the only thing standing between this change and a schema that differs depending on when the user installed.
+
+**Step 3: Carry it through the layers**
+
+`Transaction` gains `final Money? reportedBalance;` — optional in the constructor, threaded through `copyWith`, and added to `props`. Document what it is and what it is not:
+
+```dart
+  /// The account balance the bank stated in the message this came from.
+  ///
+  /// Null whenever the message stated none, which is the common case: a
+  /// credit-card charge reports the remaining *limit*, which is headroom to
+  /// borrow rather than money held, and is deliberately not stored here. Only
+  /// a figure the bank called a balance lands in this field.
+  ///
+  /// This is what the bank said at the moment the message was sent, not a
+  /// derived running total, so it is only meaningful alongside
+  /// [transactionDate]: an older message carries an older truth.
+  final Money? reportedBalance;
+```
+
+`TransactionModel` carries `reportedBalanceMinor` as `int?` through `fromMap`/`toMap`/`fromEntity`/`toEntity`, using `Money.fromMinor` with the row's currency on the way out. Then `_createTransaction` passes `reportedBalance: parsed.balanceAfter`.
+
+**Step 4: Run**
+
+`flutter test test/unit/data/migrations_test.dart`, then `flutter test`. Expect green, and expect no change in behaviour anywhere else — this task stores a value and nothing reads it yet.
+
+**Step 5: Commit**
+
+```bash
+git commit -m "Store the balance a bank message reports"
+```
+
+**Do not reconcile the account balance here.** That is Task 16, and keeping it separate is what makes this one reviewable: this task's whole claim is "the figure survives to the database", which a round-trip test proves.
+
+---
+
+### Task 16: Make the account balance follow the bank
+
+`AccountRepositoryImpl.updateBalance` exists at `account_repository_impl.dart:195`, is documented "called internally when transactions change", is **not on the `AccountRepository` interface**, and has **zero callers** — measured across `lib/` and `test/`. So `current_balance_minor` is written when an account is created and never again. The balance on the Home screen does not respond to a single imported transaction.
+
+With Task 15 storing what the bank said, the fix needs no new state and no arithmetic: for a given account, the truest balance available is the one from its most recent message that stated a balance.
+
+**Files:**
+- Modify: `lib/domain/repositories/account_repository.dart` (expose `updateBalance`)
+- Modify: `lib/domain/repositories/transaction_repository.dart` + `lib/data/repositories/transaction_repository_impl.dart` (new query)
+- Modify: `lib/application/services/message_ingestion/message_ingestion_service.dart` (reconcile after storing)
+- Test: `test/unit/application/message_ingestion_service_test.dart`
+
+**The rule, and why it is this rule.** After a transaction is stored, ask the repository for the newest transaction on that account which has a non-null `reportedBalance`, and set the account's balance to it. Derived rather than accumulated, which buys three properties worth having:
+
+- **Order-independent.** Messages arrive out of order — a backfill scan reads an inbox oldest-first, a share-intent paste can be months old. Applying "the newest message's balance" gives the same answer whatever order they were ingested in, where adding and subtracting deltas would not.
+- **Self-correcting.** A missed message, a duplicate, or a wrong amount cannot accumulate error. The next message that states a balance overwrites the lot.
+- **Needs no new column.** No "last reconciled at" to keep in step, because `transactionDate` already carries it.
+
+Guard it accordingly: only ingest paths reconcile, and only when the newest balance-bearing transaction is the one just stored *or* newer than it. An older message must not overwrite a newer balance.
+
+**Step 1: Write the failing tests**
+
+```dart
+    test('sets the account balance from the message', () async {
+      await service.processMessage(_accountDebitMessage); // states EGP 4500.00
+
+      final account = await accountRepository.getById(bankAccount.id);
+      expect(account!.currentBalance.majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('an older message does not overwrite a newer balance', () async {
+      await service.processMessage(_newerMessage); // 19/08, states EGP 4500.00
+      await service.processMessage(_olderMessage); // 15/08, states EGP 9000.00
+
+      final account = await accountRepository.getById(bankAccount.id);
+      // The 19/08 figure is the bank's latest word, whichever order they arrived.
+      expect(account!.currentBalance.majorUnits, closeTo(4500.00, 0.01));
+    });
+
+    test('a message stating no balance leaves the account alone', () async {
+      await service.processMessage(_accountDebitMessage); // sets 4500.00
+      await service.processMessage(_ccChargeMessage);     // states only a limit
+
+      final account = await accountRepository.getById(bankAccount.id);
+      expect(account!.currentBalance.majorUnits, closeTo(4500.00, 0.01));
+    });
+```
+
+**Step 2: Implement**
+
+Add `latestWithReportedBalance(AccountId)` to the transaction repository — `ORDER BY transaction_date DESC LIMIT 1` with `reported_balance_minor IS NOT NULL` and `status != 'ignored'`. Promote `updateBalance` onto the `AccountRepository` interface. In `processMessage`, after the envelope sync, call the query for the resolved account and update the balance when it returns a row.
+
+**Step 3: Run**
+
+`flutter test`. Watch `test/widget/presentation/screens/home_account_balance_test.dart` and `accounts_default_test.dart` in particular: they assert displayed balances, and this is the first change that makes a displayed balance move in response to an import.
+
+**Step 4: Commit**
+
+```bash
+git commit -m "Let the balance on screen follow what the bank last said"
+```
+
+**Two things to decide before building this, and say which you chose in the commit message.** A credit-card account's "balance" is debt, and CIB reports a *limit* for it rather than a balance — so a card account will simply never reconcile, which is correct but means its displayed balance stays whatever onboarding set. And a user who edits an account balance by hand will have that edit overwritten by the next message that states one; if that is wrong, the manual edit needs to win until a *newer* message arrives, which means comparing against the edit's timestamp rather than blindly applying.
+
+---
+
 ### Task 14: Let a pasted message reach the parser at all
 
 `cibCardPattern` still carries the separator assumption Task 3 removed from its two siblings — `card\s*(?:ending\s*)?(?:in\s*)?\*{0,4}(\d{4})` — and it is the third arm of `supports()`. `MessageParserRegistry.findParser` requires a score of at least 0.5, so a message that matches nothing returns `ParseSkipped(unsupportedBank)` and never reaches any of the work in Tasks 1-13.
