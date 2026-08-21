@@ -1,0 +1,62 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/data/repositories/transaction_repository_impl.dart';
+import 'package:spendora/domain/enums/transaction_status.dart';
+
+/// The SQL that decides which reported balance is the newest.
+///
+/// **What these tests prove:** that the query text still says what it is meant
+/// to say. They pin it against an edit - `DESC` retyped as `ASC`, a dropped
+/// `IS NOT NULL`, a lost `LIMIT 1` - each of which would change which balance
+/// the account is reconciled to while leaving every other test green, because
+/// `message_ingestion_service_test.dart` mocks this query rather than running
+/// it.
+///
+/// **What they do not prove:** that the query behaves. Nothing here executes
+/// any SQL. There is no database in this suite - `sqflite_sqlcipher` cannot
+/// open an encrypted database in the Flutter test runner, which is why
+/// `migrations.dart` keeps its statements in a pure function - so a clause
+/// could be well-spelled and still wrong, and these tests would pass. The
+/// proper cover is an in-memory database target; this is the cheap guard
+/// against the specific typo, not a substitute for it.
+void main() {
+  group('latestWithReportedBalanceSql', () {
+    final sql = TransactionRepositoryImpl.latestWithReportedBalanceSql;
+
+    test('reads the transactions table', () {
+      expect(sql, contains('FROM transactions'));
+    });
+
+    test('takes only rows whose message stated a balance', () {
+      // The column is nullable precisely so "stated no balance" is
+      // representable, so this filter is what makes the query meaningful: a
+      // credit-card charge reports a limit and must not be treated as evidence
+      // about a balance.
+      expect(sql, contains('reported_balance_minor IS NOT NULL'));
+    });
+
+    test('excludes transactions the user ignored', () {
+      // The user has said that row is not theirs, so the balance it quoted is
+      // not evidence about their account. The literal is interpolated from the
+      // enum, so renaming the value cannot leave the SQL behind.
+      expect(sql, contains("status != '${TransactionStatus.ignored.name}'"));
+      expect(sql, contains("status != 'ignored'"));
+    });
+
+    test('orders newest first', () {
+      // The load-bearing clause. ASC here would reconcile the account to its
+      // OLDEST reported balance - a stale figure on Home, with nothing failing.
+      expect(sql, contains('ORDER BY transaction_date DESC'));
+      expect(sql, isNot(contains('transaction_date ASC')));
+    });
+
+    test('takes exactly one row', () {
+      expect(sql, contains('LIMIT 1'));
+    });
+
+    test('binds the account rather than interpolating it', () {
+      // account_id is real data. It stays a bound parameter; only the
+      // compile-time enum name above is interpolated.
+      expect(sql, contains('account_id = ?'));
+    });
+  });
+}

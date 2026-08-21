@@ -127,20 +127,37 @@ class TransactionRepositoryImpl implements TransactionRepository {
     return TransactionModel.fromMap(maps.first).toEntity();
   }
 
+  /// The SQL behind [latestWithReportedBalance], named so a test can pin it.
+  ///
+  /// Extracted for one reason: `DESC` mistyped as `ASC` would silently pick the
+  /// *oldest* balance-bearing transaction, so Home would show a stale balance
+  /// and every existing test would stay green - the unit tests for
+  /// reconciliation mock this query rather than run it.
+  ///
+  /// `ORDER BY transaction_date DESC` needs no date parsing because
+  /// transaction_date holds an ISO-8601 string, and ISO-8601 sorts
+  /// lexicographically in the same order as chronologically. That is the whole
+  /// reason a text column can be ordered as a date here.
+  ///
+  /// The status is interpolated rather than bound because it is an enum name
+  /// fixed at compile time, never user input, so there is nothing to inject -
+  /// and reading it from the enum means renaming the value cannot leave this
+  /// string behind. `account_id` is real data and stays a bound parameter.
+  static final latestWithReportedBalanceSql = '''
+SELECT * FROM transactions
+WHERE account_id = ?
+  AND reported_balance_minor IS NOT NULL
+  AND status != '${TransactionStatus.ignored.name}'
+ORDER BY transaction_date DESC
+LIMIT 1
+''';
+
   @override
   Future<Transaction?> latestWithReportedBalance(AccountId accountId) async {
     final db = await _db;
-    final maps = await db.query(
-      'transactions',
-      where: 'account_id = ? '
-          'AND reported_balance_minor IS NOT NULL '
-          'AND status != ?',
-      whereArgs: [accountId.value, TransactionStatus.ignored.name],
-      // transaction_date is stored as an ISO-8601 string, which sorts
-      // lexicographically in the same order as chronologically - so DESC here
-      // really is "newest first" without parsing anything.
-      orderBy: 'transaction_date DESC',
-      limit: 1,
+    final maps = await db.rawQuery(
+      latestWithReportedBalanceSql,
+      [accountId.value],
     );
     if (maps.isEmpty) return null;
     return TransactionModel.fromMap(maps.first).toEntity();
