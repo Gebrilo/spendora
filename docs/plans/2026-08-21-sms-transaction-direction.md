@@ -34,7 +34,16 @@ So: outflows are silently dropped, inflows survive, and the survivors are named 
 1. **An incidental charge outranks the purchase.** `feePatterns` has a broad `charges?\s+(?:of|for)` and fee precedes purchase, so `...was charged for EGP 1338.00 at Instashop. Charges of EGP 5.00 apply for foreign currency.` classifies as `fee`.
 2. ~~**A "salary account" debit reads as income.**~~ **Now Task 11.** `salaryPatterns` has a bare `salary`, and purchase sits below it, so `Your salary account ending with#1234 was debited with EGP 250.00 at TALABAT` classifies as `salary` — a +250 inflow for a debit. "Salary account/card" is common phrasing in Egypt; the five samples in Task 10's regression table do not use it and will not catch it.
 3. ~~**An Arabic-numeral amount cannot be captured at all.**~~ **Now Task 12.** Every capture group in every amount pattern is `([0-9,]+\.?\d*)`, and `[0-9]`/`\d` are ASCII-only under Dart's regex semantics. So `_convertArabicNumerals` and the `٫` decimal replacement in `_parseAmountString` are unreachable dead code, and the comment claiming Arabic support was false until Task 2 corrected it. Measured: `debited with EGP ١٣٣٨٫٠٠ at TALABAT` yields nothing, and `...debited with EGP ١٣٣٨٫٠٠ at TALABAT. Available balance is EGP 4500.00` yields **4500.00** — the balance, booked as a purchase. Task 2 left the behaviour unchanged but made the comment honest. A real fix normalises the whole body to ASCII digits *before* the patterns run, and `AmountFormatter._asciiFor` in `lib/presentation/screens/onboarding/steps/amount_formatter.dart` already does exactly that translation — including extended Arabic-Indic digits — as a documented Egypt requirement. The parser should reuse it rather than carry a weaker private copy.
-4. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
+4. **A merchant or sender named in Arabic script is never captured.** Every name pattern captures `[A-Za-z0-9\s\-&'\.]`, so `Your card was charged for EGP 50.00 at كارفور on 20/08/26` yields no merchant and the transaction is listed as "Unknown merchant" — measured. Task 12 makes such a message parse its *amount* correctly, which puts the two half-steps out of step: the money is right, the name is missing. Widening the capture classes to Unicode letters is the fix; verify first whether Dart's `RegExp(..., unicode: true)` accepts `\p{L}` in this SDK before designing around it. Not urgent while CIB writes merchant names in Latin script, which every attested sample does.
+5. **Three wordings book as a purchase because another pattern family does not cover them.** Found by Task 3's over-claiming probe, and *not* caused by it: the legacy `card ending 7956` spelling classifies identically under the pre-Task-3 pattern, so this is long-standing behaviour that Task 3 merely lets reach CIB's current `ending with#` spelling. All are outflows under either reading, so no direction error — only the category is wrong.
+   - ~~`atmPatterns` requires `atm withdrawal`/`cash withdrawal`/`withdrawn from atm`~~ **Now Task 13**, because it is the most plausible of the three as real CIB wording and the consequence is worse than a wrong label: `card ending with#7956 was used at an ATM to withdraw EGP 2000.00` books EGP 2000 as a purchase, and a purchase affects envelope spending where an `atmWithdrawal` deliberately does not — so a cash withdrawal silently eats an envelope's budget.
+   - `feePatterns` requires the noun "fee", so `card ending with#7956 was charged monthly for SMS alerts of EGP 15.00` books EGP 15 as a purchase.
+   - The purchase check precedes the transfer checks, so `card ending with#7956 was debited EGP 1000.00 and transferred to MOHAMED` books a purchase rather than an outgoing transfer. The only row where the widened pattern takes a message from a *later* check rather than from `unknown`.
+6. **`purchasePatterns`' card entry has no `\b` before `card`.** `Please discard charged statements from last month` classifies as a purchase — harmless today only because it carries no amount and is skipped. The same missing-boundary bug was measured in `cardSuffixPattern`, where it was worse: it read `1234` out of `please discard 1234 old statements`, which would have routed an import to a wrong account. That one is fixed in Task 3; this one is worth the same treatment.
+
+**A note on how these were found, for whoever extends this plan.** My pattern probes tested rows that must match and rows that must not match at all, and reported "zero wrong". That understates the risk, because the interesting failures are rows where a *different* check should have won — a fee that reads as a purchase, an ATM withdrawal that reads as a purchase. Those are invisible to a must-match/must-not-match probe. When verifying a classification pattern, run the whole corpus through the real `classify()` before and after, and diff the classifications — Task 3's implementer did exactly that with 43 messages and found five shifts the regex-level probe could not see.
+
+7. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
 
 **Two Minor residuals from Task 1's review, deliberately deferred to Task 10's final sweep** rather than re-opening Task 1:
 
@@ -42,6 +51,16 @@ So: outflows are silently dropped, inflows survive, and the survivors are named 
 - The decline guard in `cib_parser_test.dart` asserts `unknown`, a fall-through value. It would go green for the wrong reason if the message stopped matching for an unrelated cause. Asserting the invariant the test's own comment states is sturdier and survives a future `declined` classification without an edit: `expect(parser.classify(msg), isNot(MessageClassification.purchase));` plus `expect(parser.parse(msg), isA<ParseSkipped>());`
 
 **Branch:** work on `feat/sms-transaction-direction`, cut from the current branch.
+
+**Editing tool warning, learned the hard way three times.** Do not write a Dart regex containing `\b` through a shell heredoc into an interpreter. The tool-call layer collapses `\\b` to `\b` before the interpreter sees it, and the interpreter then writes a literal **0x08 backspace byte** into the file. The result still compiles, still looks right in most diffs, and silently changes what the pattern matches. It is specifically `\b` *plus* an interpreter — `\s`, `\d` and `\.` survive only because they are invalid escapes in Python and pass through unchanged. Use the Edit tool for any pattern containing backslashes, and scan the committed blob for control bytes afterwards:
+
+```bash
+python -c "
+import subprocess
+b = subprocess.run(['git','show','HEAD:path/to/file.dart'],capture_output=True).stdout
+print('stray control bytes:', sum(1 for c in b if c<9 or c in (11,12) or 14<=c<=31))
+"
+```
 
 ---
 
@@ -278,7 +297,7 @@ In `cib_patterns.dart`, add above the existing `amountPatterns`:
 
 **Every verb in the forward alternation needs a forward-form test.** The `settled` and `deducted` guards print the figure *before* the verb, so they exercise the reverse pattern; reverting the six added verbs from the forward list changes no test result unless a forward-form guard exists. Use `Available balance is EGP 5000.00. Your card ending 1234 was refunded EGP 500.00 by CARREFOUR` → 500.00, which returns 5000.00 without the forward `refunded`.
 
-> **Corrected after review — second amendment.** A two-pattern version of this task shipped first and was measurably *worse than the code it replaced* on two wordings, because anchoring on a verb only works when the amount follows the verb. `An instalment of EGP 1000.00 was debited ... for your purchase of EGP 12000.00 at B.TECH` reported **12000**, and `EGP 1338.00 has been charged ... You have spent EGP 20000.00 of your monthly limit` reported **20000** — 12x and 15x overstatements, both reaching `ParseSuccess` as purchases, both correct before Task 2 touched them. Three changes fixed it, all measured against 19 attested wordings with zero of them changing: the reverse-order pattern above; dropping `spent` from the forward verb list (in CIB credit-card wording it names a cumulative total against a limit, not a transaction — a genuine "You spent EGP 300.00 at CARREFOUR" still resolves through the generic fallback); and adding `deposited|refunded|reversed|settled|deducted|paid`, which the *classifier* already recognises while the amount extractor could not read them. That last one mattered most: a EGP 500 refund printed after a balance was booked as a EGP 5000 inflow, both before this plan and after its first attempt.
+> **Corrected after review — second amendment.** A two-pattern version of this task shipped first and was measurably *worse than the code it replaced* on two wordings, because anchoring on a verb only works when the amount follows the verb. `An instalment of EGP 1000.00 was debited ... for your purchase of EGP 12000.00 at B.TECH` reported **12000**, and `EGP 1338.00 has been charged ... You have spent EGP 20000.00 of your monthly limit` reported **20000** — 12x and 15x overstatements, both reaching `ParseSuccess` as purchases, both correct before Task 2 touched them. Three changes fixed it, all measured against 19 attested wordings with zero of them changing: the reverse-order pattern above; dropping `spent` from the forward verb list (in CIB credit-card wording it names a cumulative total against a limit, not a transaction — a genuine spend event is instead matched by the dedicated `spent … at|on` pattern above, added in a third pass; the claim made here first, that the generic fallback would cover it, was **wrong**: `You have spent EGP 300.00 at CARREFOUR` never reaches the extractor at all, because nothing in `purchasePatterns` classifies it — see Task 8); and adding `deposited|refunded|reversed|settled|deducted|paid`, which the *classifier* already recognises while the amount extractor could not read them. That last one mattered most: a EGP 500 refund printed after a balance was booked as a EGP 5000 inflow, both before this plan and after its first attempt.
 
 The `amount of` pattern's currency token is **mandatory** for the same reason as the forward pattern's. With it optional, `An amount of 500 reward points has been credited to your loyalty account` invents a EGP 500 inflow from nothing — a violation of this file's own stated invariant that inventing a charge is worse than missing one.
 
@@ -953,6 +972,24 @@ In `cib_patterns.dart`, add:
   );
 ```
 
+**Also close a classification gap this task exposes.** `You have spent EGP 300.00 at CARREFOUR` is matched by **nothing** in `purchasePatterns` — measured — so it classifies as `unknown` and is never imported. The existing `spent\s+(?:at|on)` entry requires the two words to be adjacent, which no real wording satisfies, because the amount always sits between them. Today the message is *masked*: with a balance in the body it is swallowed as a `balanceInquiry`, and hardening the catch-all merely moves it from silently-skipped to differently-skipped. Task 2 already added an amount pattern for exactly this wording, so the extractor is ready and only the classifier is missing. Add to `purchasePatterns`:
+
+```dart
+    // "you spent EGP 300.00 at CARREFOUR". The older `spent\s+(?:at|on)` entry
+    // assumes the two words are adjacent, but the amount always sits between
+    // them, so it never fired on a real message. Naming the amount between the
+    // verb and the place is also what separates a spend *event* from the
+    // running total CIB reports against a credit limit ("you have spent EGP
+    // 20000.00 of your monthly limit"), which must not become a transaction -
+    // the same distinction transactionAmountPatterns draws for the amount.
+    RegExp(
+      r'spent\s+(?:EGP|LE|E£)\s*[0-9,]+\.?\d*\s+(?:at|on)\b',
+      caseSensitive: false,
+    ),
+```
+
+Verified: it matches the spend event and does **not** match the running total.
+
 In `cib_message_parser.dart`, replace `_isBalanceInquiry`:
 
 ```dart
@@ -1415,3 +1452,106 @@ git commit -m "Read amounts and dates written in Arabic numerals"
 ```
 
 **Note on already-imported rows.** The source hash includes the parsed amount, so a message that previously imported with the *balance* as its amount hashes differently now and will not deduplicate against the corrected parse — a re-scan creates a second, correct row beside the wrong one. That is the same cleanup as Task 10's: delete the wrong rows, then re-scan.
+
+---
+
+### Task 13: Recognise a withdrawal the bank describes rather than names
+
+`atmPatterns` only matches when the message uses the words `atm withdrawal`, `cash withdrawal`, or `withdrawn from/at atm`. A message that *describes* the withdrawal instead — `Your card ending with#7956 was used at an ATM to withdraw EGP 2000.00` — matches none of them, falls through to the purchase check, and books EGP 2000 of cash as spending. Measured: three such wordings classify as `purchase` today.
+
+This is a category error rather than a direction error — cash leaving the account is an outflow either way — but it puts withdrawals into envelope spending, where `TransactionType.atmWithdrawal` is deliberately excluded (`affectsEnvelopeSpending` covers only `purchase`, `cashExpense` and `bankFee`), so a EGP 2000 withdrawal silently consumes an envelope's budget.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`atmPatterns`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('recognises a withdrawal described rather than named', () {
+      final result = parser.parse(_createMessage(
+        'Your card ending with#7956 was used at an ATM to withdraw EGP 2000.00. '
+        'Available balance is EGP 2500.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.atmWithdrawal);
+      expect(tx.amount.majorUnits, closeTo(2000.00, 0.01));
+      // Cash out of an account is not envelope spending.
+      expect(tx.type.affectsEnvelopeSpending, isFalse);
+    });
+
+    test('recognises a debit at an ATM as a withdrawal', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your card was debited at an ATM for EGP 1500.00',
+        )),
+        MessageClassification.atmWithdrawal,
+      );
+    });
+
+    test('still classifies an ATM fee as a fee, not a withdrawal', () {
+      // The ATM check runs first, so a fee that merely mentions an ATM must not
+      // be caught by it.
+      expect(
+        parser.classify(_createMessage(
+          'An ATM fee of EGP 5.00 was charged to your account',
+        )),
+        MessageClassification.fee,
+      );
+    });
+
+    test('does not treat an ATM capability notice as a withdrawal', () {
+      expect(
+        parser.classify(_createMessage(
+          'You can withdraw up to EGP 5000 daily from any ATM',
+        )),
+        isNot(MessageClassification.atmWithdrawal),
+      );
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "withdrawal"`
+Expected: the first two FAIL, classifying as `purchase` (the first booking EGP 2000 as envelope-affecting spending); the last two pass already.
+
+**Step 3: Write the implementation**
+
+Append to `atmPatterns` in `cib_patterns.dart`:
+
+```dart
+    // A withdrawal the bank describes instead of naming: "was used at an ATM to
+    // withdraw EGP 2000.00", "was debited at an ATM for EGP 1500.00". The
+    // entries above all require the literal phrase "ATM withdrawal" or "cash
+    // withdrawal", so these fell through to the purchase check and booked cash
+    // as spending - which also charged it to an envelope, because an
+    // atmWithdrawal is deliberately excluded from envelope spending and a
+    // purchase is not.
+    //
+    // An event verb is required rather than a bare mention of an ATM, and this
+    // check runs before the fee check: "an ATM fee of EGP 5.00 was charged" and
+    // "your ATM card was charged at CARREFOUR" must not be read as withdrawals,
+    // and neither must a capability notice ("you can withdraw up to EGP 5000
+    // daily from any ATM"), which names no transaction at all.
+    RegExp(r'\b(?:used|debited|charged)\b[^.]{0,40}?\bat\s+(?:an?\s+)?atm\b',
+        caseSensitive: false),
+    RegExp(r'\batm\b[^.]{0,40}?\bto\s+withdraw\b', caseSensitive: false),
+```
+
+Verified against 15 wordings, 0 wrong, against 3 wrong for the existing list. The six that must match include all three legacy spellings; the nine that must not include an ATM fee, a monthly ATM service fee, an "ATM card" charged at a merchant, two capability notices, a salary credit, a credit-limit line, and the two attested purchase messages.
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`, then `flutter test test/unit` and `flutter test test/integration`
+Expected: PASS. The pre-existing ATM tests use the named spellings and must be unaffected.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart test/unit/application/cib_parser_test.dart
+git commit -m "Recognise a withdrawal the bank describes instead of naming"
+```
