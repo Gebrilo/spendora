@@ -218,6 +218,26 @@ abstract class CibPatterns {
   /// anchored on the "at" in "that" and stored "your card was charged for EGP
   /// 100"; bounded, it reaches the real "at" and stores "CARREFOUR".
   ///
+  /// "was" is a terminator because CIB does not always follow the merchant
+  /// with a date or a full stop - sometimes a passive clause follows instead,
+  /// and the lazy capture ran straight through it to end-of-string. "A
+  /// purchase of EGP 100.00 at CARREFOUR was paid by your card ending 1234"
+  /// stored the whole tail, "CARREFOUR was paid by your card ending 1234", as
+  /// the merchant name; terminated, it stores "CARREFOUR".
+  ///
+  /// That run-on was invisible until recently: the rejected word-list version
+  /// of CibMessageParser._cleanPartyName threw the capture away because it
+  /// contained "card", so the symptom was a missing merchant rather than a
+  /// wrong one. Remove this terminator and the failure returns as a whole
+  /// clause stored as a name, not as a null.
+  ///
+  /// The measured cost is a merchant with the standalone word "was" in its
+  /// name truncating - "THE WAS CAFE" stores as "THE" - which is accepted as
+  /// implausible in a trading name. "and", "for", "is" and "has" are
+  /// deliberately NOT terminators on this evidence: real names like "BATH AND
+  /// BODY" and "CENTER FOR EYE CARE" make each of those expensive, and none
+  /// has been measured.
+  ///
   /// A capture that survives these still may not be a counterparty at all: on
   /// a message that names none, "credited to your card" is captured here and
   /// was stored as the merchant. Rejecting that is not a job the regex can do,
@@ -230,7 +250,7 @@ abstract class CibPatterns {
     // At MERCHANT NAME
     RegExp(
       r"\b(?:at|from|to)\s+([A-Za-z0-9\s\-&'\.]+?)"
-      r"(?:\s+on\b|\s+dated\b|\s+ref\b|\s+via\b|\.|\s*$)",
+      r"(?:\s+on\b|\s+dated\b|\s+ref\b|\s+via\b|\s+was\b|\.|\s*$)",
       caseSensitive: false,
     ),
     // MERCHANT NAME purchase

@@ -747,6 +747,29 @@ void main() {
           'Transfer Sent');
     });
 
+    // The merchant clause is not always followed by a date or a full stop.
+    // Without "was" as a terminator the lazy capture ran through the passive
+    // clause to end-of-string and stored "CARREFOUR was paid by your card
+    // ending 1234" as the merchant name. It was masked while _cleanPartyName
+    // rejected any capture containing "card", which turned it into a missing
+    // merchant rather than a wrong one.
+    test('stops a merchant name at the passive clause that follows it', () {
+      final result = parser.parse(_createMessage(
+        'CIB: A purchase of EGP 100.00 at CARREFOUR was paid by your card '
+        'ending 1234',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'CARREFOUR');
+    });
+
+    test('leaves a merchant followed by a date untouched', () {
+      final result = parser.parse(_createMessage(_accountDebit));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'TALABAT');
+    });
+
     test('does not read a merchant name as the balance', () {
       final result = parser.parse(_createMessage(
         'Your card was charged for EGP 100.00 at GLOBAL 500 STORE',
