@@ -41,7 +41,15 @@ So: outflows are silently dropped, inflows survive, and the survivors are named 
    - The purchase check precedes the transfer checks, so `card ending with#7956 was debited EGP 1000.00 and transferred to MOHAMED` books a purchase rather than an outgoing transfer. The only row where the widened pattern takes a message from a *later* check rather than from `unknown`.
 6. **`purchasePatterns`' card entry has no `\b` before `card`.** `Please discard charged statements from last month` classifies as a purchase — harmless today only because it carries no amount and is skipped. The same missing-boundary bug was measured in `cardSuffixPattern`, where it was worse: it read `1234` out of `please discard 1234 old statements`, which would have routed an import to a wrong account. That one is fixed in Task 3; this one is worth the same treatment.
 
-**A note on how these were found, for whoever extends this plan.** My pattern probes tested rows that must match and rows that must not match at all, and reported "zero wrong". That understates the risk, because the interesting failures are rows where a *different* check should have won — a fee that reads as a purchase, an ATM withdrawal that reads as a purchase. Those are invisible to a must-match/must-not-match probe. When verifying a classification pattern, run the whole corpus through the real `classify()` before and after, and diff the classifications — Task 3's implementer did exactly that with 43 messages and found five shifts the regex-level probe could not see.
+**A note on how these were found, for whoever extends this plan.** Three levels of verification, each of which missed something the next one caught. They are cheap; use all three.
+
+1. **Must-match / must-not-match rows against the regex.** Reports "zero wrong" while being blind to the interesting failures, which are rows where a *different* check should have won — a fee reading as a purchase, an ATM withdrawal reading as a purchase.
+2. **The whole corpus through the real `classify()`, before and after, diffed.** Catches those shifts — Task 3's implementer found five this way. Still blind to rows the corpus does not contain: it reported "exactly one classification change" while `A/C 100012345678` was surrendering its leading four digits as a card suffix, and while `Your Mastercard was charged` had regressed from `purchase` to `unknown`. Neither wording was in the corpus.
+3. **Adversarial rows aimed at the specific edit.** When a change widens a noun list, adds an anchor, or loosens a separator, construct rows that attack *that* edit rather than re-running the existing set.
+
+For step 3 there is a shortcut worth knowing: the check order in `classify()` bounds the damage a widened pattern can do. The order is atm → salary → refund → fee → purchase → incoming transfer → outgoing transfer → balance inquiry, so widening the purchase check cannot steal from atm, salary, refund or fee — they win by position. It can only take from the two transfer checks, the balance-inquiry check, and `unknown`. Aim the adversarial rows there and the search is small.
+
+And read your own probe output critically: one of mine printed nonsense because it swapped a map's keys and values, feeding the parser the row *labels* instead of the message bodies. The numbers looked plausible enough to quote.
 
 7. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
 
@@ -1026,7 +1034,29 @@ git commit -m "Stop the balance check silently swallowing unrecognised messages"
 
 **Files:**
 - Modify: `lib/domain/entities/transaction.dart:227-238`
-- Test: `test/widget/presentation/widgets/transaction_tile_test.dart`
+- Modify: `lib/domain/value_objects/money.dart` (`formatCompact`)
+- Test: `test/widget/presentation/widgets/transaction_tile_test.dart`, `test/unit/domain/money_test.dart`
+
+**Also fix `Money.formatCompact`, which drops the sign.** Measured: `Money.egp(-200000).formatCompact()` returns `E£ 2,000` — the minus is gone — while `Money.egp(-200050).formatCompact()` returns `E£ -2,000.50` correctly, because the non-whole path delegates to `format()` and only the whole-number path calls `major.abs()`. It has no callers in `lib/` today, so nothing is currently mis-displayed; it is included here because it is a loaded gun aimed at precisely this task's subject. The first compact list or insights tile to use it would render every outflow as positive, reintroducing the reported bug in a new place, and the inconsistency between whole and fractional amounts would make it read as a rendering glitch rather than a formatting bug.
+
+```dart
+  String formatCompact({bool showSymbol = true}) {
+    final isWhole = minorUnits % currency.minorUnitDivisor == 0;
+    if (isWhole) {
+      final major = minorUnits ~/ currency.minorUnitDivisor;
+      final symbol = showSymbol ? '${currency.symbol} ' : '';
+      // The sign is carried explicitly because the digits are formatted from
+      // the absolute value: without it a whole negative amount printed as a
+      // positive one, while a fractional negative kept its minus via format()
+      // below - an inconsistency that reads as a rendering glitch.
+      final sign = minorUnits < 0 ? '-' : '';
+      return '$symbol$sign${_formatWithThousands(major.abs(), ',')}';
+    }
+    return format(showSymbol: showSymbol);
+  }
+```
+
+Pin it with a test in `test/unit/domain/money_test.dart` beside the two existing `formatCompact` tests: a whole negative amount formats as `E£ -1,000`, and a fractional negative keeps `E£ -1,000.50`.
 
 **Step 1: Write the failing test**
 
@@ -1452,6 +1482,96 @@ git commit -m "Read amounts and dates written in Arabic numerals"
 ```
 
 **Note on already-imported rows.** The source hash includes the parsed amount, so a message that previously imported with the *balance* as its amount hashes differently now and will not deduplicate against the corrected parse — a re-scan creates a second, correct row beside the wrong one. That is the same cleanup as Task 10's: delete the wrong rows, then re-scan.
+
+---
+
+### Task 14: Let a pasted message reach the parser at all
+
+`cibCardPattern` still carries the separator assumption Task 3 removed from its two siblings — `card\s*(?:ending\s*)?(?:in\s*)?\*{0,4}(\d{4})` — and it is the third arm of `supports()`. `MessageParserRegistry.findParser` requires a score of at least 0.5, so a message that matches nothing returns `ParseSkipped(unsupportedBank)` and never reaches any of the work in Tasks 1-13.
+
+Measured, for a pasted message with no sender (`TransactionSource.sharedText`):
+
+| body | `supports()` |
+|---|---|
+| `_accountDebit` verbatim — the plan's own sample | **0.00 → skipped** |
+| `Your credit card ending with#7956 was charged for EGP 1338.00 at Instashop` (no `cib.eg` footer) | **0.00 → skipped** |
+| the legacy spelling `Your card ending 1234 was charged …` | 0.80 → parsed |
+
+An Android SMS from a CIB sender is unaffected (0.95 on the sender arm), and the real `_ccCharge` sample happens to score 0.85 because its footer contains `cib.eg`. But strip the footer, or paste the account-debit wording, and the import is dropped before parsing begins — so the paste and share-intent paths are broken for exactly the messages this plan exists to fix.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`cibCardPattern`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**The trade-off, stated because it is a decision and not an oversight.** This arm is a *card-shape* heuristic, not a bank identifier, and it already cannot tell CIB from anyone else: measured, `HSBC: Your card ending 1234 was charged for EGP 500.00 at Shop` scores **0.80 today** and is claimed as CIB. Widening the separator extends that to the current spelling — `HSBC: … ending with#1234 …` would also score 0.80. That is accepted here because the error it causes is cosmetic (a wrong `bankId` on a message whose amount, merchant and direction still parse correctly) while the error it fixes is a missing transaction. `HSBC: Your card was used`, with no digits, still scores 0.0 either way, and the existing test asserting that must keep passing.
+
+**This is only true while CIB is the sole parser.** `findParser` picks the highest score, so the moment a second bank parser exists, two card-shape heuristics would both return 0.80 on the same message and the winner would be decided by list order. Whoever adds the second parser must replace this arm with something that actually identifies a bank, not a card. Say so in the comment.
+
+**Step 1: Write the failing test**
+
+```dart
+    test('claims a pasted message that names no bank', () {
+      // A share-intent paste has no sender, so the sender arm cannot help and
+      // the body carries no "cib" token: the card shape is all there is to go on.
+      final pasted = RawFinancialMessage(
+        body: 'Your account ending with#1234 was debited with EGP 250.00 at '
+            'TALABAT on 19/08/26. Your available balance is EGP 4500.00',
+        sender: null,
+        receivedAt: DateTime(2026, 8, 19, 13, 2),
+        source: TransactionSource.sharedText,
+      );
+
+      expect(parser.supports(pasted), greaterThanOrEqualTo(0.5));
+      expect(parser.parse(pasted), isA<ParseSuccess>());
+    });
+```
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "pasted"`
+Expected: FAIL — `supports` returns 0.0, and the parse is `ParseSkipped(unsupportedBank)`.
+
+**Step 2: Write the implementation**
+
+```dart
+  /// A message that names a card or account number, in any of CIB's spellings.
+  ///
+  /// Third and weakest arm of [CibMessageParser.supports], for a pasted or
+  /// shared message that carries no sender and no "cib" token: the shape of the
+  /// card number is the only evidence available. It kept the pre-v3 separator
+  /// assumption after [cardSuffixPattern] and the purchase patterns had moved on,
+  /// so a paste of CIB's current "ending with#1234" wording scored 0.0 and was
+  /// rejected as an unsupported bank - dropped before any of the parsing this
+  /// class does could run.
+  ///
+  /// This identifies a *card*, not a bank, and it never could: measured, an HSBC
+  /// message in the legacy spelling scores 0.80 here and is claimed as CIB
+  /// today. Widening the separator extends that to the current spelling, which
+  /// is accepted while CIB is the only registered parser - a wrong bankId is
+  /// cosmetic where a dropped message is a missing transaction. It stops being
+  /// acceptable the moment a second bank parser exists, because
+  /// MessageParserRegistry.findParser takes the highest score and two
+  /// card-shape heuristics would both answer 0.80, leaving list order to decide.
+  /// Whoever adds that parser must replace this arm with something that
+  /// identifies a bank.
+  static final cibCardPattern = RegExp(
+    r'(?:\b(?:master|visa|debit|credit)?card|\b(?:account|acct|a/c))'
+    r'\s*(?:(?:ending|number|no\.?)\s*(?:with|in)?)?\s*[#*x\s]*(\d{4})(?!\d)',
+    caseSensitive: false,
+  );
+```
+
+Verified: the two pasted CIB wordings above go from 0.00 to a match, the legacy spelling still matches, and `HSBC: Your card was used` still does not.
+
+**Step 3: Run**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`, then `flutter test test/unit` and `flutter test test/integration`
+Expected: PASS, including the pre-existing `returns zero for non-CIB messages` test.
+
+**Step 4: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart test/unit/application/cib_parser_test.dart
+git commit -m "Let a pasted CIB message reach the parser"
+```
 
 ---
 
