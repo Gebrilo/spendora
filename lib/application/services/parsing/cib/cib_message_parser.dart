@@ -381,11 +381,64 @@ class CibMessageParser implements BankMessageParser {
     return result;
   }
 
+  /// Words that mean a captured name is really the user's own account.
+  static const _selfReferentialWords = [
+    'account',
+    'card',
+    'balance',
+    'limit',
+    'wallet',
+  ];
+
+  /// Tidies a captured counterparty name, or rejects it as not being one.
+  ///
+  /// The name patterns end at the first "on"/"via"/full stop, so on a message
+  /// that names no counterparty they capture the clause describing the user's
+  /// own side instead - "your card", "your account ending 5678". Those strings
+  /// were then stored as the merchant, which is how imports came to be listed
+  /// under the name of the account they were paid from.
+  ///
+  /// Returning null rather than the raw capture lets the caller fall through to
+  /// its next pattern, and finally to an honest label for the transaction kind:
+  /// "Refund" and "Transfer Received" say what happened, where "your card"
+  /// claims a payer that the message never named.
+  ///
+  /// The rejection is by substring, not whole word, because the clause is
+  /// rarely just the noun - "card ending 5678", "account ending with#1234".
+  /// The measured cost is that a merchant whose own name contains one of these
+  /// words loses it and reads as its transaction kind instead: "GOURMET EGYPT
+  /// LIMITED", "CARDIO GYM", "BALANCE GYM", "GIFT CARD STORE" and "NILE
+  /// ACCOUNTANTS" all come back null. No message from the corpus this was
+  /// built against pays that cost, and the trade was taken deliberately -
+  /// saying nothing beats asserting a payer the message never named - but a
+  /// real merchant of that shape is the case that should force the list to be
+  /// narrowed to whole words.
+  ///
+  /// The leading article is stripped so that "your card" reduces to the noun
+  /// the list can judge. It costs merchants whose names open with one:
+  /// measured, "THE BODY SHOP" stores as "BODY SHOP", "A MART" as "MART".
+  String? _cleanPartyName(String? raw) {
+    if (raw == null) return null;
+
+    var value = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    value = value.replaceFirst(
+      RegExp(r'^(?:your|my|our|the|a)\s+', caseSensitive: false),
+      '',
+    );
+    if (value.length < 2) return null;
+
+    final lower = value.toLowerCase();
+    if (_selfReferentialWords.any(lower.contains)) return null;
+
+    return value;
+  }
+
   String? _extractMerchant(String body) {
     for (final pattern in CibPatterns.merchantPatterns) {
       final match = pattern.firstMatch(body);
       if (match != null && match.groupCount >= 1) {
-        return match.group(1)?.trim();
+        final cleaned = _cleanPartyName(match.group(1));
+        if (cleaned != null) return cleaned;
       }
     }
     return null;
@@ -434,7 +487,8 @@ class CibMessageParser implements BankMessageParser {
     for (final pattern in patterns) {
       final match = pattern.firstMatch(body);
       if (match != null && match.groupCount >= 1) {
-        return match.group(1)?.trim();
+        final cleaned = _cleanPartyName(match.group(1));
+        if (cleaned != null) return cleaned;
       }
     }
     return null;

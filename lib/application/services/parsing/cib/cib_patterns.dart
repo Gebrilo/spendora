@@ -183,10 +183,42 @@ abstract class CibPatterns {
     caseSensitive: false,
   );
 
-  // Merchant patterns
+  /// The party a transaction is named after - "at Instashop", "to TALABAT".
+  ///
+  /// The capture is lazy and closed by a terminator list, because a merchant
+  /// name is an open set: there is no pattern for "a shop's name", only for
+  /// where one stops. "via" is a terminator alongside "on"/"dated"/"ref"
+  /// because a channel is not a party: "credited ... from AHMED ALI via
+  /// InstaPay" names a person and the rail the money travelled on, and only
+  /// the person belongs in the transaction's name.
+  ///
+  /// Every terminator carries its own word boundary. Without them the closers
+  /// matched inside the *following* word and cut a name short: "at ONA ONLINE"
+  /// stopped at the "on" beginning "ONLINE" and stored "ONA", and "at CAFE
+  /// REFRESH" stopped at the "ref" beginning "REFRESH" and stored "CAFE".
+  ///
+  /// The leading keyword is word-bounded too, because "at"/"from"/"to" also
+  /// occur inside longer words, and an in-word occurrence *earlier* in the
+  /// message wins `firstMatch` over the real one - taking a whole clause as
+  /// the name. "Note that your card was charged for EGP 100.00 at CARREFOUR"
+  /// anchored on the "at" in "that" and stored "your card was charged for EGP
+  /// 100"; bounded, it reaches the real "at" and stores "CARREFOUR".
+  ///
+  /// A capture that survives these still may not be a counterparty at all: on
+  /// a message that names none, "credited to your card" is captured here and
+  /// was stored as the merchant. Rejecting that is not a job the regex can do,
+  /// and is done by CibMessageParser._cleanPartyName.
+  ///
+  /// The capture classes are ASCII-only, so an Arabic-script merchant ("at
+  /// كارفور") yields no name and the transaction reads as its kind instead.
+  /// Known, and recorded as a limitation rather than fixed here.
   static final merchantPatterns = [
     // At MERCHANT NAME
-    RegExp(r"(?:at|from|to)\s+([A-Za-z0-9\s\-&\'\.]+?)(?:\s+on|\s+dated|\s+ref|\.|\s*$)", caseSensitive: false),
+    RegExp(
+      r"\b(?:at|from|to)\s+([A-Za-z0-9\s\-&'\.]+?)"
+      r"(?:\s+on\b|\s+dated\b|\s+ref\b|\s+via\b|\.|\s*$)",
+      caseSensitive: false,
+    ),
     // MERCHANT NAME purchase
     RegExp(r"([A-Za-z0-9\s\-\&\'\.]+?)\s+(?:purchase|payment|transaction)", caseSensitive: false),
   ];
@@ -279,13 +311,31 @@ abstract class CibPatterns {
     RegExp(r'charges?\s+(?:of|for)', caseSensitive: false),
   ];
 
-  // Sender/recipient patterns
+  /// The other person in a transfer: the sender of an incoming one, the
+  /// recipient of an outgoing one.
+  ///
+  /// "via" terminates a name: "from AHMED ALI via InstaPay" names a person and
+  /// the rail the money travelled on, and only the person belongs in the
+  /// transaction's name. Without it every InstaPay transfer - CIB's usual
+  /// wording for one - was named "AHMED ALI via InstaPay", so the same payer
+  /// on two rails read as two different people.
+  ///
+  /// The leading keyword and every terminator are word-bounded, for the same
+  /// reason as in [merchantPatterns]. Here the keyword mattered most: "Your
+  /// Auto payment of EGP 100.00 was transferred to MOHAMED" anchored on the
+  /// "to" ending "Auto" and named the transfer "payment of EGP 100", because
+  /// the capture class admits digits and spaces and so ran on until the full
+  /// stop inside the amount. Bounded, it names MOHAMED.
+  ///
+  /// As there, a capture surviving the regex may still be the user's own side
+  /// of the sentence rather than a counterparty - "credited to your account
+  /// ending 5678" - which CibMessageParser._cleanPartyName rejects.
   static final senderPatterns = [
-    RegExp(r'from\s+([A-Za-z0-9\s\-\.]+?)(?:\s+to|\s+on|\.|\s*$)', caseSensitive: false),
+    RegExp(r'\bfrom\s+([A-Za-z0-9\s\-\.]+?)(?:\s+via\b|\s+to\b|\s+on\b|\.|\s*$)', caseSensitive: false),
   ];
 
   static final recipientPatterns = [
-    RegExp(r'to\s+([A-Za-z0-9\s\-\.]+?)(?:\s+on|\s+ref|\.|\s*$)', caseSensitive: false),
+    RegExp(r'\bto\s+([A-Za-z0-9\s\-\.]+?)(?:\s+via\b|\s+on\b|\s+ref\b|\.|\s*$)', caseSensitive: false),
   ];
 
   // Promotional/marketing patterns

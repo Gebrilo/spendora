@@ -663,6 +663,30 @@ void main() {
       expect(tx.balanceAfter, isNull);
       expect(tx.metadata['available_limit'], '7727686');
     });
+
+    test('names a card charge after the merchant', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'Instashop');
+    });
+
+    test('names an incoming transfer after the sender, without the channel', () {
+      final result = parser.parse(_createMessage(_incomingTransfer));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'AHMED ALI');
+    });
+
+    test('never names a transaction after the account it touched', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Refund of EGP 500.00 has been credited to your card',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      // "your card" is the user's own side of the sentence, not a payer.
+      expect((result as ParseSuccess).transaction.merchantRaw, 'Refund');
+    });
   });
 }
 
