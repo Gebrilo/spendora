@@ -51,7 +51,8 @@ For step 3 there is a shortcut worth knowing: the check order in `classify()` bo
 
 And read your own probe output critically: one of mine printed nonsense because it swapped a map's keys and values, feeding the parser the row *labels* instead of the message bodies. The numbers looked plausible enough to quote.
 
-7. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
+7. **The schema mirror between `migrations.dart` and `_onCreate` is unenforced.** `migrations.dart` states that "a fresh create and an upgraded version 1 database must end up with identical schemas" and asks, in three separate comments, that every change be mirrored into `DatabaseProvider._onCreate`. No test checks it: `migrations_test.dart` inspects only the statements `migrationStatements()` returns. So a column added to one and forgotten in the other would give users a different schema depending on when they installed, and nothing would fail. Task 15 makes its own column structural by sharing the definition, but `_v2` and `_v3` remain on trust. The fix is to extract each `CREATE TABLE` into a testable constant, exactly as `migrations.dart` already does for the `ALTER`s, then assert every migration column appears in the corresponding create.
+8. **A figure printed before its currency token is outside the verb-anchored patterns.** `was charged for 1338.00 EGP` falls through to the generics, which take the first figure in the message — so on a limit-first or balance-first message it returns the limit or the balance. Pinned by a characterization test named `documents the figure-before-currency gap`, which asserts the wrong value deliberately so the cost is visible and a fix has a landing place.
 
 **Two Minor residuals from Task 1's review, deliberately deferred to Task 10's final sweep** rather than re-opening Task 1:
 
@@ -1537,9 +1538,28 @@ const _v4 = <String>[
 ];
 ```
 
-Extend `migrationStatements`: `if (from < 4 && to >= 4) statements.addAll(_v4);`. Bump `_databaseVersion` to 4. Add `reported_balance_minor INTEGER` to the `transactions` DDL in `_onCreate`, positioned to match the migration's result.
+Extend `migrationStatements`: `if (from < 4 && to >= 4) statements.addAll(_v4);`. Bump `_databaseVersion` from 3 to 4. Add the column to the `transactions` DDL in `_onCreate`.
 
-`test/unit/data/migrations_test.dart` already verifies that a fresh create and an upgraded database end with identical schemas — make sure it covers v4, since that test is the only thing standing between this change and a schema that differs depending on when the user installed.
+**Nothing currently enforces the mirror, so make it structural rather than remembered.** `migrations.dart` opens by promising that "a fresh create and an upgraded version 1 database must end up with identical schemas", and `_v2`/`_v3` each repeat the instruction — but `test/unit/data/migrations_test.dart` only inspects the *statements* `migrationStatements()` returns (their count, nullability and defaults). It never compares them against `_onCreate`'s DDL, so the promise is a comment with no test behind it, and a fresh install could silently diverge from an upgraded one. Rather than adding a fourth reminder, share the column definition so the two cannot disagree:
+
+```dart
+// migrations.dart
+/// The reported-balance column, shared with `DatabaseProvider._onCreate`.
+///
+/// Declared once and interpolated into both the migration and the CREATE TABLE
+/// so a fresh install and an upgraded database cannot drift apart. The three
+/// column sets above rely on a comment asking the next person to remember; this
+/// one does not need to be remembered.
+const reportedBalanceColumn = 'reported_balance_minor INTEGER';
+
+const _v4 = <String>[
+  'ALTER TABLE transactions ADD COLUMN $reportedBalanceColumn',
+];
+```
+
+and in `_onCreate`'s `transactions` DDL, interpolate the same constant on its own line. Then a test asserting the migration statement contains `reportedBalanceColumn` is enough, because the DDL cannot differ from it by construction.
+
+Fixing the general case — asserting the mirror for `_v2` and `_v3` too — would mean extracting every `CREATE TABLE` into a testable constant as `migrations.dart` already does for the ALTERs. Worth doing and out of scope here; record it as a limitation rather than expanding this task.
 
 **Step 3: Carry it through the layers**
 
