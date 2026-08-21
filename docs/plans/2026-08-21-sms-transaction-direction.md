@@ -1,0 +1,1040 @@
+# SMS Transaction Direction & Naming Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** Make imported CIB messages carry the right direction (spend vs income vs transfer), the right amount, and the real counterparty name, so a card charge stops being dropped and every import stops reading as a positive "Transfer Received".
+
+**Architecture:** The bug is entirely inside the CIB parsing layer plus one display rule. `CibMessageParser.classify()` recognises only an older CIB wording, so today's "was charged for" / "was debited with" / "transferred from your account ... to X" messages fall through to `unknown` (or worse, to the `balanceInquiry` catch-all) and are skipped. Only messages containing a bare "credited" survive classification, which is why every visible import is an inflow. We widen the patterns, anchor amount extraction on the transaction verb (so a credit-card *limit* is never taken as the amount), read the card suffix / balance / date out of the current wording, reject the user's own account as a "merchant" name, and make `Transaction.signedAmount` negative for money leaving the account.
+
+**Tech Stack:** Flutter, Dart, `flutter_test`. No new dependencies. Files: `lib/application/services/parsing/cib/cib_patterns.dart`, `lib/application/services/parsing/cib/cib_message_parser.dart`, `lib/domain/entities/transaction.dart`, `test/unit/application/cib_parser_test.dart`.
+
+---
+
+## Root cause (measured, not assumed)
+
+Running the current parser over the user's real message and five realistic CIB variants produced:
+
+| sample | classification | result |
+|---|---|---|
+| `credit card ending with#7956 was charged for EGP 1338.00 at Instashop` | `unknown` | **SKIPPED** — never imported |
+| `account ending with#1234 was debited with EGP 250.00 at TALABAT` | `unknown` | **SKIPPED** — never imported |
+| `cash withdrawal of EGP 2000.00 ... ending with#1234` | `atmWithdrawal` | parsed, but `card=null`, `balance=null`, displayed **+2,000.00** |
+| `amount of EGP 5000.00 has been credited ... from AHMED ALI via InstaPay` | `incomingTransfer` | parsed, merchant `"AHMED ALI via InstaPay"` |
+| `amount of EGP 1000.00 has been transferred from your account ... to MOHAMED` | `balanceInquiry` | **SKIPPED** — swallowed by the catch-all |
+| `salary of EGP 20000.00 has been credited` | `salary` | parsed |
+
+So: outflows are silently dropped, inflows survive, and the survivors are named after a fallback string or a raw sender blob. The display layer is *not* at fault — `TransactionTile` already renders `transaction.signedAmount` with `showSign: true`; the sign comes from `TransactionType.direction`, and `TransactionDirection.transfer` currently returns a positive amount.
+
+**Anti-goal:** do not widen `promotionalPatterns`. Real transaction messages end with "For more details, please visit https://cib.eg/mb", and a bare `visit` marker there would start discarding genuine transactions.
+
+**Out of scope:** booking credit-card charges against a credit-card account rather than the first bank account (`_resolveAccount`), and surfacing skipped/unrecognised messages in the import screen's diagnostics. Both are worth doing; neither is needed to fix direction, amount, or naming.
+
+**Branch:** work on `feat/sms-transaction-direction`, cut from the current branch.
+
+---
+
+### Task 1: Classify "was charged for" / "was debited with" as a purchase
+
+CIB's current card wording puts a preposition after the verb (`charged for`, `debited with`), which no existing purchase pattern allows. Also move the fee check ahead of the purchase check, so a future "a fee of EGP 20 was charged for SMS alerts" cannot be booked as a purchase.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`purchasePatterns`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`classify`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add this to the end of `test/unit/application/cib_parser_test.dart`, *after* the closing `});` of `group('CibMessageParser', ...)` and *before* the final `}` of `main()`. It reuses the `parser` from the existing `setUp`. The sample constants are shared by every later task.
+
+```dart
+  group('current CIB message formats', () {
+    test('classifies a credit-card charge as a purchase', () {
+      expect(
+        parser.classify(_createMessage(_ccCharge)),
+        MessageClassification.purchase,
+      );
+    });
+
+    test('classifies an account debit as a purchase', () {
+      expect(
+        parser.classify(_createMessage(_accountDebit)),
+        MessageClassification.purchase,
+      );
+    });
+
+    test('still classifies a fee as a fee, not a purchase', () {
+      expect(
+        parser.classify(
+          _createMessage('CIB: A service fee of EGP 20.00 was charged for SMS alerts'),
+        ),
+        MessageClassification.fee,
+      );
+    });
+  });
+```
+
+And append these constants at the bottom of the file, after the `_createMessage` helper:
+
+```dart
+/// The user's real credit-card charge, verbatim - including the double spaces
+/// the bank sends and the trailing URL.
+const _ccCharge =
+    'Your credit card ending with#7956 was charged for EGP 1338.00 at '
+    'Instashop on 20/08/26  at 20:40. Card available limit is EGP  77276.86. '
+    'For more details, please visit https://cib.eg/mb';
+
+const _accountDebit =
+    'Your account ending with#1234 was debited with EGP 250.00 at TALABAT on '
+    '19/08/26 at 13:02. Your available balance is EGP 4500.00';
+
+const _cashWithdrawal =
+    'A cash withdrawal of EGP 2000.00 was made from your account ending '
+    'with#1234 on 18/08/26. Available balance is EGP 2500.00';
+
+const _incomingTransfer =
+    'An amount of EGP 5000.00 has been credited to your account ending '
+    'with#1234 from AHMED ALI via InstaPay on 17/08/26. Available balance is '
+    'EGP 7500.00';
+
+const _outgoingTransfer =
+    'An amount of EGP 1000.00 has been transferred from your account ending '
+    'with#1234 to MOHAMED on 16/08/26. Available balance is EGP 2500.00';
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "current CIB message formats"`
+Expected: the two purchase tests FAIL (`MessageClassification.unknown` instead of `purchase`); the fee test passes already.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, append to the `purchasePatterns` list, after the existing `card ... charged` entry:
+
+```dart
+    // "was charged for EGP 1338.00", "was debited with EGP 250.00" - CIB's
+    // current wording. The older patterns allow only "debited for/at", so a
+    // preposition the bank actually uses made every card charge unclassifiable
+    // and therefore silently dropped.
+    RegExp(r'\b(?:charged|debited)\s+(?:for|with)\b', caseSensitive: false),
+```
+
+In `cib_message_parser.dart`, inside `classify`, move the fee check above the purchase check so the block reads:
+
+```dart
+    // Check for financial transaction types.
+    // Order matters twice over. The fee check leads because a fee message is
+    // also phrased as a charge, and would otherwise be booked as a purchase.
+    // The specific credit types must come before the incoming-transfer
+    // patterns, which match a bare "credited" and would otherwise swallow
+    // every salary and refund message.
+    if (_isFee(body)) return MessageClassification.fee;
+    if (_isPurchase(body)) return MessageClassification.purchase;
+    if (_isAtmWithdrawal(body)) return MessageClassification.atmWithdrawal;
+    if (_isSalary(body)) return MessageClassification.salary;
+    if (_isRefund(body)) return MessageClassification.refund;
+    if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
+    if (_isOutgoingTransfer(body)) return MessageClassification.outgoingTransfer;
+    if (_isBalanceInquiry(body)) return MessageClassification.balanceInquiry;
+```
+
+(Delete the now-duplicated `if (_isFee(body)) ...` line that sat after `_isRefund`.)
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS, including every pre-existing test.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Recognise the charge wording CIB actually sends as a purchase"
+```
+
+---
+
+### Task 2: Take the amount from the transaction verb, not the first number
+
+A CIB message names two or three amounts — the transaction, the remaining balance, the available credit limit. `_extractAmount` takes whichever `EGP` figure appears first, which is only accidentally the right one.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (new `transactionAmountPatterns`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`_extractAmount`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('takes the charged amount, not the available limit', () {
+      // Limit-first ordering: a guard, so the amount is chosen by what the
+      // sentence says happened rather than by which number comes first.
+      final result = parser.parse(_createMessage(
+        'Card available limit is EGP 77276.86. Your credit card ending '
+        'with#7956 was charged for EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    test('parses the amount of the real credit-card charge', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.amount.majorUnits, closeTo(1338.00, 0.01));
+    });
+```
+
+**Step 2: Run the tests to verify the first fails**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "takes the charged amount"`
+Expected: FAIL — the amount comes back as 77276.86.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, add above the existing `amountPatterns`:
+
+```dart
+  /// Amounts tied to a transaction verb, tried before [amountPatterns].
+  ///
+  /// A CIB message routinely names two or three amounts - what moved, what is
+  /// left, and how much credit limit remains - and the generic patterns below
+  /// take whichever comes first in the text. Anchoring on the verb picks the
+  /// amount the sentence is actually about.
+  static final transactionAmountPatterns = [
+    RegExp(
+      r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|purchase|payment|spent)'
+      r'\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+      caseSensitive: false,
+    ),
+    // "An amount of EGP 5000.00 has been credited ...": the figure precedes the
+    // verb here, so the verb-first pattern above cannot reach it.
+    RegExp(
+      r'amount\s+of\s+(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+      caseSensitive: false,
+    ),
+  ];
+```
+
+In `cib_message_parser.dart`, replace the loop head of `_extractAmount`:
+
+```dart
+  Money? _extractAmount(String body) {
+    // Verb-anchored patterns first, generic ones as a fallback: see
+    // CibPatterns.transactionAmountPatterns.
+    for (final pattern in [
+      ...CibPatterns.transactionAmountPatterns,
+      ...CibPatterns.amountPatterns,
+    ]) {
+```
+
+(The body of the loop is unchanged.)
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Read the amount a CIB message is about, not its first figure"
+```
+
+---
+
+### Task 3: Read the card suffix out of "ending with#7956"
+
+`cardSuffixPattern` assumes the digits follow the noun directly or after `x`/`*`. CIB writes `ending with#7956`, so every current message loses its card suffix — which is also what `_resolveAccount` matches on to pick the right account.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`cardSuffixPattern`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('reads the card suffix from "ending with#7956"', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '7956');
+    });
+
+    test('reads the account suffix from "account ending with#1234"', () {
+      final result = parser.parse(_createMessage(_accountDebit));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '1234');
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "suffix"`
+Expected: FAIL — `cardSuffix` is `null`.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, replace `cardSuffixPattern`:
+
+```dart
+  /// The last four digits of the card or account a message is about.
+  ///
+  /// CIB writes this as "card ending with#7956", "account ending with#1234",
+  /// "card ending 1234" and "card xxxx1234". The separator is therefore matched
+  /// as a run of #, *, x and spaces rather than assumed to be any one of them;
+  /// "account" is accepted alongside "card" because debit notifications name
+  /// the account, and this suffix is what picks the account an import lands in.
+  static final cardSuffixPattern = RegExp(
+    r'(?:card|account)\s*(?:ending|number|no\.?)?\s*(?:with|in)?\s*[#*x\s]*(\d{4})',
+    caseSensitive: false,
+  );
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS, including the pre-existing `cardSuffix` expectations for `card ending 1234` and `card ending 5678`.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart test/unit/application/cib_parser_test.dart
+git commit -m "Match the card suffix through CIB's ending-with-hash separator"
+```
+
+---
+
+### Task 4: Read "balance is EGP X", and keep a credit limit out of the balance
+
+`balancePattern` requires the number to follow the word directly (`Balance: EGP 5,000`), so "Available balance is EGP 4500.00" yields nothing. Separately, "Card available limit is EGP 77276.86" must never be stored as `balanceAfter`: it is credit headroom, not money held.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`balancePattern`, new `availableLimitPattern`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`_parsePurchase`, new `_extractAvailableLimit`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('reads a balance written as "balance is EGP X"', () {
+      final result = parser.parse(_createMessage(_accountDebit));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.balanceAfter?.majorUnits,
+          closeTo(4500.00, 0.01));
+    });
+
+    test('records a credit limit as metadata, never as the balance', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      // The message states no balance at all - only how much limit is left.
+      expect(tx.balanceAfter, isNull);
+      expect(tx.metadata['available_limit'], '7727686');
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "balance"`
+Expected: FAIL — the balance is `null`, and `available_limit` is absent.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, replace `balancePattern` and add the limit pattern beside it:
+
+```dart
+  /// The balance the message reports after the transaction.
+  ///
+  /// The connector between the word and the figure is optional and varies:
+  /// "Balance: EGP 8,000.00", "Avl Bal: EGP 18,450.00" and "Available balance
+  /// is EGP 4500.00" all appear, and the last of those matched nothing while
+  /// the connector was assumed to be punctuation.
+  static final balancePattern = RegExp(
+    r'(?:available\s+balance|avl\s*bal(?:ance)?|balance|bal)'
+    r'\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+    caseSensitive: false,
+  );
+
+  /// The credit limit still available on a card.
+  ///
+  /// Kept apart from [balancePattern] on purpose: "Card available limit is EGP
+  /// 77276.86" is not money the user holds, and storing it as the balance after
+  /// the transaction would overstate every credit-card account by its whole
+  /// limit.
+  static final availableLimitPattern = RegExp(
+    r'available\s+limit\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+    caseSensitive: false,
+  );
+```
+
+In `cib_message_parser.dart`, add an extractor next to `_extractBalance`:
+
+```dart
+  /// The remaining credit limit, when the message states one.
+  ///
+  /// Returned separately from the balance so a caller can record it without it
+  /// ever being mistaken for the account's money; see
+  /// [CibPatterns.availableLimitPattern].
+  Money? _extractAvailableLimit(String body) {
+    final match = CibPatterns.availableLimitPattern.firstMatch(body);
+    if (match != null && match.groupCount >= 1) {
+      final amount = _parseAmountString(match.group(1) ?? '');
+      if (amount != null) {
+        return Money.fromMajor(amount, Currency.egp);
+      }
+    }
+    return null;
+  }
+```
+
+And in `_parsePurchase`, capture it and pass it through as metadata:
+
+```dart
+    final merchant = _extractMerchant(body);
+    final cardSuffix = _extractCardSuffix(body);
+    final balance = _extractBalance(body);
+    final availableLimit = _extractAvailableLimit(body);
+
+    return ParsedTransaction(
+      type: TransactionType.purchase,
+      amount: amount,
+      merchantRaw: merchant,
+      transactionDate: message.receivedAt,
+      cardSuffix: cardSuffix,
+      balanceAfter: balance,
+      confidence: _calculateConfidence(amount, merchant, cardSuffix),
+      source: message.source,
+      sourceHash: _generateHash(message, amount),
+      bankId: bankId,
+      metadata: {
+        if (availableLimit != null)
+          'available_limit': availableLimit.minorUnits.toString(),
+      },
+    );
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS, including the pre-existing `Avl Bal: EGP 18,450.00` and `Balance: EGP 8,000.00` expectations.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Read CIB's spelled-out balance, and keep a credit limit out of it"
+```
+
+---
+
+### Task 5: Stop naming imports after the user's own account
+
+The merchant and party patterns stop at the first `on`/`.`/end of line, so on a message with no counterparty they capture the clause describing the user's own side — "your card", "your account ending 5678" — and that string was stored as the merchant.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`merchantPatterns`, `senderPatterns`, `recipientPatterns`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`_extractMerchant`, `_extractTransferParty`, new `_cleanPartyName`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('names a card charge after the merchant', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'Instashop');
+    });
+
+    test('names an incoming transfer after the sender, without the channel', () {
+      final result = parser.parse(_createMessage(_incomingTransfer));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.merchantRaw, 'AHMED ALI');
+    });
+
+    test('never names a transaction after the account it touched', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Refund of EGP 500.00 has been credited to your card',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      // "your card" is the user's own side of the sentence, not a payer.
+      expect((result as ParseSuccess).transaction.merchantRaw, 'Refund');
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "names"`
+Expected: FAIL — the transfer comes back as `"AHMED ALI via InstaPay"` and the refund as `"your card"`.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, replace the three name patterns. `via` becomes a terminator (a channel is not a person), and the leading keyword gets a word boundary so it cannot match inside another word:
+
+```dart
+  // Merchant patterns
+  static final merchantPatterns = [
+    // At MERCHANT NAME
+    RegExp(
+      r"\b(?:at|from|to)\s+([A-Za-z0-9\s\-&'\.]+?)"
+      r"(?:\s+on\b|\s+dated\b|\s+ref\b|\s+via\b|\.|\s*$)",
+      caseSensitive: false,
+    ),
+    // MERCHANT NAME purchase
+    RegExp(r"([A-Za-z0-9\s\-\&\'\.]+?)\s+(?:purchase|payment|transaction)", caseSensitive: false),
+  ];
+```
+
+```dart
+  // Sender/recipient patterns
+  //
+  // "via" terminates a name: "from AHMED ALI via InstaPay" names a person and
+  // the rail the money travelled on, and only the person belongs in the
+  // transaction's name.
+  static final senderPatterns = [
+    RegExp(r'\bfrom\s+([A-Za-z0-9\s\-\.]+?)(?:\s+via\b|\s+to\b|\s+on\b|\.|\s*$)', caseSensitive: false),
+  ];
+
+  static final recipientPatterns = [
+    RegExp(r'\bto\s+([A-Za-z0-9\s\-\.]+?)(?:\s+via\b|\s+on\b|\s+ref\b|\.|\s*$)', caseSensitive: false),
+  ];
+```
+
+In `cib_message_parser.dart`, add the filter and route both extractors through it:
+
+```dart
+  /// Words that mean a captured name is really the user's own account.
+  static const _selfReferentialWords = [
+    'account',
+    'card',
+    'balance',
+    'limit',
+    'wallet',
+  ];
+
+  /// Tidies a captured counterparty name, or rejects it as not being one.
+  ///
+  /// The name patterns end at the first "on"/"via"/full stop, so on a message
+  /// that names no counterparty they capture the clause describing the user's
+  /// own side instead - "your card", "your account ending 5678". Those strings
+  /// were then stored as the merchant, which is how imports came to be listed
+  /// under the name of the account they were paid from.
+  ///
+  /// Returning null rather than the raw capture lets the caller fall through to
+  /// its next pattern, and finally to an honest label for the transaction kind.
+  String? _cleanPartyName(String? raw) {
+    if (raw == null) return null;
+
+    var value = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    value = value.replaceFirst(
+      RegExp(r'^(?:your|my|our|the|a)\s+', caseSensitive: false),
+      '',
+    );
+    if (value.length < 2) return null;
+
+    final lower = value.toLowerCase();
+    if (_selfReferentialWords.any(lower.contains)) return null;
+
+    return value;
+  }
+
+  String? _extractMerchant(String body) {
+    for (final pattern in CibPatterns.merchantPatterns) {
+      final match = pattern.firstMatch(body);
+      if (match != null && match.groupCount >= 1) {
+        final cleaned = _cleanPartyName(match.group(1));
+        if (cleaned != null) return cleaned;
+      }
+    }
+    return null;
+  }
+```
+
+```dart
+  String? _extractTransferParty(String body, {required bool incoming}) {
+    final patterns = incoming
+        ? CibPatterns.senderPatterns
+        : CibPatterns.recipientPatterns;
+
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(body);
+      if (match != null && match.groupCount >= 1) {
+        final cleaned = _cleanPartyName(match.group(1));
+        if (cleaned != null) return cleaned;
+      }
+    }
+    return null;
+  }
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS. The pre-existing test asserting `merchantRaw` is merely `isNotNull` for `at CARREFOUR MAADI` still holds — "CARREFOUR MAADI" survives the filter.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Name an import after its counterparty, never the user's own account"
+```
+
+---
+
+### Task 6: Date the transaction from the message body
+
+Every parse method uses `message.receivedAt`. For a pasted or shared message that is `DateTime.now()`, so a week-old charge lands on today and sorts to the top of the list — even though the body says "on 20/08/26 at 20:40".
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (new `transactionDatePattern`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (all seven parse methods, new `_extractTransactionDate`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('dates the transaction from the message body', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 20, 20, 40));
+    });
+
+    test('dates a transaction with no stated time at midnight', () {
+      final result = parser.parse(_createMessage(_cashWithdrawal));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18));
+    });
+
+    test('falls back to the message timestamp when the body states no date', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card ending 1234 was charged for EGP 100.00 at SHOP',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      // _createMessage stamps every sample with this receivedAt.
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18, 12, 0, 0));
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "dates"`
+Expected: the first two FAIL (both return the `receivedAt` of 2026-08-18 12:00); the fallback test passes already.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, add:
+
+```dart
+  /// The date - and, when present, the time - the bank says the transaction
+  /// happened, e.g. "on 20/08/26  at 20:40". Day first, as CIB Egypt writes it.
+  static final transactionDatePattern = RegExp(
+    r'\bon\s+(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?:\s+at\s+(\d{1,2}):(\d{2}))?',
+    caseSensitive: false,
+  );
+```
+
+In `cib_message_parser.dart`, add next to the other extractors:
+
+```dart
+  /// When the transaction happened, according to the message itself.
+  ///
+  /// [fallback] is the message's own timestamp, which is right for an SMS read
+  /// out of the inbox but is merely "now" for text the user pasted or shared -
+  /// so a body that states its own date is preferred over it.
+  ///
+  /// A reading is rejected, rather than trusted, when it lands more than two
+  /// days after the message carrying it: a bank cannot report a transaction
+  /// before it happens, so such a date is a misparse - most likely a
+  /// month-first date read day-first - and the message timestamp is the safer
+  /// answer. Rollover is rejected for the same reason: DateTime(2026, 2, 31)
+  /// would silently become the 3rd of March.
+  DateTime _extractTransactionDate(String body, DateTime fallback) {
+    final match = CibPatterns.transactionDatePattern.firstMatch(body);
+    if (match == null) return fallback;
+
+    final day = int.tryParse(match.group(1) ?? '');
+    final month = int.tryParse(match.group(2) ?? '');
+    var year = int.tryParse(match.group(3) ?? '');
+    if (day == null || month == null || year == null) return fallback;
+    if (year < 100) year += 2000;
+
+    final hour = int.tryParse(match.group(4) ?? '') ?? 0;
+    final minute = int.tryParse(match.group(5) ?? '') ?? 0;
+    if (hour > 23 || minute > 59) return fallback;
+
+    final parsed = DateTime(year, month, day, hour, minute);
+    if (parsed.month != month || parsed.day != day) return fallback;
+    if (parsed.isAfter(fallback.add(const Duration(days: 2)))) return fallback;
+
+    return parsed;
+  }
+```
+
+Then point every parse method at it. All seven have `final body = message.body;` already in scope, so a mechanical replacement is safe — the assertion is what makes it safe:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+p = Path('lib/application/services/parsing/cib/cib_message_parser.dart')
+s = p.read_text(encoding='utf-8')
+old = 'transactionDate: message.receivedAt,'
+new = 'transactionDate: _extractTransactionDate(body, message.receivedAt),'
+assert s.count(old) == 7, s.count(old)
+p.write_text(s.replace(old, new), encoding='utf-8')
+PY
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart test/integration/message_parsing_test.dart`
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Date an imported transaction from the message, not from the import"
+```
+
+---
+
+### Task 7: Classify "transferred from your account ... to X" as outgoing
+
+CIB puts the account clause between the verb and the recipient, so the `(?:sent|transferred)\s+to` patterns never match and an outgoing transfer is misread — today it lands in the `balanceInquiry` catch-all and is discarded.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (`outgoingTransferPatterns`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`classify` order)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('classifies a transfer out of the account as outgoing', () {
+      expect(
+        parser.classify(_createMessage(_outgoingTransfer)),
+        MessageClassification.outgoingTransfer,
+      );
+    });
+
+    test('parses an outgoing transfer as a transfer to the recipient', () {
+      final result = parser.parse(_createMessage(_outgoingTransfer));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.transfer);
+      expect(tx.amount.majorUnits, closeTo(1000.00, 0.01));
+      expect(tx.merchantRaw, 'MOHAMED');
+    });
+
+    test('still classifies money arriving as an incoming transfer', () {
+      expect(
+        parser.classify(_createMessage(_incomingTransfer)),
+        MessageClassification.incomingTransfer,
+      );
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "transfer"`
+Expected: the two outgoing tests FAIL (`balanceInquiry`, and a `ParseSkipped`).
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, append to `outgoingTransferPatterns`:
+
+```dart
+    // "An amount of EGP 1000.00 has been transferred from your account ending
+    // with#1234 to MOHAMED": the money leaves *from* the user's account, and
+    // the account clause sits between the verb and the recipient, so the pair
+    // cannot be matched as two adjacent words.
+    RegExp(r'transferred\s+from\s+your\s+account[\s\S]*?\bto\b', caseSensitive: false),
+```
+
+In `cib_message_parser.dart`, swap the two transfer checks in `classify` so outgoing is tested first, and say why:
+
+```dart
+    // Outgoing before incoming: the incoming patterns match a bare "credited",
+    // and a message that mentions both directions is describing money leaving.
+    if (_isOutgoingTransfer(body)) return MessageClassification.outgoingTransfer;
+    if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart test/integration/message_parsing_test.dart`
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Recognise a transfer out of the account as outgoing, not a balance"
+```
+
+---
+
+### Task 8: Stop the balance check swallowing unrecognised messages
+
+`_isBalanceInquiry` returns true for any message that says "balance" without the words "debit" or "credit". That made it a catch-all: anything the parser failed to recognise but which quoted a balance — as CIB messages nearly all do — was filed as a non-financial balance notification and dropped without trace.
+
+**Files:**
+- Modify: `lib/application/services/parsing/cib/cib_patterns.dart` (new `transactionVerbPattern`)
+- Modify: `lib/application/services/parsing/cib/cib_message_parser.dart` (`_isBalanceInquiry`)
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the failing tests**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('treats a bare balance notification as a balance inquiry', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: Your available balance is EGP 4500.00 as of 20/08/26',
+        )),
+        MessageClassification.balanceInquiry,
+      );
+    });
+
+    test('leaves an unrecognised money message unknown, not a balance', () {
+      // A wording no pattern covers. It must surface as unrecognised rather
+      // than be quietly filed as a balance notification and dropped.
+      expect(
+        parser.classify(_createMessage(
+          'CIB: EGP 300.00 was settled against your account. Balance: EGP 200.00',
+        )),
+        MessageClassification.unknown,
+      );
+    });
+```
+
+**Step 2: Run the tests to verify they fail**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "balance"`
+Expected: the second FAILS — it currently returns `balanceInquiry`.
+
+**Step 3: Write the implementation**
+
+In `cib_patterns.dart`, add:
+
+```dart
+  /// Any verb that means money actually moved.
+  ///
+  /// Used to keep the balance-inquiry check from acting as a catch-all: a
+  /// message reporting a movement is never a balance notification, however
+  /// prominently it quotes the balance afterwards.
+  static final transactionVerbPattern = RegExp(
+    r'\b(?:charged|debited|credited|withdrawn|withdrawal|transferred|transfer|'
+    r'purchase|deposited|spent|settled|paid)\b',
+    caseSensitive: false,
+  );
+```
+
+In `cib_message_parser.dart`, replace `_isBalanceInquiry`:
+
+```dart
+  /// A message that only reports a balance.
+  ///
+  /// Phrased as "names a balance and no movement" rather than the earlier
+  /// "contains 'balance' but not 'debit'/'credit'". That test made this the
+  /// last-resort bucket for anything the parser could not recognise - and
+  /// because a balance inquiry is non-financial, those messages were skipped
+  /// silently instead of surfacing as an unrecognised format.
+  bool _isBalanceInquiry(String body) {
+    if (!body.contains('balance')) return false;
+    return !CibPatterns.transactionVerbPattern.hasMatch(body);
+  }
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart`
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/parsing/cib/cib_patterns.dart lib/application/services/parsing/cib/cib_message_parser.dart test/unit/application/cib_parser_test.dart
+git commit -m "Stop the balance check silently swallowing unrecognised messages"
+```
+
+---
+
+### Task 9: Show money leaving the account as negative
+
+`Transaction.signedAmount` returns an unsigned amount for `TransactionDirection.transfer`, so an ATM withdrawal and an outgoing transfer both render as `+2,000.00` beside a green income row. Both are stored as a single row against the source account — the destination is at most referenced by `transferToAccountId`, with no counterpart row — so on that account the money is gone.
+
+**Files:**
+- Modify: `lib/domain/entities/transaction.dart:227-238`
+- Test: `test/widget/presentation/widgets/transaction_tile_test.dart`
+
+**Step 1: Write the failing test**
+
+Read the existing tests in `test/widget/presentation/widgets/transaction_tile_test.dart` first and match how they pump a tile; reuse that surrounding pattern rather than the scaffold below if it differs. Add inside its existing top-level `group`:
+
+```dart
+    testWidgets('shows an ATM withdrawal as money leaving', (tester) async {
+      final transaction = TestData.atmWithdrawal(amount: 200000);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TransactionTile(transaction: transaction),
+          ),
+        ),
+      );
+
+      expect(transaction.signedAmount.isNegative, isTrue);
+      expect(find.textContaining('-'), findsWidgets);
+    });
+```
+
+**Step 2: Run the test to verify it fails**
+
+Run: `flutter test test/widget/presentation/widgets/transaction_tile_test.dart --plain-name "money leaving"`
+Expected: FAIL — `signedAmount.isNegative` is false.
+
+**Step 3: Write the implementation**
+
+In `lib/domain/entities/transaction.dart`, replace the `signedAmount` switch:
+
+```dart
+  /// Signed amount: negative for money leaving this account, positive for money
+  /// arriving.
+  Money get signedAmount {
+    switch (transactionType.direction) {
+      case TransactionDirection.outflow:
+        return -amount;
+      case TransactionDirection.inflow:
+        return amount;
+      case TransactionDirection.transfer:
+        // A withdrawal or an outgoing transfer is stored as one row against the
+        // account it left; any destination is only referenced by
+        // transferToAccountId, and no counterpart row exists. Rendering it
+        // unsigned made every withdrawal read as income in the list.
+        return -amount;
+      case TransactionDirection.neutral:
+        return amount;
+    }
+  }
+```
+
+**Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/widget/presentation/widgets/transaction_tile_test.dart test/unit/domain`
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/domain/entities/transaction.dart test/widget/presentation/widgets/transaction_tile_test.dart
+git commit -m "Show a withdrawal or outgoing transfer as money leaving the account"
+```
+
+---
+
+### Task 10: Regression table over the real message set
+
+One test that pins the whole set, so the next wording change shows up as a named failure rather than as a silently skipped message.
+
+**Files:**
+- Test: `test/unit/application/cib_parser_test.dart`
+
+**Step 1: Write the test**
+
+Add inside `group('current CIB message formats', ...)`:
+
+```dart
+    test('classifies every current CIB wording, skipping none', () {
+      final expected = <String, TransactionType>{
+        _ccCharge: TransactionType.purchase,
+        _accountDebit: TransactionType.purchase,
+        _cashWithdrawal: TransactionType.atmWithdrawal,
+        _incomingTransfer: TransactionType.income,
+        _outgoingTransfer: TransactionType.transfer,
+      };
+
+      expected.forEach((body, type) {
+        final result = parser.parse(_createMessage(body));
+        expect(result, isA<ParseSuccess>(), reason: body);
+
+        final tx = (result as ParseSuccess).transaction;
+        expect(tx.type, type, reason: body);
+        // The parser stores an unsigned magnitude; direction carries the sign.
+        expect(tx.amount.isPositive, isTrue, reason: body);
+        // Every one of these names its card or account.
+        expect(tx.cardSuffix, isNotNull, reason: body);
+      });
+    });
+
+    test('gives a card charge an outflow direction', () {
+      final tx = (parser.parse(_createMessage(_ccCharge)) as ParseSuccess)
+          .transaction;
+
+      expect(tx.type.direction, TransactionDirection.outflow);
+    });
+```
+
+`TransactionDirection` is declared in `lib/domain/enums/transaction_type.dart`, which this test file already imports.
+
+**Step 2: Run the test**
+
+Run: `flutter test test/unit/application/cib_parser_test.dart --plain-name "every current CIB wording"`
+Expected: PASS — Tasks 1-9 have made it true.
+
+**Step 3: Run the whole suite and the analyzer**
+
+Run: `flutter test`
+Expected: all tests pass. `test/integration/message_parsing_test.dart`, `test/unit/application/sms_categorization_test.dart` and `test/unit/application/message_ingestion_service_test.dart` are the ones most exposed to these changes — read any failure before touching it, and change a test's expectation only when the new behaviour is the one this plan intends.
+
+Run: `flutter analyze`
+Expected: no new issues.
+
+**Step 4: Commit**
+
+```bash
+git add test/unit/application/cib_parser_test.dart
+git commit -m "Pin the parse of every current CIB wording"
+```
+
+**Step 5: Verify on the device**
+
+Build and install, then re-run the SMS scan against real messages:
+
+```bash
+flutter build apk --release
+```
+
+Check in the app that a card charge now appears as a negative row named after the merchant, an ATM withdrawal as negative, and an incoming transfer as positive under the sender's name.
+
+Already-imported rows are not rewritten by any of this: the source hash covers the message body, so a re-scan will recognise them as duplicates and skip them. Correcting them means deleting those transactions and re-scanning.
