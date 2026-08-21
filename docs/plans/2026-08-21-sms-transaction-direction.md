@@ -236,7 +236,7 @@ In `cib_patterns.dart`, add above the existing `amountPatterns`:
   static final transactionAmountPatterns = [
     RegExp(
       r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|purchase|payment|spent)'
-      r'\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+      r'\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)',
       caseSensitive: false,
     ),
     // "An amount of EGP 5000.00 has been credited ...": the figure precedes the
@@ -247,6 +247,12 @@ In `cib_patterns.dart`, add above the existing `amountPatterns`:
     ),
   ];
 ```
+
+**The currency token is mandatory in the first pattern, and that is load-bearing.** With it optional, the `\s*` separator lets *any* bare digit run adjacent to the verb win. Measured: `card was charged 20/08/26 with EGP 1338.00` yields **20.00** (the day), `Purchase 884321 of EGP 625.40` yields **884321.00** (the reference number), `Cash withdrawal 4471 of EGP 2000.00 from ATM MAADI` yields **4471.00** (the ATM id), and `You have spent 80% of your monthly limit. A purchase of EGP 300.00 was made` yields **80.00**. Requiring `EGP|LE|E£` fixes all four and changes nothing on any of the 17 attested wordings — the five plan samples, the six legacy test messages, the three `amount parsing` messages, and the fee/withdrawal/reversed-fee guards were all verified byte-identical before and after. The accepted consequence: a verb-adjacent figure printed with no currency token no longer matches this pattern and falls through to the generic ones. Every attested CIB message prints `EGP`, and without a currency token the parser could not know the currency anyway.
+
+**Both patterns need a test that fails without them.** The verb pattern needs one where a bare digit run sits next to the verb (`CIB: Purchase 884321 of EGP 625.40 at CARREFOUR` → 625.40). The `amount of` pattern is redundant on every attested sample, because the amount happens to come first; it earns its place only on balance-first ordering, so pin it with `Available balance is EGP 7500.00. An amount of EGP 5000.00 has been credited to your account ending with#1234 from AHMED ALI via InstaPay` → 5000.00, which returns 7500.00 without it. An untested pattern should be deleted, not kept.
+
+Note also that the second of the two tests above (`parses the amount of the real credit-card charge`) is a **characterization test, already green before the change** — `_ccCharge` prints the charge before the limit, so the old code got the right answer by accident. Only the limit-first test fails first. Keep both, but do not mistake the pair for proof that either ordering is covered.
 
 In `cib_message_parser.dart`, replace the loop head of `_extractAmount`:
 
