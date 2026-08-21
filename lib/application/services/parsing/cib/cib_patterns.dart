@@ -197,6 +197,33 @@ abstract class CibPatterns {
     caseSensitive: false,
   );
 
+  /// The date - and, when present, the time - the bank says the transaction
+  /// happened, e.g. "on 20/08/26  at 20:40". Day first, as CIB Egypt writes it.
+  ///
+  /// The "on" is required, and word-bounded, because a date in a CIB message is
+  /// not always the transaction's: "Valid until 31/12/2025" in promotional copy
+  /// and "due on 25/08/26" in an instalment notice both state real dates that
+  /// belong to something else. The preposition is what separates the date the
+  /// bank reports from those - it does not separate them perfectly, and the
+  /// caller (CibMessageParser._extractTransactionDate) carries the guards for
+  /// the readings it lets through.
+  ///
+  /// Both separators are accepted, and the day and month may be one digit,
+  /// because CIB sends "on 19-08-26" and "on 5/3/26" as well as "on 20/08/26".
+  /// The time is optional and separated by "at": a withdrawal notice states its
+  /// date and no time, and requiring the time would have dated it from the
+  /// import instead.
+  ///
+  /// Whether a reading is plausible is deliberately NOT decided here: this
+  /// pattern happily matches "on 31/02/26" and "on 03/15/2025", and the caller
+  /// rejects them. A regex that also had to reject them would be unreadable,
+  /// and the interesting rejections - a rolled-over date, a future date - need
+  /// the message's own timestamp to judge, which a pattern does not have.
+  static final transactionDatePattern = RegExp(
+    r'\bon\s+(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?:\s+at\s+(\d{1,2}):(\d{2}))?',
+    caseSensitive: false,
+  );
+
   /// The party a transaction is named after - "at Instashop", "to TALABAT".
   ///
   /// The capture is lazy and closed by a terminator list, because a merchant

@@ -783,6 +783,61 @@ void main() {
       // balance at all.
       expect(tx.balanceAfter, isNull);
     });
+
+    test('dates the transaction from the message body', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 20, 20, 40));
+    });
+
+    test('dates a transaction with no stated time at midnight', () {
+      final result = parser.parse(_createMessage(_cashWithdrawal));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18));
+    });
+
+    test('falls back to the message timestamp when the body states no date', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card ending 1234 was charged for EGP 100.00 at SHOP',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      // _createMessage stamps every sample with this receivedAt.
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18, 12, 0, 0));
+    });
+
+    // The two guards, one test each. Neither is exercised by the three tests
+    // above: delete the plausibility window or the rollover check and they all
+    // still pass, while a month-first "on 03/15/2025" or a due date the message
+    // states for next week silently becomes the transaction's own date.
+    test('rejects a date the message cannot yet know about', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card ending 1234 was charged for EGP 100.00 at SHOP on '
+        '25/08/26',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18, 12, 0, 0));
+    });
+
+    test('rejects a date that only exists by rolling over into next month', () {
+      final result = parser.parse(_createMessage(
+        'CIB: Your card ending 1234 was charged for EGP 100.00 at SHOP on '
+        '31/02/26',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      // DateTime(2026, 2, 31) is the 3rd of March, a real date the bank never
+      // stated, so the timestamp is the safer answer.
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 18, 12, 0, 0));
+    });
   });
 }
 

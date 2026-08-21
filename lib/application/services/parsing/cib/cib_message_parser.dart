@@ -190,7 +190,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.purchase,
       amount: amount,
       merchantRaw: merchant,
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: _calculateConfidence(amount, merchant, cardSuffix),
@@ -216,7 +216,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.atmWithdrawal,
       amount: amount,
       merchantRaw: 'ATM Withdrawal',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: 0.95,
@@ -238,7 +238,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.income,
       amount: amount,
       merchantRaw: sender ?? 'Transfer Received',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
@@ -259,7 +259,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.transfer,
       amount: amount,
       merchantRaw: recipient ?? 'Transfer Sent',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
@@ -279,7 +279,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.income,
       amount: amount,
       merchantRaw: 'Salary',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       balanceAfter: balance,
       confidence: 0.95,
       source: message.source,
@@ -302,7 +302,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.refund,
       amount: amount,
       merchantRaw: merchant ?? 'Refund',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: 0.90,
@@ -324,7 +324,7 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.bankFee,
       amount: amount,
       merchantRaw: feeType ?? 'Bank Fee',
-      transactionDate: message.receivedAt,
+      transactionDate: _extractTransactionDate(body, message.receivedAt),
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
@@ -467,6 +467,71 @@ class CibMessageParser implements BankMessageParser {
       }
     }
     return null;
+  }
+
+  /// When the transaction happened, according to the message itself.
+  ///
+  /// [fallback] is the message's own timestamp, which is right for an SMS read
+  /// out of the inbox but is merely "now" for text the user pasted or shared -
+  /// so a body that states its own date is preferred over it. Before this, a
+  /// week-old charge pasted in today was dated today and sorted to the top of
+  /// the list, and every one of the sample messages reported the import date
+  /// even where its body said "on 20/08/26 at 20:40".
+  ///
+  /// A reading is rejected, rather than trusted, when it lands more than two
+  /// days after the message carrying it: a bank cannot report a transaction
+  /// before it happens, so such a date is a misparse - most likely a
+  /// month-first date read day-first - and the message timestamp is the safer
+  /// answer. Two days rather than none because a message's own timestamp is not
+  /// exact either: an SMS read out of the inbox in another timezone, or an
+  /// import stamped before the row it carries, would otherwise lose a correct
+  /// date. Measured: "on 20/09/26" and a promotional "on 01/01/2027" fall back
+  /// here, and the boundary is exact - the 23rd is kept against a message
+  /// received on the 21st, the 24th is not.
+  ///
+  /// The window is counted in whole days, not as an instant plus 48 hours, and
+  /// that distinction is not cosmetic: a stated *time* routinely runs later in
+  /// the day than the timestamp it is compared against, so an instant-based
+  /// window rejected the real credit-card sample - "on 20/08/26  at 20:40",
+  /// 2 days and 8 hours after a message stamped 12:00 on the 18th - and dated
+  /// that charge from the import after all, which is the bug this method
+  /// exists to fix. Comparing against the end of the third day keeps it.
+  ///
+  /// Rollover is rejected for the same reason: DateTime(2026, 2, 31) would
+  /// silently become the 3rd of March, so "on 31/02/26" - and "on 32/08/26",
+  /// which the pattern's one-or-two-digit day admits - would each store a real
+  /// date the bank never stated. Comparing the constructed date's own month and
+  /// day back against what was read is what catches both.
+  ///
+  /// A wrong date is worse than a coarse one: it is what the list sorts and
+  /// what the month's spending is grouped by, and unlike a missing merchant it
+  /// looks entirely plausible. Every guard here therefore falls back to the
+  /// timestamp rather than guessing.
+  DateTime _extractTransactionDate(String body, DateTime fallback) {
+    final match = CibPatterns.transactionDatePattern.firstMatch(body);
+    if (match == null) return fallback;
+
+    final day = int.tryParse(match.group(1) ?? '');
+    final month = int.tryParse(match.group(2) ?? '');
+    var year = int.tryParse(match.group(3) ?? '');
+    if (day == null || month == null || year == null) return fallback;
+    if (year < 100) year += 2000;
+
+    final hour = int.tryParse(match.group(4) ?? '') ?? 0;
+    final minute = int.tryParse(match.group(5) ?? '') ?? 0;
+    if (hour > 23 || minute > 59) return fallback;
+
+    final parsed = DateTime(year, month, day, hour, minute);
+    if (parsed.month != month || parsed.day != day) return fallback;
+
+    // The first instant past the window: midnight ending the second day after
+    // the message's own day. Day arithmetic through the DateTime constructor
+    // rather than a Duration, so a window crossing a month or year end still
+    // lands on a real date.
+    final tooLate = DateTime(fallback.year, fallback.month, fallback.day + 3);
+    if (!parsed.isBefore(tooLate)) return fallback;
+
+    return parsed;
   }
 
   String? _extractTransferParty(String body, {required bool incoming}) {
