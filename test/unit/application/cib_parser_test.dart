@@ -303,19 +303,93 @@ void main() {
       expect((result as ParseSuccess).transaction.cardSuffix, '1234');
     });
 
-    // The word boundaries on the suffix nouns, and the sharper half of the
-    // pair: an unanchored "card" matches inside "discard", so this took 1234
-    // from the statement notice and routed the import to whichever account
-    // really ends 1234 - a wrong account, which is worse than the no-suffix
-    // fallback to the default one.
+    // The word boundaries on the suffix nouns. Unanchored, "card" matched
+    // inside "discard" and "ending" inside "pending" and "Spending", so each of
+    // these took the decoy's digits instead of the card's and routed the import
+    // into whichever account really ends in them - a real but wrong account,
+    // which is worse than no suffix at all.
     test('does not take a suffix from the digits inside another word', () {
+      const decoys = [
+        'Please discard 1234 old statements.',
+        'Your request is pending 1234 approval.',
+        'Spending 4500 EGP this month.',
+      ];
+
+      for (final decoy in decoys) {
+        final result = parser.parse(_createMessage(
+          '$decoy Your credit card ending with#7956 was charged for EGP '
+          '1338.00 at Instashop',
+        ));
+
+        expect(result, isA<ParseSuccess>(), reason: decoy);
+        expect((result as ParseSuccess).transaction.cardSuffix, '7956',
+            reason: decoy);
+      }
+    });
+
+    // A whole account number is not a suffix. The account nouns made this
+    // reachable: "a/c 100012345678" took its first four digits, 1000, and sent
+    // the import to whatever account really ends 1000. Reading nothing is the
+    // correct answer, and the parse must still succeed - the transaction is
+    // real, only its account is unknown.
+    test('takes no suffix from a full account number', () {
       final result = parser.parse(_createMessage(
-        'Please discard 1234 old statements. Your credit card ending with#7956 '
-        'was charged for EGP 1338.00 at Instashop',
+        'Your A/C 100012345678 was debited with EGP 250.00 at TALABAT',
       ));
 
       expect(result, isA<ParseSuccess>());
-      expect((result as ParseSuccess).transaction.cardSuffix, '7956');
+      expect((result as ParseSuccess).transaction.cardSuffix, isNull);
+    });
+
+    // The word boundary that fixed "discard" cut off the compound card nouns
+    // with it, and "Mastercard" is ordinary CIB wording - so this wording, a
+    // purchase before the boundary existed, silently became unknown.
+    test('classifies a charge to a branded compound card noun', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your Mastercard was charged EGP 1338.00 at Instashop',
+        )),
+        MessageClassification.purchase,
+      );
+    });
+
+    // The two patterns must agree about one message: this classified as a
+    // purchase through the brand list while yielding no suffix at all, because
+    // only the purchase pattern knew the brands. Asserting both together is what
+    // pins the agreement.
+    test('classifies a branded card debit and reads its suffix', () {
+      final result = parser.parse(_createMessage(
+        'Your mastercard xxxx1234 was debited EGP 100.00 at Shop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.cardSuffix, '1234');
+    });
+
+    // The preposition-less "xxxx" spelling reaches no other pattern: without a
+    // "for"/"with" the auxiliary-verb rule cannot carry it, so the card entry is
+    // the only thing standing between this and unknown.
+    test('classifies a preposition-less xxxx debit as a purchase', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your card xxxx1234 was debited EGP 100.00 at Shop',
+        )),
+        MessageClassification.purchase,
+      );
+    });
+
+    // Pins the word boundary on the purchase entry. The invariant that matters
+    // is that it is not a purchase - unanchored, "card" matched inside
+    // "discard" and booked a statement notice as a charge.
+    test('does not book a statement notice mentioning "discard"', () {
+      expect(
+        parser.classify(_createMessage(
+          'Please discard charged statements from last month',
+        )),
+        isNot(MessageClassification.purchase),
+      );
     });
 
     test('still classifies a fee as a fee, not a purchase', () {

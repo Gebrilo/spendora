@@ -20,17 +20,46 @@ abstract class CibPatterns {
   /// 1234" keep their digits when the noun is one this list does not know. This
   /// suffix is what picks the account an import lands in.
   ///
+  /// The card brands are spelled out here as well as in [purchasePatterns] so
+  /// that the two agree about the same message: without them "mastercard
+  /// xxxx1234 was debited" classified as a purchase while yielding no suffix at
+  /// all, which is the same one-pattern-reads-it-the-other-does-not asymmetry
+  /// this pattern was widened to remove.
+  ///
+  /// The alternation must keep exactly ONE capture group - a caller contract,
+  /// not a style choice: _extractCardSuffix reads `match.group(1)` and nothing
+  /// else, so splitting the arms into a group each compiles, reads fine, and
+  /// silently returns null for whichever arm ended up second.
+  ///
   /// Every noun carries a word boundary, and the bare "ending" carries its own,
   /// because without them a noun matched inside a longer word and returned a
   /// number belonging to something else: "please discard 1234 old statements"
   /// read 1234 out of the "card" in "discard", and "pending 1234 approval" and
   /// "spending 4500 EGP this month" read their figures out of the "ending" in
-  /// "pending" and "Spending". A wrong suffix is worse than none - it routes the
-  /// import into a real but wrong account, where no suffix at all just falls
-  /// back to the default one.
+  /// "pending" and "Spending".
+  ///
+  /// The captured digits are closed on the right by a not-a-digit guard, and the
+  /// preposition is bound to the qualifier that licenses it, because the account
+  /// nouns above made three further misreads reachable: "a/c 100012345678" and
+  /// "account no. 12345678901" took the *first* four digits of a whole account
+  /// number as the suffix, giving 1000 and 1234, and "account with 4500 points
+  /// was credited" took a points balance through a "with" that no
+  /// "ending"/"number" preceded. A wrong suffix is worse than none - it routes
+  /// the import into a real but wrong account, where no suffix at all falls back
+  /// to the first bank account.
+  ///
+  /// Two reads are known and deliberately left open. "card ending in 2026
+  /// expires soon" yields 2026, an expiry year, because the bare "ending" arm
+  /// legitimately matches it; closing it means dropping "in" from that arm,
+  /// which would cost "atm ending in 1234", a worse trade. It costs nothing
+  /// today because that wording classifies as unknown and so never reaches
+  /// _extractCardSuffix. And "card 1234 5678 9012 3456" yields 1234, because the
+  /// separator run includes spaces and so may stop between digit groups - a full
+  /// card number reads as its own first group. Both predate the account nouns.
   static final cardSuffixPattern = RegExp(
-    r'(?:\b(?:card|account|acct|a/c)\s*(?:ending|number|no\.?)?|\bending)'
-    r'\s*(?:with|in)?\s*[#*x\s]*(\d{4})',
+    r'(?:(?:\b(?:master|visa|debit|credit)?card|\b(?:account|acct|a/c))'
+    r'\s*(?:(?:ending|number|no\.?)\s*(?:with|in)?)?|\bending\s*(?:with|in)?)'
+    r'\s*[#*x\s]*(\d{4})(?!\d)',
     caseSensitive: false,
   );
 
@@ -170,22 +199,28 @@ abstract class CibPatterns {
     RegExp(r'spent\s+(?:at|on)', caseSensitive: false),
     RegExp(r'debited?\s+(?:for|at)', caseSensitive: false),
     // "card charged", "card was charged", "card ending 1234 was charged",
-    // "card ending with#7956 was charged", "card xxxx1234 was debited". The
-    // card number and auxiliary verb sit between "card" and the verb in real
-    // CIB messages, so both are matched optionally rather than assuming the two
-    // words are adjacent.
+    // "card ending with#7956 was charged", "card xxxx1234 was debited",
+    // "Mastercard was charged". The card number and auxiliary verb sit between
+    // "card" and the verb in real CIB messages, so both are matched optionally
+    // rather than assuming the two words are adjacent.
     //
-    // The card clause deliberately mirrors [cardSuffixPattern] rather than
-    // spelling out its own idea of how a card is named, because this one had
-    // drifted into two failures the suffix pattern never had. It required the
-    // separator to be spaces or asterisks, so "ending with#7956 was charged" -
-    // CIB's current wording, whenever it omits the preposition the
-    // auxiliary-verb pattern below needs - reached no pattern at all and
-    // classified as unknown. And it required the literal word "ending", so
-    // "card xxxx1234 was debited" never matched either. Keeping the two in step
-    // is what stops a third spelling from being read by one and not the other.
+    // The separator is spelled the same way as in [cardSuffixPattern] - a run of
+    // #, *, x and spaces - because this entry had required spaces or asterisks,
+    // so "ending with#7956 was charged", CIB's current wording whenever it omits
+    // the preposition the auxiliary-verb pattern below needs, reached no pattern
+    // at all and classified as unknown; and it had required the literal word
+    // "ending", so "card xxxx1234 was debited" never matched either. Only the
+    // separator and the brands mirror that pattern: the suffix one also accepts
+    // "account", "acct", "a/c" and a bare "ending", which name no card and so
+    // have no place in a purchase test. The two are not interchangeable.
+    //
+    // The brands are enumerated rather than matched as a general \w*card,
+    // because the leading \b - which is what keeps "please discard charged
+    // statements" from booking a purchase - also cut off every compound noun,
+    // and "Your Mastercard was charged" is ordinary CIB wording. A general
+    // \w*card would re-admit "discard".
     RegExp(
-      r'\bcard\s*(?:ending|number|no\.?)?\s*(?:with|in)?\s*[#*x\s]*(?:\d{2,4}\s+)?'
+      r'\b(?:master|visa|debit|credit)?card\s*(?:ending|number|no\.?)?\s*(?:with|in)?\s*[#*x\s]*(?:\d{2,4}\s+)?'
       r'(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
       caseSensitive: false,
     ),
