@@ -9,8 +9,28 @@ abstract class CibPatterns {
     caseSensitive: false,
   );
 
+  /// The last four digits of the card or account a message is about.
+  ///
+  /// CIB writes this as "card ending with#7956", "account ending with#1234",
+  /// "card ending 1234" and "card xxxx1234". The separator is therefore matched
+  /// as a run of #, *, x and spaces rather than assumed to be any one of them.
+  /// The nouns are deliberately several - "account", "acct" and "a/c" alongside
+  /// "card", because a debit notification names the account rather than the
+  /// card - plus a bare "ending", so that "visa ending 1234" and "atm ending
+  /// 1234" keep their digits when the noun is one this list does not know. This
+  /// suffix is what picks the account an import lands in.
+  ///
+  /// Every noun carries a word boundary, and the bare "ending" carries its own,
+  /// because without them a noun matched inside a longer word and returned a
+  /// number belonging to something else: "please discard 1234 old statements"
+  /// read 1234 out of the "card" in "discard", and "pending 1234 approval" and
+  /// "spending 4500 EGP this month" read their figures out of the "ending" in
+  /// "pending" and "Spending". A wrong suffix is worse than none - it routes the
+  /// import into a real but wrong account, where no suffix at all just falls
+  /// back to the default one.
   static final cardSuffixPattern = RegExp(
-    r'(?:card|ending|xxxx)\s*[*x]*(\d{4})',
+    r'(?:\b(?:card|account|acct|a/c)\s*(?:ending|number|no\.?)?|\bending)'
+    r'\s*(?:with|in)?\s*[#*x\s]*(\d{4})',
     caseSensitive: false,
   );
 
@@ -132,12 +152,24 @@ abstract class CibPatterns {
     RegExp(r'payment\s+(?:of|to)', caseSensitive: false),
     RegExp(r'spent\s+(?:at|on)', caseSensitive: false),
     RegExp(r'debited?\s+(?:for|at)', caseSensitive: false),
-    // "card charged", "card was charged", "card ending 1234 was charged".
-    // The card number and auxiliary verb sit between "card" and the verb in
-    // real CIB messages, so both are matched optionally rather than assuming
-    // the two words are adjacent.
+    // "card charged", "card was charged", "card ending 1234 was charged",
+    // "card ending with#7956 was charged", "card xxxx1234 was debited". The
+    // card number and auxiliary verb sit between "card" and the verb in real
+    // CIB messages, so both are matched optionally rather than assuming the two
+    // words are adjacent.
+    //
+    // The card clause deliberately mirrors [cardSuffixPattern] rather than
+    // spelling out its own idea of how a card is named, because this one had
+    // drifted into two failures the suffix pattern never had. It required the
+    // separator to be spaces or asterisks, so "ending with#7956 was charged" -
+    // CIB's current wording, whenever it omits the preposition the
+    // auxiliary-verb pattern below needs - reached no pattern at all and
+    // classified as unknown. And it required the literal word "ending", so
+    // "card xxxx1234 was debited" never matched either. Keeping the two in step
+    // is what stops a third spelling from being read by one and not the other.
     RegExp(
-      r'card\s+(?:ending\s*\**\s*\d{2,4}\s+)?(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
+      r'\bcard\s*(?:ending|number|no\.?)?\s*(?:with|in)?\s*[#*x\s]*(?:\d{2,4}\s+)?'
+      r'(?:was\s+|is\s+|has\s+been\s+)?(?:used|charged|debited)',
       caseSensitive: false,
     ),
     // "was charged for EGP 1338.00", "was debited with EGP 250.00" - CIB's

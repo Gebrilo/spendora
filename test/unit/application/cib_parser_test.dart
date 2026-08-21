@@ -261,6 +261,63 @@ void main() {
       );
     });
 
+    // The auxiliary-verb pattern carries the charge wording only when it keeps
+    // its preposition. Drop the "for"/"with" and the card pattern is the only
+    // one left that can reach the message - and it could not cross the "with#"
+    // separator, so this classified as unknown.
+    test('classifies a charge with no preposition through the same separator',
+        () {
+      expect(
+        parser.classify(_createMessage(
+          'Your credit card ending with#7956 was charged EGP 1338.00 at Instashop',
+        )),
+        MessageClassification.purchase,
+      );
+    });
+
+    // The suffix is what picks the account an import lands in, so losing it
+    // sends every current-format import to whichever bank account comes first.
+    test('reads the card suffix from "ending with#7956"', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '7956');
+    });
+
+    test('reads the account suffix from "account ending with#1234"', () {
+      final result = parser.parse(_createMessage(_accountDebit));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '1234');
+    });
+
+    // A debit notification names the account, and abbreviates it - so "a/c"
+    // and "acct" are nouns in their own right, not spellings of "account" a
+    // reader can leave out.
+    test('reads the suffix from an abbreviated "a/c xxxx1234"', () {
+      final result = parser.parse(_createMessage(
+        'Your a/c xxxx1234 was debited with EGP 250.00 at TALABAT',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '1234');
+    });
+
+    // The word boundaries on the suffix nouns, and the sharper half of the
+    // pair: an unanchored "card" matches inside "discard", so this took 1234
+    // from the statement notice and routed the import to whichever account
+    // really ends 1234 - a wrong account, which is worse than the no-suffix
+    // fallback to the default one.
+    test('does not take a suffix from the digits inside another word', () {
+      final result = parser.parse(_createMessage(
+        'Please discard 1234 old statements. Your credit card ending with#7956 '
+        'was charged for EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.cardSuffix, '7956');
+    });
+
     test('still classifies a fee as a fee, not a purchase', () {
       expect(
         parser.classify(
