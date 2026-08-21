@@ -180,6 +180,24 @@ void main() {
       expect(find.textContaining('Unknown'), findsNothing);
     });
 
+    // Measured before this test existed: an ATM withdrawal of EGP 2000 rendered
+    // as "+2,000.00" in the same green as an income row, because
+    // TransactionDirection.transfer returned the amount unsigned. Both a
+    // withdrawal and an outgoing transfer are stored as a single row against
+    // the account the money left, so on that account it is gone.
+    testWidgets('shows an ATM withdrawal as money leaving', (tester) async {
+      final transaction = TestData.atmWithdrawal(amount: 200000);
+
+      await tester.pumpWidget(
+        wrapWithMaterial(
+          TransactionTile(transaction: transaction),
+        ),
+      );
+
+      expect(transaction.signedAmount.isNegative, isTrue);
+      expect(find.textContaining('-'), findsWidgets);
+    });
+
     testWidgets('shows transaction type in subtitle', (tester) async {
       final transaction = TestData.transaction(
         type: TransactionType.purchase,

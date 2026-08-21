@@ -223,7 +223,8 @@ class Transaction extends Equatable {
   /// Merchant name for display (normalized or raw)
   String get displayMerchant => merchantNormalized ?? merchantRaw ?? transactionType.displayName;
 
-  /// Signed amount (negative for outflows, positive for inflows)
+  /// Signed amount: negative for money leaving this account, positive for money
+  /// arriving.
   Money get signedAmount {
     switch (transactionType.direction) {
       case TransactionDirection.outflow:
@@ -231,6 +232,11 @@ class Transaction extends Equatable {
       case TransactionDirection.inflow:
         return amount;
       case TransactionDirection.transfer:
+        // A withdrawal or an outgoing transfer is stored as one row against the
+        // account it left; any destination is only referenced by
+        // transferToAccountId, and no counterpart row exists. Rendering it
+        // unsigned made every withdrawal read as income in the list.
+        return -amount;
       case TransactionDirection.neutral:
         return amount;
     }
