@@ -838,6 +838,46 @@ void main() {
       expect((result as ParseSuccess).transaction.transactionDate,
           DateTime(2026, 8, 18, 12, 0, 0));
     });
+
+    test('classifies a transfer out of the account as outgoing', () {
+      expect(
+        parser.classify(_createMessage(_outgoingTransfer)),
+        MessageClassification.outgoingTransfer,
+      );
+    });
+
+    test('parses an outgoing transfer as a transfer to the recipient', () {
+      final result = parser.parse(_createMessage(_outgoingTransfer));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.transfer);
+      expect(tx.amount.majorUnits, closeTo(1000.00, 0.01));
+      expect(tx.merchantRaw, 'MOHAMED');
+    });
+
+    test('still classifies money arriving as an incoming transfer', () {
+      expect(
+        parser.classify(_createMessage(_incomingTransfer)),
+        MessageClassification.incomingTransfer,
+      );
+    });
+
+    // Testing outgoing before incoming exposed CIB's marketing tail: a bare
+    // "transfer to" mid-sentence is an instruction, not an event, and it is
+    // appended to messages about money *arriving*. Measured before the
+    // clause-initial anchor in outgoingTransferPatterns, this row classified as
+    // outgoingTransfer and booked a EGP 5000 credit as a EGP 5000 debit.
+    test('keeps money arriving incoming despite a transfer instruction', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: An amount of EGP 5000.00 has been credited to your account '
+          'ending with#1234 from AHMED ALI via InstaPay on 17/08/26. You may '
+          'now transfer to your beneficiaries via the CIB app',
+        )),
+        MessageClassification.incomingTransfer,
+      );
+    });
   });
 }
 

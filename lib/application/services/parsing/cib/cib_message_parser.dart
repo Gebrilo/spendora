@@ -71,8 +71,10 @@ class CibMessageParser implements BankMessageParser {
     if (_isRefund(body)) return MessageClassification.refund;
     if (_isFee(body)) return MessageClassification.fee;
     if (_isPurchase(body)) return MessageClassification.purchase;
-    if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
+    // Outgoing before incoming: the incoming patterns match a bare "credited",
+    // and a message that mentions both directions is describing money leaving.
     if (_isOutgoingTransfer(body)) return MessageClassification.outgoingTransfer;
+    if (_isIncomingTransfer(body)) return MessageClassification.incomingTransfer;
     if (_isBalanceInquiry(body)) return MessageClassification.balanceInquiry;
 
     return MessageClassification.unknown;

@@ -346,9 +346,50 @@ abstract class CibPatterns {
 
   // Outgoing transfer patterns
   static final outgoingTransferPatterns = [
-    RegExp(r'transfer\s+(?:to|sent)', caseSensitive: false),
+    // A bare "Transfer to MOHAMED ..." heading its own clause: a label-style
+    // notification, where the noun IS the event.
+    //
+    // The clause-initial requirement is what stops the same two words being
+    // read as an instruction. Mid-sentence, a bare "transfer to" is a verb
+    // governed by something else - almost always a modal in CIB's marketing
+    // tail, "You may now transfer to your beneficiaries via the CIB app" - and
+    // that tail is appended to messages about money *arriving*. Measured: with
+    // the outgoing check moved above the incoming one (see
+    // CibMessageParser.classify), the real incoming-transfer wording carrying
+    // that tail classified as outgoingTransfer, booking a EGP 5000 credit as a
+    // EGP 5000 debit. The same tail turned a deposit into a transfer out.
+    //
+    // Anchoring on the clause rather than blacklisting modals is deliberate: it
+    // costs nothing on the label wording, and it holds for instructions this
+    // list has never seen - "you may securely transfer to", "learn how to
+    // transfer to" - where a word list would need extending each time. The
+    // residual is marketing copy that puts the instruction in its own sentence
+    // ("... . Transfer to your beneficiaries now!"), which stays outgoing here
+    // and is caught, if at all, by promotionalPatterns.
+    RegExp(r'(?:^|[.!?:;\n]\s*)transfer\s+(?:to|sent)', caseSensitive: false),
     RegExp(r'outgoing\s+transfer', caseSensitive: false),
     RegExp(r'(?:sent|transferred)\s+to', caseSensitive: false),
+    // "An amount of EGP 1000.00 has been transferred from your account ending
+    // with#1234 to MOHAMED": the money leaves *from* the user's account, and
+    // the account clause sits between the verb and the recipient, so the pair
+    // cannot be matched as two adjacent words. Without this the wording matched
+    // no transfer pattern at all, fell into the balance-inquiry catch-all
+    // because it quotes a balance, and was discarded as non-financial - a
+    // transfer out that never appeared in the app.
+    //
+    // "from your account" is the whole discrimination, and it is what keeps the
+    // incoming wording out: CIB writes an arriving transfer as "transferred
+    // from AHMED ALI to your account", the same verb with the possessive on the
+    // other side. Matching a bare "transferred from" would read every incoming
+    // transfer as money leaving - an inflow booked as an outflow, the bug class
+    // this plan exists to close.
+    //
+    // [\s\S]*? spans the account clause lazily rather than \s\S-free character
+    // classes, because what sits between the account and the recipient is
+    // open-ended - "ending with#1234", a date, a reference - and the recipient
+    // is only ever found by looking for the "to" that introduces it.
+    RegExp(r'transferred\s+from\s+your\s+account[\s\S]*?\bto\b',
+        caseSensitive: false),
   ];
 
   // Salary patterns
