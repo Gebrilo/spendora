@@ -290,7 +290,12 @@ class Money extends Equatable implements Comparable<Money> {
     if (isWhole) {
       final major = minorUnits ~/ currency.minorUnitDivisor;
       final symbol = showSymbol ? '${currency.symbol} ' : '';
-      return '$symbol${_formatWithThousands(major.abs(), ',')}';
+      // The sign is carried explicitly because the digits are formatted from
+      // the absolute value: without it a whole negative amount printed as a
+      // positive one, while a fractional negative kept its minus via format()
+      // below - an inconsistency that reads as a rendering glitch.
+      final sign = minorUnits < 0 ? '-' : '';
+      return '$symbol$sign${_formatWithThousands(major.abs(), ',')}';
     }
     return format(showSymbol: showSymbol);
   }

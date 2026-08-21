@@ -311,6 +311,21 @@ void main() {
         expect(money.formatCompact(), 'E£ 1,000.50');
       });
 
+      // formatCompact formats its digits from the absolute value, so a whole
+      // negative amount printed as "E£ 1,000" - a positive - while a
+      // fractional negative kept its minus by delegating to format(). These two
+      // sit side by side because the pair is the bug: either one alone looks
+      // like a rounding choice rather than a dropped sign.
+      test('formatCompact keeps the sign on a whole negative', () {
+        final money = Money.egpMajor(-1000);
+        expect(money.formatCompact(), 'E£ -1,000');
+      });
+
+      test('formatCompact keeps the sign on a fractional negative', () {
+        final money = Money.egp(-100050);
+        expect(money.formatCompact(), 'E£ -1,000.50');
+      });
+
       test('formatAccessible produces readable string', () {
         final money = Money.egp(62540);
         expect(money.formatAccessible(), '625.4 EGP');
