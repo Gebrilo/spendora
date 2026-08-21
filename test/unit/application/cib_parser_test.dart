@@ -314,6 +314,206 @@ void main() {
         MessageClassification.unknown,
       );
     });
+
+    test('takes the charged amount, not the available limit', () {
+      // Limit-first ordering: a guard, so the amount is chosen by what the
+      // sentence says happened rather than by which number comes first.
+      final result = parser.parse(_createMessage(
+        'Card available limit is EGP 77276.86. Your credit card ending '
+        'with#7956 was charged for EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    // The verb-anchored pattern requires the EGP token precisely so a bare
+    // digit run next to the verb - a reference number here, but a date, a time
+    // or a percentage elsewhere - cannot be read as the amount.
+    test('does not read a reference number as the amount', () {
+      final result =
+          parser.parse(_createMessage('CIB: Purchase 884321 of EGP 625.40 at CARREFOUR'));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(625.40, 0.01));
+    });
+
+    // Balance-first ordering is what the second verb-anchored pattern is for:
+    // the figure precedes its verb, so nothing anchored on the verb can reach
+    // it, and the generic patterns would take the balance printed first.
+    test('takes the transferred amount, not a balance printed before it', () {
+      final result = parser.parse(_createMessage(
+        'Available balance is EGP 7500.00. An amount of EGP 5000.00 has been '
+        'credited to your account ending with#1234 from AHMED ALI via InstaPay',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(5000.00, 0.01));
+    });
+
+    // A message may print its amount before its verb, and the forward-looking
+    // pattern cannot reach backwards - so it anchors on the next verb that does
+    // have a figure beside it, in a different sentence, and reports that. Here
+    // that turned a EGP 1000 instalment into the EGP 12000 purchase it was
+    // taken against.
+    test('takes the instalment amount, not the purchase behind it', () {
+      final result = parser.parse(_createMessage(
+        'An instalment of EGP 1000.00 was debited with your account ending '
+        'with#1234 for your purchase of EGP 12000.00 at B.TECH. Available '
+        'balance is EGP 5000.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1000.00, 0.01));
+    });
+
+    // "You have spent X of your monthly limit" is a running total, not a
+    // transaction, which is why "spent" is not one of the anchoring verbs.
+    test('takes the charged amount, not a cumulative spend against a limit',
+        () {
+      final result = parser.parse(_createMessage(
+        'EGP 1338.00 has been charged for your credit card ending with#7956 '
+        'at Instashop. You have spent EGP 20000.00 of your monthly limit.',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    // The classifier already recognised these wordings while the extractor
+    // could not read their figures, so the amount fell through to the generic
+    // patterns and became whichever number came first - the balance.
+    test('reads a fee settled after the balance is printed', () {
+      final result = parser.parse(_createMessage(
+        'Your available balance is EGP 200.00. A service fee of EGP 300.00 '
+        'was settled from your account ending with#1234',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(300.00, 0.01));
+    });
+
+    test('reads a fee deducted after the balance is printed', () {
+      final result = parser.parse(_createMessage(
+        'Your available balance is EGP 4150.00. An annual fee of EGP 350.00 '
+        'was deducted from your account ending with#1234',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(350.00, 0.01));
+    });
+
+    // Reward points are not money. Requiring the currency token after
+    // "amount of" is what keeps this from booking a phantom EGP 500 inflow -
+    // the same invariant as the declined-transaction guard above: inventing an
+    // amount is worse than extracting none.
+    test('does not read reward points as an amount', () {
+      final result = parser.parse(_createMessage(
+        'An amount of 500 reward points has been credited to your loyalty '
+        'account',
+      ));
+
+      expect(result, isA<ParseSkipped>());
+    });
+
+    // "is"/"are" describe a standing arrangement rather than an event, which is
+    // why the reverse pattern admits only past and perfect auxiliaries. This
+    // booked the recurring EGP 15.00 SMS fee as the purchase.
+    test('reads the charge, not a fee charged habitually beside it', () {
+      final result = parser.parse(_createMessage(
+        'EGP 15.00 is charged monthly for SMS alerts. Your card was charged '
+        'for EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    // "spent EGP X at MERCHANT" is an event - the one "spent" wording that
+    // names a transaction - so it gets a pattern of its own, and needs one:
+    // the figure trails the credit limit, so the generic patterns take the
+    // limit.
+    test('reads a spend event printed after the credit limit', () {
+      final result = parser.parse(_createMessage(
+        'Card available limit is EGP 77276.86. Your credit card was used, you '
+        'spent EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    // The running total is quoted ahead of the real charge here, so a pattern
+    // matching bare "spent" reports EGP 20000.00 instead of what happened.
+    // Two things prevent that - the spend-event rule requires a trailing
+    // "at"/"on", and it sits below the forward pattern - and measured, either
+    // alone is enough for this message: it only misreads if both are dropped.
+    // The pair is pinned here because the cheap-looking simplification is to
+    // drop one.
+    test('ignores a spend-to-date quoted before the charge', () {
+      final result = parser.parse(_createMessage(
+        'You have spent EGP 20000.00 of your monthly limit. Your credit card '
+        'ending with#7956 was charged for EGP 1338.00 at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(1338.00, 0.01));
+    });
+
+    // Guard for the verbs the forward pattern gained - deposited, refunded,
+    // reversed, settled, deducted, paid. This wording puts the verb ahead of
+    // its figure, so only the forward pattern reaches it; drop "refunded" from
+    // that alternation and the amount becomes the balance, EGP 5000.00.
+    test('reads a refund whose verb precedes its figure', () {
+      final result = parser.parse(_createMessage(
+        'Available balance is EGP 5000.00. Your card ending 1234 was refunded '
+        'EGP 500.00 by CARREFOUR',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(500.00, 0.01));
+    });
+
+    // CHARACTERIZATION, NOT A GUARD. The asserted value is the bug: none of the
+    // verb-anchored patterns can read a figure printed before its currency
+    // token ("charged for 1338.00 EGP"), so this falls through to the generic
+    // patterns and returns the credit limit - the exact failure the first test
+    // in this group prevents for the token-first spelling. Asserted so the
+    // remaining cost is visible in the suite and a future fix has somewhere to
+    // land; when that fix arrives, change this to expect 1338.00.
+    test('documents the figure-before-currency gap', () {
+      final result = parser.parse(_createMessage(
+        'Card available limit is EGP 77276.86. Your credit card was charged '
+        'for 1338.00 EGP at Instashop',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.amount.majorUnits,
+          closeTo(77276.86, 0.01));
+    });
+
+    // Pins the user's verbatim message. Not the guard for verb anchoring: this
+    // was already green beforehand, because the charge happens to be the first
+    // figure in the text.
+    test('parses the amount of the real credit-card charge', () {
+      final result = parser.parse(_createMessage(_ccCharge));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.amount.majorUnits, closeTo(1338.00, 0.01));
+    });
   });
 }
 

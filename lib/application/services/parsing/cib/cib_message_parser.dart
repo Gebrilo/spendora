@@ -330,8 +330,9 @@ class CibMessageParser implements BankMessageParser {
 
   // Extraction helpers
   Money? _extractAmount(String body) {
-    // Try various amount patterns
-    for (final pattern in CibPatterns.amountPatterns) {
+    // Verb-anchored patterns first, generic ones as a fallback: see
+    // CibPatterns.transactionAmountPatterns for why the order matters.
+    for (final pattern in CibPatterns.orderedAmountPatterns) {
       final match = pattern.firstMatch(body);
       if (match != null) {
         final amountStr = match.group(1);
@@ -350,10 +351,15 @@ class CibMessageParser implements BankMessageParser {
     // Remove currency symbols, commas, spaces
     var cleaned = str
         .replaceAll(RegExp(r'[EGP£LE,\s]', caseSensitive: false), '')
-        .replaceAll('٫', '.')  // Arabic decimal
+        .replaceAll('٫', '.')  // Arabic decimal separator - unreachable, see below
         .trim();
 
-    // Handle Arabic numerals
+    // Arabic-Indic digits are NOT supported, despite this conversion. Every
+    // amount pattern in CibPatterns captures with [0-9,], which is ASCII-only,
+    // so an Arabic-digit amount is never captured in the first place and
+    // neither this call nor the '٫' replacement above can ever fire. Widening
+    // the capture classes is what a real fix needs; the digit mapping itself
+    // already exists, done correctly, in AmountFormatter._asciiFor.
     cleaned = _convertArabicNumerals(cleaned);
 
     return double.tryParse(cleaned);
