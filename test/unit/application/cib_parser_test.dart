@@ -943,6 +943,21 @@ void main() {
       expect(parser.classify(message), isNot(MessageClassification.purchase));
       expect(parser.parse(message), isA<ParseSkipped>());
     });
+
+    // The same guard against the preposition the bank actually varies. CIB
+    // sends monthly spending summaries, and while the entry accepted "on" as
+    // well as "at" this row booked a EGP 5000 purchase that never happened -
+    // as did "spent EGP 20000.00 on your monthly limit", the same running total
+    // one preposition away from the row above.
+    test('never books a monthly spending summary as a purchase', () {
+      final message = _createMessage(
+        'CIB: You have spent EGP 5000.00 on shopping this month. Available '
+        'balance is EGP 4500.00',
+      );
+
+      expect(parser.classify(message), isNot(MessageClassification.purchase));
+      expect(parser.parse(message), isA<ParseSkipped>());
+    });
   });
 }
 

@@ -375,10 +375,26 @@ abstract class CibPatterns {
     // spend *event* from the running total CIB reports against a credit limit
     // ("you have spent EGP 20000.00 of your monthly limit"), which must not
     // become a transaction - the same distinction transactionAmountPatterns
-    // draws for the amount, and the reason the trailing "at"/"on" is required
+    // draws for the amount, and the reason a trailing preposition is required
     // here too.
+    //
+    // That preposition is "at" and ONLY "at" - do not re-add "on". CIB sends
+    // monthly spending summaries, and every phantom purchase measured came in
+    // through "on": "you have spent EGP 5000.00 on shopping this month" booked
+    // EGP 5000 that was never charged, "on your monthly limit" booked EGP 20000
+    // - the same running total the "of" wording above correctly rejects, one
+    // preposition away - and "spent EGP 300.00 on 19/08/26" booked a purchase
+    // with no merchant at all. Dropping "on" closed all three and cost neither
+    // real spend event ("at CARREFOUR", "at M&S HOME on 19/08/26").
+    //
+    // The cost, accepted deliberately: if CIB ever writes "spent EGP 300.00 on
+    // TALABAT" for an online merchant, that charge is missed. Inventing a
+    // charge is worse than missing one - a phantom EGP 5000 purchase corrupts
+    // the month's totals and eats an envelope's budget, where a missed one
+    // leaves the user where they already are. "at" is the standard merchant
+    // preposition, and nothing measured suggests CIB uses "on" for a place.
     RegExp(
-      r'spent\s+(?:EGP|LE|E£)\s*[0-9,]+\.?\d*\s+(?:at|on)\b',
+      r'spent\s+(?:EGP|LE|E£)\s*[0-9,]+\.?\d*\s+at\b',
       caseSensitive: false,
     ),
   ];
