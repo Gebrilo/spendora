@@ -879,6 +879,56 @@ void main() {
       );
     });
 
+    // The mirror of the outgoing pattern. CIB writes an arriving transfer with
+    // the same verb and the possessive on the other side, and the incoming
+    // patterns need "transfer from" as two adjacent words - so this wording
+    // matched neither, and real money arriving was never imported.
+    test('classifies money arriving as an incoming transfer', () {
+      final message = _createMessage(
+        'CIB: EGP 2000.00 was transferred from AHMED ALI to your account '
+        'ending with#1234 on 17/08/26. Available balance is EGP 9000.00',
+      );
+
+      expect(parser.classify(message), MessageClassification.incomingTransfer);
+
+      final result = parser.parse(message);
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.income);
+      expect(tx.amount.majorUnits, closeTo(2000.00, 0.01));
+      expect(tx.merchantRaw, 'AHMED ALI');
+    });
+
+    // A transfer between two of the user's own accounts matches both patterns,
+    // and outgoing is checked first on purpose: the row is booked against the
+    // account the money left. Before the qualifier was allowed in the account
+    // noun it matched neither pattern, because the outgoing one required "from
+    // your account" as adjacent words.
+    test('books a transfer between own accounts against the source', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: EGP 1000.00 was transferred from your current account to your '
+          'savings account on 17/08/26',
+        )),
+        MessageClassification.outgoingTransfer,
+      );
+    });
+
+    // The incoming pattern's left half - "transferred from anyone" - settles no
+    // direction on its own, so its right half must be about the same transfer.
+    // Measured before the span was bounded to one sentence: the "to your
+    // account" of the fee sentence paired with the "transferred from" of the
+    // transfer sentence and booked EGP 1000 leaving as EGP 1000 arriving.
+    test('never reads a transfer out as arriving via a later clause', () {
+      expect(
+        parser.classify(_createMessage(
+          'CIB: EGP 1000.00 was transferred from your wallet to MOHAMED. A fee '
+          'of EGP 10.00 was charged to your account',
+        )),
+        isNot(MessageClassification.incomingTransfer),
+      );
+    });
+
     test('treats a bare balance notification as a balance inquiry', () {
       expect(
         parser.classify(_createMessage(

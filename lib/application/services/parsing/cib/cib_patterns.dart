@@ -411,6 +411,42 @@ abstract class CibPatterns {
     RegExp(r'(?:credited|received|deposited)', caseSensitive: false),
     RegExp(r'transfer\s+(?:received|from)', caseSensitive: false),
     RegExp(r'incoming\s+transfer', caseSensitive: false),
+    // "EGP 2000.00 was transferred from AHMED ALI to your account ending
+    // with#1234": the mirror of the outgoing entry in
+    // [outgoingTransferPatterns], and the same shape of gap. CIB writes an
+    // arriving transfer with the same verb as a departing one and the
+    // possessive on the other side - "to your account" rather than "from your
+    // account" - and the entries above need "transfer from" as two adjacent
+    // words, which "transferred from" is not. So this wording matched no
+    // pattern at all: real money arriving read as unknown and was never
+    // imported, the inflow twin of the outgoing transfer the user complained
+    // about.
+    //
+    // "to your ... account" is the whole discrimination, exactly as "from your
+    // account" is for the outgoing entry, and the two overlap by design on an
+    // internal transfer between the user's own accounts. That message matches
+    // both, outgoing is checked first, and the row is therefore booked against
+    // the account the money left - which is the account the transaction belongs
+    // to.
+    //
+    // The span between the two halves may not cross a full stop, and that is
+    // load-bearing rather than tidiness. Measured with an unbounded span: "EGP
+    // 1000.00 was transferred from your wallet to MOHAMED. A fee of EGP 10.00
+    // was charged to your account" classified as an incoming transfer, because
+    // the "to your account" of the *fee* sentence paired with the "transferred
+    // from" of the transfer sentence - EGP 1000 leaving the account booked as
+    // EGP 1000 arriving. The outgoing entry keeps its unbounded span because
+    // its left half, "from your account", already settles the direction on its
+    // own, so a "to" borrowed from a later clause cannot change the answer;
+    // here the left half is "transferred from anyone" and settles nothing, so
+    // the right half has to be about the same transfer.
+    //
+    // The cost is a decimal point inside the span: "transferred from AHMED ALI
+    // amounting to EGP 2,000.00 to your account" is not matched. Accepted - a
+    // missed inflow is recoverable where a reversed one is not - and it is the
+    // same [^.] idiom atmPatterns uses for the same reason.
+    RegExp(r'transferred\s+from\b[^.]*?\bto\s+your\s+(?:\w+\s+)?account\b',
+        caseSensitive: false),
   ];
 
   // Outgoing transfer patterns
@@ -457,7 +493,15 @@ abstract class CibPatterns {
     // classes, because what sits between the account and the recipient is
     // open-ended - "ending with#1234", a date, a reference - and the recipient
     // is only ever found by looking for the "to" that introduces it.
-    RegExp(r'transferred\s+from\s+your\s+account[\s\S]*?\bto\b',
+    // The account noun takes one optional qualifier, because CIB names the
+    // account as often as it says "account": measured, "transferred from your
+    // salary account to your savings account" - a transfer between two of the
+    // user's own accounts - matched neither this pattern, which required "from
+    // your account" adjacently, nor any incoming one, so an internal transfer
+    // was not imported at all. One word only, not \w*: a wider gap would let
+    // "transferred from your account, and separately your card was charged at
+    // ..." reach a "to" belonging to a different clause.
+    RegExp(r'transferred\s+from\s+your\s+(?:\w+\s+)?account[\s\S]*?\bto\b',
         caseSensitive: false),
   ];
 
