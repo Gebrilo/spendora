@@ -1,3 +1,4 @@
+import 'budget_providers.dart';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,6 +76,7 @@ final messageIngestionServiceProvider = Provider<MessageIngestionService>((ref) 
     transactionRepository: transactionRepository,
     accountRepository: accountRepository,
     budgetPeriodRepository: budgetPeriodRepository,
+    budgetCycle: ref.watch(budgetCycleServiceProvider),
     envelopeSpendSync: envelopeSpendSync,
     onSalaryDetected: ref.watch(notificationDispatcherProvider).salaryDetected,
   );

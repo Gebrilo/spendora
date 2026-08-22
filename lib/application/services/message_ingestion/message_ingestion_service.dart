@@ -11,6 +11,7 @@ import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/budget_period_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
+import '../budget/budget_cycle_service.dart';
 import '../budget/envelope_spend_sync.dart';
 import '../categorization/categorization_engine.dart';
 import '../parsing/bank_message_parser.dart';
@@ -35,6 +36,16 @@ class MessageIngestionService {
   final AccountRepository _accountRepository;
   final BudgetPeriodRepository _budgetPeriodRepository;
   final EnvelopeSpendSync _envelopeSpendSync;
+
+  /// Keeps the budget on the user's cycle before a transaction is filed.
+  ///
+  /// Optional so that a caller with no cycle service still ingests - the
+  /// transaction lands, categorised against whichever period is flagged current.
+  /// Supplying it is what makes an import arriving *after* a cycle boundary file
+  /// against the new period rather than the expired one, which matters most on
+  /// the path that has no UI: the background sweep can be the first thing to run
+  /// after the cycle day passes, at an hour when nothing has read a provider.
+  final BudgetCycleService? _budgetCycle;
 
   /// Called when an ingested message is classified as salary and a new
   /// transaction was created for it.
@@ -69,13 +80,15 @@ class MessageIngestionService {
     required AccountRepository accountRepository,
     required BudgetPeriodRepository budgetPeriodRepository,
     required EnvelopeSpendSync envelopeSpendSync,
+    BudgetCycleService? budgetCycle,
     this.onSalaryDetected,
   })  : _parserRegistry = parserRegistry,
         _categorizationEngine = categorizationEngine,
         _transactionRepository = transactionRepository,
         _accountRepository = accountRepository,
         _budgetPeriodRepository = budgetPeriodRepository,
-        _envelopeSpendSync = envelopeSpendSync;
+        _envelopeSpendSync = envelopeSpendSync,
+        _budgetCycle = budgetCycle;
 
   /// Processes a single raw message through the ingestion pipeline.
   Future<IngestionResult> processMessage(RawFinancialMessage message) async {
@@ -98,7 +111,13 @@ class MessageIngestionService {
     // Step 3: Categorize the transaction against the *current* period.
     // A freshly generated BudgetPeriodId was used here previously, which
     // matched no envelopes, so auto-categorization could never succeed.
-    final currentPeriod = await _budgetPeriodRepository.getCurrent();
+    // Through the cycle service where one was supplied, so a message ingested
+    // after the cycle day is filed against the period that now holds it. The
+    // call is idempotent, so ingesting a hundred messages advances the budget
+    // once.
+    final currentPeriod = _budgetCycle != null
+        ? await _budgetCycle.ensureCurrentPeriod()
+        : await _budgetPeriodRepository.getCurrent();
     final categorization = await _categorizationEngine.categorize(
       parsed.merchantRaw ?? '',
       currentPeriod.id,

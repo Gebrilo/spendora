@@ -707,9 +707,16 @@ void main() {
           ),
         ],
       );
-      when(() => periodRepo.getCurrent()).thenAnswer(
-        (_) async => BudgetPeriod.forMonth(year: 2026, month: 3),
-      );
+      // The period this fixture pretends is current, and it must contain the
+      // ingested messages' dates: BudgetCycleService compares boundaries, so a
+      // period that does not hold "now" would be treated as an ended cycle and
+      // the sweep would run inside a notification test.
+      final period = BudgetPeriod.containing(DateTime.now(), isCurrent: true);
+      when(() => periodRepo.getCurrent(
+              firstDayOfMonth: any(named: 'firstDayOfMonth')))
+          .thenAnswer((_) async => period);
+      when(() => periodRepo.getCurrent()).thenAnswer((_) async => period);
+      when(() => periodRepo.getByDate(any())).thenAnswer((_) async => period);
       when(() => categorizationEngine.categorize(any(), any())).thenAnswer(
         (_) async => const CategorizationResult(
           envelopeId: groceriesId,

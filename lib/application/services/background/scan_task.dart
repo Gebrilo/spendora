@@ -66,6 +66,7 @@ import '../../../data/datasources/database_provider.dart';
 import '../../../domain/entities/envelope.dart';
 import '../../../domain/entities/user_preferences.dart';
 import '../../../domain/repositories/transaction_repository.dart';
+import '../../providers/budget_providers.dart';
 import '../../providers/message_ingestion_providers.dart';
 import '../../providers/notification_providers.dart';
 import '../../providers/preferences_providers.dart';
@@ -296,6 +297,9 @@ Future<bool> _runSweepFromContainer(ProviderContainer container) async {
     accountRepository: container.read(accountRepositoryProvider),
     budgetPeriodRepository: container.read(budgetPeriodRepositoryProvider),
     envelopeSpendSync: spendSync,
+    // The background sweep can be the first thing to run after a cycle day
+    // passes, so it has to be able to advance the budget itself.
+    budgetCycle: container.read(budgetCycleServiceProvider),
     // Delivered as it happens. A salary SMS is rare, the alert is the app's
     // core habit loop, and the id is fixed so a second detection replaces the
     // first rather than stacking on it.
@@ -449,6 +453,7 @@ class ObservedIngestionService extends MessageIngestionService {
     required super.accountRepository,
     required super.budgetPeriodRepository,
     required super.envelopeSpendSync,
+    super.budgetCycle,
     super.onSalaryDetected,
   });
 
