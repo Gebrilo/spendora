@@ -1008,6 +1008,90 @@ void main() {
       expect(parser.classify(message), isNot(MessageClassification.purchase));
       expect(parser.parse(message), isA<ParseSkipped>());
     });
+
+    test('classifies a debit from a salary account as a purchase', () {
+      final result = parser.parse(_createMessage(
+        'Your salary account ending with#1234 was debited with EGP 250.00 at '
+        'TALABAT on 19/08/26',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      // Named the account, not the payment: EGP 250 leaving, not arriving.
+      expect(tx.type, TransactionType.purchase);
+      expect(tx.type.direction, TransactionDirection.outflow);
+    });
+
+    test('still classifies a credit naming both account and payment as salary', () {
+      expect(
+        parser.classify(_createMessage(
+          'Your salary account has been credited with your salary of EGP 20000.00',
+        )),
+        MessageClassification.salary,
+      );
+    });
+
+    test('recognises a withdrawal the bank describes rather than names', () {
+      final result = parser.parse(_createMessage(
+        'Your card ending with#7956 was used at an ATM to withdraw EGP 2000.00. '
+        'Available balance is EGP 2500.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      expect(tx.type, TransactionType.atmWithdrawal);
+      expect(tx.amount.majorUnits, closeTo(2000.00, 0.01));
+      // Cash out of an account is not envelope spending; a purchase would be,
+      // so misclassifying this silently consumed a budget.
+      expect(tx.type.affectsEnvelopeSpending, isFalse);
+    });
+
+    test('still classifies an ATM fee as a fee, not a withdrawal', () {
+      // The ATM check runs first, so a fee that merely mentions an ATM must not
+      // be caught by it.
+      expect(
+        parser.classify(_createMessage(
+          'An ATM fee of EGP 5.00 was charged to your account',
+        )),
+        MessageClassification.fee,
+      );
+    });
+
+    test('does not treat an ATM capability notice as a withdrawal', () {
+      expect(
+        parser.classify(_createMessage(
+          'You can withdraw up to EGP 5000 daily from any ATM',
+        )),
+        isNot(MessageClassification.atmWithdrawal),
+      );
+    });
+
+    test('claims a pasted message that names no bank', () {
+      // A share-intent paste has no sender, and this body carries no "cib"
+      // token, so the card shape is the only evidence supports() can use. It
+      // scored 0.0 and was rejected as an unsupported bank, dropping the
+      // message before any parsing ran.
+      final pasted = RawFinancialMessage(
+        body: _accountDebit,
+        sender: null,
+        receivedAt: DateTime(2026, 8, 19, 13, 2),
+        source: TransactionSource.sharedText,
+      );
+
+      expect(parser.supports(pasted), greaterThanOrEqualTo(0.5));
+      expect(parser.parse(pasted), isA<ParseSuccess>());
+    });
+
+    test('still declines a message from another bank', () {
+      final hsbc = RawFinancialMessage(
+        body: 'HSBC: Your card was used',
+        sender: 'HSBC',
+        receivedAt: DateTime(2026, 8, 19),
+        source: TransactionSource.androidSms,
+      );
+
+      expect(parser.supports(hsbc), 0.0);
+    });
   });
 }
 

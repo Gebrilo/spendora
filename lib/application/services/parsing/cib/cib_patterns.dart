@@ -4,8 +4,29 @@
 /// including variations in capitalization, punctuation, and formatting.
 abstract class CibPatterns {
   // Card identification
+  /// A message that names a card or account number, in any of CIB's spellings.
+  ///
+  /// Third and weakest arm of [CibMessageParser.supports], for a pasted or
+  /// shared message that carries no sender and no "cib" token: the shape of the
+  /// card number is the only evidence available. It kept the pre-v3 separator
+  /// assumption after [cardSuffixPattern] and the purchase patterns had moved
+  /// on, so a paste of CIB's current "ending with#1234" wording scored 0.0 and
+  /// was rejected as an unsupported bank - dropped before any of the parsing
+  /// this class does could run.
+  ///
+  /// This identifies a *card*, not a bank, and it never could: measured, an
+  /// HSBC message in the legacy spelling scores 0.80 here and is claimed as CIB
+  /// today. Widening the separator extends that to the current spelling, which
+  /// is accepted while CIB is the only registered parser - a wrong bankId is
+  /// cosmetic where a dropped message is a missing transaction. It stops being
+  /// acceptable the moment a second bank parser exists, because
+  /// MessageParserRegistry.findParser takes the highest score and two
+  /// card-shape heuristics would both answer 0.80, leaving list order to decide.
+  /// Whoever adds that parser must replace this arm with something that
+  /// identifies a bank.
   static final cibCardPattern = RegExp(
-    r'card\s*(?:ending\s*)?(?:in\s*)?\*{0,4}(\d{4})',
+    r'(?:\b(?:master|visa|debit|credit)?card|\b(?:account|acct|a/c))'
+    r'\s*(?:(?:ending|number|no\.?)\s*(?:with|in)?)?\s*[#*x\s]*(\d{4})(?!\d)',
     caseSensitive: false,
   );
 
@@ -404,6 +425,24 @@ abstract class CibPatterns {
     RegExp(r'atm\s+(?:withdrawal|w/d|wd)', caseSensitive: false),
     RegExp(r'cash\s+(?:withdrawal|w/d|wd)', caseSensitive: false),
     RegExp(r'withdrawn?\s+(?:from|at)\s+atm', caseSensitive: false),
+    // A withdrawal the bank describes instead of naming: "was used at an ATM to
+    // withdraw EGP 2000.00", "was debited at an ATM for EGP 1500.00". The three
+    // entries above all require the literal phrase "ATM withdrawal", "cash
+    // withdrawal" or "withdrawn from/at ATM", so these fell through to the
+    // purchase check.
+    //
+    // Booking cash as a purchase is worse than a wrong label: an atmWithdrawal
+    // is excluded from TransactionType.affectsEnvelopeSpending and a purchase is
+    // not, so a EGP 2000 withdrawal silently consumed an envelope's budget.
+    //
+    // An event verb is required rather than a bare mention of an ATM, because
+    // this check runs before the fee check: "an ATM fee of EGP 5.00 was charged"
+    // and "your ATM card was charged at CARREFOUR" must not read as
+    // withdrawals, and neither must a capability notice ("you can withdraw up to
+    // EGP 5000 daily from any ATM"), which names no transaction at all.
+    RegExp(r'\b(?:used|debited|charged)\b[^.]{0,40}?\bat\s+(?:an?\s+)?atm\b',
+        caseSensitive: false),
+    RegExp(r'\batm\b[^.]{0,40}?\bto\s+withdraw\b', caseSensitive: false),
   ];
 
   // Incoming transfer patterns
@@ -507,7 +546,19 @@ abstract class CibPatterns {
 
   // Salary patterns
   static final salaryPatterns = [
-    RegExp(r'salary', caseSensitive: false),
+    // "salary" alone is not enough: it names the account as often as the
+    // payment, and Egyptian banks label the account that way. Matching it there
+    // classified a debit *from* a salary account as income - measured, "your
+    // salary account ending with#1234 was debited with EGP 250.00 at TALABAT"
+    // booked +250 for a purchase of 250, because the salary check precedes the
+    // purchase check and reordering cannot help: a real credit and an
+    // account-named debit both contain the word.
+    //
+    // The lookahead declines only the reading where "salary" is followed by the
+    // account noun, so a message naming both the account and the payment ("your
+    // salary account has been credited with your salary of EGP 20000.00") still
+    // matches on the second mention.
+    RegExp(r'\bsalary\b(?!\s+(?:account|acct|a/c|card))', caseSensitive: false),
     RegExp(r'payroll', caseSensitive: false),
     RegExp(r'monthly\s+(?:salary|pay)', caseSensitive: false),
   ];
