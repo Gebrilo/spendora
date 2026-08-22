@@ -62,9 +62,6 @@ const _v4 = <String>[
   'ALTER TABLE transactions ADD COLUMN $reportedBalanceColumn',
 ];
 
-/// The statements needed to move a database from [from] to [to].
-///
-/// Returns them in the order they must run. An empty list means no work.
 /// The column introduced in version 5, shared with `_onCreate` as [_v4]'s is.
 ///
 /// Nullable, and it must stay nullable: NULL means "no envelope has been chosen
@@ -78,11 +75,53 @@ const _v5 = <String>[
   'ALTER TABLE user_preferences ADD COLUMN $sweepTargetColumn',
 ];
 
+/// The column introduced in version 6, shared with `_onCreate` as [_v4]'s is.
+///
+/// `NOT NULL DEFAULT 0` on purpose, and unlike the four nullable columns above
+/// there is no "unset" state to represent: every account was opened holding
+/// *some* amount, and an account opened holding nothing holds zero. A NULL here
+/// would have to be read as zero at every use anyway.
+const openingBalanceColumn =
+    'opening_balance_minor INTEGER NOT NULL DEFAULT 0';
+
+/// Columns introduced in version 6: the balance an account was opened with.
+///
+/// `current_balance_minor` already existed and was already written from the
+/// opening balance the user typed - but it is also the column that
+/// reconciliation overwrites with whatever balance the bank last quoted, so the
+/// figure the user entered survived only until the first import. Deriving a
+/// balance needs a starting point that nothing overwrites, which is what this
+/// column is.
+///
+/// The second statement is the migration's whole substance. Existing rows are
+/// backfilled from `current_balance_minor`, which is the best available answer
+/// and, for the common case, the exact one:
+///
+/// * An account that was never reconciled still holds precisely the opening
+///   balance that was typed into the add-account form.
+/// * An account that *was* reconciled holds a bank-reported balance. That is
+///   not its opening balance - but `AccountBalanceSync` anchors on the reported
+///   balance whenever one exists and never reads this column for such an
+///   account, so the inherited value is unused rather than wrong.
+///
+/// Leaving them at the DEFAULT 0 instead would zero the balance of every
+/// account on an install whose messages report no balance at all - a
+/// cash-only user, or a credit card, which quotes an available limit rather
+/// than a balance.
+const _v6 = <String>[
+  'ALTER TABLE accounts ADD COLUMN $openingBalanceColumn',
+  'UPDATE accounts SET opening_balance_minor = current_balance_minor',
+];
+
+/// The statements needed to move a database from [from] to [to].
+///
+/// Returns them in the order they must run. An empty list means no work.
 List<String> migrationStatements({required int from, required int to}) {
   final statements = <String>[];
   if (from < 2 && to >= 2) statements.addAll(_v2);
   if (from < 3 && to >= 3) statements.addAll(_v3);
   if (from < 4 && to >= 4) statements.addAll(_v4);
   if (from < 5 && to >= 5) statements.addAll(_v5);
+  if (from < 6 && to >= 6) statements.addAll(_v6);
   return statements;
 }

@@ -17,6 +17,11 @@ class EnvelopeFormScreen extends ConsumerStatefulWidget {
 
   const EnvelopeFormScreen({super.key, this.envelope});
 
+  /// Key of the over-allocation dialog, so a test can find it. On the widget
+  /// rather than its state so it is reachable from outside.
+  static const Key overAllocationDialogKey =
+      ValueKey<String>('envelope-over-allocation');
+
   bool get isEditing => envelope != null;
 
   @override
@@ -34,6 +39,72 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
   bool _saving = false;
 
   bool get _isSavings => _kind.isSavings;
+
+  /// The amount currently typed, or null while the field does not parse.
+  ///
+  /// Null rather than zero for a blank field: "nothing typed yet" must not read
+  /// as "allocate nothing", which would report a full budget as freed up the
+  /// moment the field was cleared mid-edit.
+  Money? get _typedAmount {
+    final value = double.tryParse(_amountController.text.trim());
+    if (value == null || value < 0) return null;
+    return Money.egpMajor(value);
+  }
+
+  /// The most this envelope may hold before the budget promises money that is
+  /// not there, or null when there is no account to work that out from.
+  ///
+  /// The unallocated pool, plus - when editing - whatever this envelope already
+  /// holds, because that money is already counted as allocated and raising the
+  /// allocation only claims the *difference*. Without the second term, opening
+  /// an existing envelope and saving it unchanged would warn about an
+  /// over-allocation it is not causing.
+  ///
+  /// Null propagates from `unallocatedMoneyProvider`, and everything downstream
+  /// of it goes quiet rather than assuming zero: with no account on file this
+  /// app does not know what the user holds, and warning them about a limit it
+  /// invented would be worse than saying nothing.
+  Money? get _headroom {
+    final unallocated = ref.watch(unallocatedMoneyProvider);
+    if (unallocated == null) return null;
+    final existing = widget.envelope;
+    if (existing == null) return unallocated;
+    return unallocated + existing.allocatedAmount;
+  }
+
+  /// Whether the typed amount claims more than [_headroom].
+  bool get _overAllocates {
+    final headroom = _headroom;
+    final amount = _typedAmount;
+    if (headroom == null || amount == null) return false;
+    return amount > headroom;
+  }
+
+  /// The line under the amount field: what this allocation leaves behind, or
+  /// null when there is no figure to base it on.
+  ///
+  /// Phrased as a consequence rather than a limit. The figure the user needs is
+  /// not "the most you may enter" but "what is left afterwards", which is the
+  /// number they will be budgeting with next.
+  String? _allocationHelper() {
+    final headroom = _headroom;
+    if (headroom == null) return null;
+    final amount = _typedAmount;
+
+    if (amount == null) {
+      if (headroom.isNegative) {
+        return 'Your envelopes already hold ${headroom.abs.format()} '
+            'more than your accounts do';
+      }
+      return '${headroom.format()} not in an envelope yet';
+    }
+
+    final remaining = headroom - amount;
+    if (remaining.isNegative) {
+      return 'Over-allocates your budget by ${remaining.abs.format()}';
+    }
+    return 'Leaves ${remaining.format()} unallocated';
+  }
 
   @override
   void initState() {
@@ -140,11 +211,22 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
               ],
+              // Rebuilds the helper below on every keystroke, so the effect of
+              // this amount on the rest of the budget is visible while it is
+              // being typed rather than only once Create is pressed.
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText:
                     _isSavings ? 'Amount already saved' : 'Monthly allocation',
                 prefixText: 'E£ ',
                 border: const OutlineInputBorder(),
+                helperText: _allocationHelper(),
+                helperMaxLines: 2,
+                helperStyle: _overAllocates
+                    ? theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      )
+                    : null,
               ),
               validator: (value) {
                 final amount = double.tryParse((value ?? '').trim());
@@ -240,6 +322,10 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    // The confirmation is a dialog, so everything below it is across an async
+    // gap and the screen can have been popped in the meantime.
+    if (!await _confirmOverAllocation()) return;
+    if (!mounted) return;
 
     setState(() => _saving = true);
     final messenger = ScaffoldMessenger.of(context);
@@ -284,6 +370,59 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
     }
   }
 
+  /// Asks before letting the envelopes promise more money than there is.
+  ///
+  /// Returns true when there is nothing to warn about, so the ordinary path
+  /// costs no dialog. A warning rather than a refusal: the user knows things
+  /// this app does not - a salary landing tomorrow, cash in a drawer, a bank
+  /// whose messages it cannot read - and the budget is theirs to set.
+  Future<bool> _confirmOverAllocation() async {
+    if (!_overAllocates) return true;
+
+    // Both non-null: [_overAllocates] is only true when the pool is known and
+    // the field parses.
+    final headroom = _headroom!;
+    final amount = _typedAmount!;
+    final over = amount - headroom;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: EnvelopeFormScreen.overAllocationDialogKey,
+        title: Text(
+          headroom.isPositive
+              ? 'More than you have left'
+              : 'Nothing left to budget',
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _DialogFigure(label: 'Unallocated', amount: headroom),
+            _DialogFigure(label: 'This envelope', amount: amount),
+            _DialogFigure(
+              label: 'Over-allocated',
+              amount: over,
+              emphasise: true,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(widget.isEditing ? 'Save anyway' : 'Create anyway'),
+          ),
+        ],
+      ),
+    );
+
+    return confirmed == true;
+  }
+
   Future<void> _archive() async {
     final envelope = widget.envelope;
     if (envelope == null) return;
@@ -324,6 +463,42 @@ class _EnvelopeFormScreenState extends ConsumerState<EnvelopeFormScreen> {
         SnackBar(content: Text('Could not archive envelope: $error')),
       );
     }
+  }
+}
+
+/// One labelled amount inside the over-allocation dialog.
+class _DialogFigure extends StatelessWidget {
+  const _DialogFigure({
+    required this.label,
+    required this.amount,
+    this.emphasise = false,
+  });
+
+  final String label;
+  final Money amount;
+
+  /// Colours the figure as an error. Reserved for the shortfall itself, so the
+  /// dialog reads as one number to react to rather than three warnings.
+  final bool emphasise;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = emphasise
+        ? theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error)
+        : theme.textTheme.bodyMedium;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.xs),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: theme.textTheme.bodyMedium),
+          const SizedBox(width: Spacing.md),
+          Text(amount.format(), style: style),
+        ],
+      ),
+    );
   }
 }
 

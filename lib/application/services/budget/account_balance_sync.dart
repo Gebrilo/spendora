@@ -1,0 +1,189 @@
+import '../../../domain/entities/account.dart';
+import '../../../domain/entities/transaction.dart';
+import '../../../domain/enums/transaction_status.dart';
+import '../../../domain/repositories/account_repository.dart';
+import '../../../domain/repositories/transaction_repository.dart';
+import '../../../domain/value_objects/entity_id.dart';
+import '../../../domain/value_objects/money.dart';
+
+/// Keeps `accounts.current_balance_minor` in step with the money recorded as
+/// moving in and out of each account.
+///
+/// ## What was wrong before this existed
+///
+/// An account's balance was written once, at creation, from the opening balance
+/// typed into the add-account form - and then only ever overwritten wholesale by
+/// `MessageIngestionService`'s reconciliation, which set it to whatever balance
+/// a bank message last quoted. Nothing else moved it. So a salary entered by
+/// hand, a purchase, a cash withdrawal, an imported message from a bank that
+/// quotes no balance: none of them changed the figure on Home. The opening
+/// balance the user entered was, in practice, the only balance they ever saw.
+///
+/// This is the counterpart of `EnvelopeSpendSync` for accounts: any code path
+/// that changes which transactions exist should call [sync] afterwards.
+///
+/// ## Derived, never accumulated
+///
+/// [deriveAccountBalance] recomputes the whole figure from the transaction rows
+/// every time rather than adding a delta as each transaction arrives. That
+/// choice is load-bearing, for the reasons the reconciliation it replaces was
+/// written for:
+///
+/// * **Messages arrive out of order.** A backfill scan reads an SMS inbox
+///   oldest-first, and a pasted or shared message can be months old.
+/// * **Deltas accumulate error.** One missed message, one duplicate, one
+///   misparsed amount, and an incremented balance is permanently skewed. A
+///   recomputed one is corrected by the next sync.
+/// * **Edits and deletions.** A transaction can be edited, re-categorised,
+///   ignored or deleted, and an incremented balance has no way to unwind it.
+class AccountBalanceSync {
+  final AccountRepository _accountRepository;
+  final TransactionRepository _transactionRepository;
+
+  AccountBalanceSync({
+    required AccountRepository accountRepository,
+    required TransactionRepository transactionRepository,
+  })  : _accountRepository = accountRepository,
+        _transactionRepository = transactionRepository;
+
+  /// Recomputes and stores the balance for a single account.
+  ///
+  /// Does nothing for an id that names no account, which is the "deleted while
+  /// the sync was in flight" case rather than an error.
+  Future<void> sync(AccountId id) async {
+    final account = await _accountRepository.getById(id);
+    if (account == null) return;
+
+    final transactions = await _transactionRepository.getAffectingAccount(id);
+    final balance = deriveAccountBalance(
+      account: account,
+      transactions: transactions,
+    );
+
+    // Compared before writing so an unchanged balance costs no write and no
+    // stream emission: `updateBalance` notifies every account listener, and
+    // this runs after every transaction on every account.
+    if (balance == account.currentBalance) return;
+
+    await _accountRepository.updateBalance(id, balance);
+  }
+
+  /// Recomputes the balance for several accounts.
+  Future<void> syncAll(Iterable<AccountId> ids) async {
+    for (final id in ids) {
+      await sync(id);
+    }
+  }
+
+  /// Recomputes the balance for every account there is.
+  ///
+  /// The blunt option, and the right one for the manual-entry paths in
+  /// `TransactionActions`. A single transaction can move two accounts at once -
+  /// a transfer, or an ATM withdrawal, which is one row that leaves a bank and
+  /// arrives in the cash account - so a caller passing "the account this
+  /// transaction is on" would be right about one of them and silently wrong
+  /// about the other. There are a handful of accounts and two queries each, on
+  /// a path the user drives by hand one transaction at a time.
+  ///
+  /// Ingestion does not use this: `MessageIngestionService` creates single-
+  /// account rows only, and it creates them in bulk.
+  Future<void> syncEvery() async {
+    final accounts = await _accountRepository.getAll();
+    await syncAll(accounts.map((account) => account.id));
+  }
+}
+
+/// The balance [account] holds, given every transaction that touches it.
+///
+/// A top-level function taking plain values, so the arithmetic that decides what
+/// the user sees on Home can be tested without a database or a repository.
+///
+/// ## Where the sum starts
+///
+/// From the newest transaction on this account whose *message stated a balance*
+/// - the anchor - if there is one, and from [Account.openingBalance] otherwise.
+/// Movements are then applied only for transactions after the anchor, because
+/// the bank's stated balance already accounts for everything up to it.
+///
+/// That keeps the bank as the authority whenever the bank has spoken, which is
+/// what the reconciliation this replaces got right: a figure quoted by CIB
+/// beats any sum this app can compute over messages it may have missed. What it
+/// adds is everything *since* - so a hand-entered purchase, or an import from a
+/// message that quoted no balance, moves the figure instead of being invisible.
+///
+/// A transaction sharing the anchor's exact timestamp is treated as already
+/// included rather than applied on top. Bank SMS timestamps are minute-
+/// precision, so ties are real; counting one twice would overstate the balance
+/// until the next quoted balance arrived, whereas skipping one understates it
+/// and is corrected by that same message.
+///
+/// ## Which rows count, and with which sign
+///
+/// * Ignored transactions are excluded entirely. The user has said the row is
+///   not theirs - matching `EnvelopeSpendSync`, and matching the reconciliation
+///   query's own `status != 'ignored'`.
+/// * Rows *needing review* are included. An imported charge is real money that
+///   has already left the account whether or not it has been categorised yet;
+///   only the envelope it belongs to is in question.
+/// * A row whose `accountId` is this account contributes
+///   [Transaction.signedAmount] - negative for a purchase, fee or withdrawal,
+///   positive for income or a refund.
+/// * A row that merely names this account in `transferToAccountId` contributes
+///   its amount as an inflow. That is the other half of a transfer or an ATM
+///   withdrawal, which exists as a single row against the account the money
+///   left.
+Money deriveAccountBalance({
+  required Account account,
+  required List<Transaction> transactions,
+}) {
+  final live = transactions
+      .where((tx) => tx.status != TransactionStatus.ignored)
+      .toList();
+
+  final anchor = _newestReportedBalance(live, account.id);
+
+  var minorUnits = anchor == null
+      ? account.openingBalance.minorUnits
+      : anchor.reportedBalance!.minorUnits;
+
+  for (final tx in live) {
+    if (anchor != null && !tx.transactionDate.isAfter(anchor.transactionDate)) {
+      continue;
+    }
+    minorUnits += _deltaFor(tx, account.id);
+  }
+
+  return Money.fromMinor(minorUnits, account.currency);
+}
+
+/// The newest transaction *on* [accountId] that quoted a balance, or null.
+///
+/// Deliberately restricted to rows whose own `accountId` matches: a transfer
+/// into this account is a row belonging to another one, and the balance its
+/// message quoted is that other account's, not this one's.
+Transaction? _newestReportedBalance(
+  List<Transaction> transactions,
+  AccountId accountId,
+) {
+  Transaction? newest;
+  for (final tx in transactions) {
+    if (tx.accountId != accountId) continue;
+    if (tx.reportedBalance == null) continue;
+    if (newest == null || tx.transactionDate.isAfter(newest.transactionDate)) {
+      newest = tx;
+    }
+  }
+  return newest;
+}
+
+/// What [tx] does to [accountId]'s balance, in minor units.
+int _deltaFor(Transaction tx, AccountId accountId) {
+  if (tx.accountId == accountId) return tx.signedAmount.minorUnits;
+
+  // Only reachable through `transfer_to_account_id` - see
+  // `TransactionRepository.getAffectingAccount` - so this is the receiving end
+  // of money that left somewhere else. `signedAmount` is negative for a
+  // transfer because it is written from the sending account's point of view,
+  // which is the opposite of what is wanted here.
+  return tx.amount.minorUnits.abs();
+}

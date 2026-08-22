@@ -59,4 +59,47 @@ void main() {
       expect(sql, contains('account_id = ?'));
     });
   });
+
+  /// The query a balance is derived from. Same caveat as the group above:
+  /// nothing here executes any SQL, so this guards the specific typo and not
+  /// the behaviour.
+  group('affectingAccountSql', () {
+    const sql = TransactionRepositoryImpl.affectingAccountSql;
+
+    test('reads the transactions table', () {
+      expect(sql, contains('FROM transactions'));
+    });
+
+    test('takes rows on the account', () {
+      expect(sql, contains('account_id = ?'));
+    });
+
+    test('and rows that name it as where the money went', () {
+      // The load-bearing clause, and the whole reason this query exists rather
+      // than `getByAccount`. A transfer or an ATM withdrawal is one row against
+      // the account the money *left*; without this the receiving account can
+      // never find it, and cash withdrawn from a bank reads as having vanished.
+      expect(sql, contains('transfer_to_account_id = ?'));
+      expect(sql, contains(' OR '));
+    });
+
+    test('binds both, rather than interpolating either', () {
+      // Both placeholders take the same account id, written twice because
+      // sqflite binds positionally on this path.
+      expect(sql.split('?'), hasLength(3));
+    });
+
+    test('does not filter by status', () {
+      // Deliberate: which rows count towards a balance is `AccountBalanceSync`'s
+      // decision, made in one place alongside the sign rules it belongs with.
+      // A `status !=` here would be a second, invisible copy of that policy.
+      expect(sql, isNot(contains('status')));
+    });
+
+    test('takes every matching row, not one', () {
+      // `latestWithReportedBalanceSql` above wants exactly one row. This one
+      // sums over all of them, so a LIMIT would silently truncate the balance.
+      expect(sql, isNot(contains('LIMIT')));
+    });
+  });
 }

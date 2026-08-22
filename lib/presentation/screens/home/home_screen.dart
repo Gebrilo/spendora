@@ -21,6 +21,10 @@ class HomeScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final totalAvailable = ref.watch(totalAvailableProvider);
     final totalSpent = ref.watch(totalSpentProvider);
+    // Money held but not yet in any envelope. Shown on the balance card because
+    // it is the figure that decides whether a new envelope can be funded, and
+    // the user should not have to open the envelope form to find it out.
+    final unallocated = ref.watch(unallocatedMoneyProvider);
     final envelopesAsync = ref.watch(currentEnvelopesProvider);
     // The whole ordered list, not just the default one: index 0 *is* the
     // default (see `defaultAccountProvider`), and the rest are what the pager
@@ -67,6 +71,7 @@ class HomeScreen extends ConsumerWidget {
                 accounts: accounts,
                 envelopeAvailable: totalAvailable,
                 spentThisMonth: totalSpent,
+                unallocated: unallocated,
               ),
             ),
           ),
@@ -211,6 +216,7 @@ class _AvailableBalance extends StatefulWidget {
     required this.accounts,
     required this.envelopeAvailable,
     required this.spentThisMonth,
+    required this.unallocated,
   });
 
   /// Active accounts in display order. The first is the default one.
@@ -221,6 +227,16 @@ class _AvailableBalance extends StatefulWidget {
 
   /// This month's spending, shown on every page.
   final Money spentThisMonth;
+
+  /// Money not yet in an envelope, shown on every page, or null when there is
+  /// no account to work it out from - in which case the figure is left off the
+  /// card rather than drawn as zero.
+  ///
+  /// Deliberately the same figure on each account's page, as [spentThisMonth]
+  /// already is. It is a whole-budget number - the envelopes are not tied to
+  /// one account - and slicing it per account would need envelopes to name the
+  /// account that funds them, which they do not.
+  final Money? unallocated;
 
   @override
   State<_AvailableBalance> createState() => _AvailableBalanceState();
@@ -255,6 +271,7 @@ class _AvailableBalanceState extends State<_AvailableBalance> {
         title: 'Available to spend',
         availableToSpend: widget.envelopeAvailable,
         spentThisMonth: widget.spentThisMonth,
+        unallocated: widget.unallocated,
       );
     }
 
@@ -263,6 +280,7 @@ class _AvailableBalanceState extends State<_AvailableBalance> {
         title: accounts.single.displayName,
         availableToSpend: accounts.single.currentBalance,
         spentThisMonth: widget.spentThisMonth,
+        unallocated: widget.unallocated,
       );
     }
 
@@ -282,6 +300,7 @@ class _AvailableBalanceState extends State<_AvailableBalance> {
               title: accounts[index].displayName,
               availableToSpend: accounts[index].currentBalance,
               spentThisMonth: widget.spentThisMonth,
+              unallocated: widget.unallocated,
             ),
           ),
         ),
@@ -344,10 +363,18 @@ class _BudgetSummaryCard extends StatelessWidget {
   /// See [availableToSpend].
   final Money spentThisMonth;
 
+  /// See [availableToSpend]. Goes negative when the envelopes between them
+  /// promise more than the accounts hold, and `Money.format` carries the minus.
+  ///
+  /// Null leaves the figure off the card entirely: see
+  /// `totalAccountBalanceProvider` on why that is not zero.
+  final Money? unallocated;
+
   const _BudgetSummaryCard({
     required this.title,
     required this.availableToSpend,
     required this.spentThisMonth,
+    required this.unallocated,
   });
 
   @override
@@ -396,25 +423,19 @@ class _BudgetSummaryCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Spent this month',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withOpacity(0.7),
-                      ),
-                    ),
-                    const SizedBox(height: Spacing.xs),
-                    MoneyText(
-                      money: spentThisMonth,
-                      style: MoneyTypography.displaySmall.copyWith(
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+                child: _CardFigure(
+                  label: 'Spent this month',
+                  amount: spentThisMonth,
                 ),
               ),
+              if (unallocated != null)
+                Expanded(
+                  child: _CardFigure(
+                    key: homeUnallocatedKey,
+                    label: 'Left to budget',
+                    amount: unallocated!,
+                  ),
+                ),
             ],
           ),
         ],
@@ -422,6 +443,55 @@ class _BudgetSummaryCard extends StatelessWidget {
     );
   }
 }
+
+/// One labelled figure in the lower half of the balance card.
+///
+/// Extracted when the second one arrived: the two are the same shape, and the
+/// pager needs every page to be exactly as tall as every other.
+class _CardFigure extends StatelessWidget {
+  const _CardFigure({
+    super.key,
+    required this.label,
+    required this.amount,
+  });
+
+  final String label;
+  final Money amount;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: Colors.white.withOpacity(0.7),
+          ),
+        ),
+        const SizedBox(height: Spacing.xs),
+        MoneyText(
+          // An over-allocated budget renders as "E£ -1,500.00" without any
+          // help: `Money.format` always carries a minus, and `showSign` only
+          // adds a plus to positives - which would be noise on the other figure
+          // this widget draws.
+          money: amount,
+          style: MoneyTypography.displaySmall.copyWith(
+            color: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Key of the "left to budget" figure on the balance card, so a test can assert
+/// the figure without depending on the wording around it.
+const Key homeUnallocatedKey = ValueKey<String>('home-unallocated');
 
 class _NeedsReviewBanner extends StatelessWidget {
   final int count;

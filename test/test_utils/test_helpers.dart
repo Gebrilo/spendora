@@ -59,6 +59,7 @@ class TestData {
       type: type,
       currency: currency,
       currentBalance: Money.fromMinorUnits(balance, currency),
+      openingBalance: Money.fromMinorUnits(balance, currency),
       maskedCardDigits: lastFourDigits,
       institution: bankName,
       createdAt: DateTime.now(),

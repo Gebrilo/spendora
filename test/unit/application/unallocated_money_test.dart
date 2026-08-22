@@ -1,0 +1,221 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/application/providers/account_providers.dart';
+import 'package:spendora/application/providers/budget_providers.dart';
+import 'package:spendora/domain/entities/account.dart';
+import 'package:spendora/domain/entities/envelope.dart';
+import 'package:spendora/domain/enums/account_type.dart';
+import 'package:spendora/domain/enums/currency.dart';
+import 'package:spendora/domain/enums/envelope_kind.dart';
+import 'package:spendora/domain/enums/rollover_mode.dart';
+import 'package:spendora/domain/value_objects/entity_id.dart';
+import 'package:spendora/domain/value_objects/money.dart';
+
+/// "How much of my money is not in an envelope yet?" - the figure the envelope
+/// form warns against and Home reports as *Left to budget*.
+///
+/// **What these tests prove:** that the figure follows the user's own worked
+/// example (a salary arrives, two envelopes take it all, a third has nothing to
+/// fund it), that spending does not move it, that money set aside in a savings
+/// envelope counts as allocated rather than spare, and that with no account on
+/// file the answer is "not known" rather than "nothing".
+///
+/// **What they do not prove:** anything about how the balances got there.
+/// `account_balance_sync_test.dart` covers that; here the accounts are handed
+/// in with the balances already on them.
+final _now = DateTime(2026, 8, 26);
+
+Account _account(String id, int balanceMinor, {
+  Currency currency = Currency.egp,
+  bool isActive = true,
+}) {
+  return Account(
+    id: AccountId(id),
+    name: id,
+    type: AccountType.bank,
+    currentBalance: Money.fromMinor(balanceMinor, currency),
+    openingBalance: Money.fromMinor(balanceMinor, currency),
+    currency: currency,
+    isActive: isActive,
+    createdAt: _now,
+    updatedAt: _now,
+  );
+}
+
+Envelope _envelope(
+  String id, {
+  required int allocatedMinor,
+  int spentMinor = 0,
+  int rolloverMinor = 0,
+  EnvelopeKind kind = EnvelopeKind.spending,
+}) {
+  return Envelope(
+    id: EnvelopeId(id),
+    name: id,
+    icon: 'wallet',
+    kind: kind,
+    budgetPeriodId: const BudgetPeriodId('period'),
+    allocatedAmount: Money.egp(allocatedMinor),
+    spentAmount: Money.egp(spentMinor),
+    rolloverMode: RolloverMode.positiveOnly,
+    rolloverAmount: Money.egp(rolloverMinor),
+    createdAt: _now,
+    updatedAt: _now,
+  );
+}
+
+/// A container with the accounts and envelopes fixed, so the two providers
+/// under test are the only thing being read.
+ProviderContainer _container({
+  required List<Account> accounts,
+  required List<Envelope> envelopes,
+}) {
+  final container = ProviderContainer(
+    overrides: [
+      activeAccountsProvider.overrideWith((ref) async => accounts),
+      currentEnvelopesProvider.overrideWith((ref) async => envelopes),
+    ],
+  );
+  addTearDown(container.dispose);
+  return container;
+}
+
+/// Reads the pool once both overridden futures have resolved.
+///
+/// Both are `FutureProvider`s and both are read through `valueOrNull`, so
+/// reading synchronously would see the loading frame - which legitimately
+/// answers null - and prove nothing about the arithmetic.
+Future<Money?> _unallocated(ProviderContainer container) async {
+  await container.read(activeAccountsProvider.future);
+  await container.read(currentEnvelopesProvider.future);
+  return container.read(unallocatedMoneyProvider);
+}
+
+void main() {
+  group('unallocatedMoneyProvider', () {
+    test('a salary that no envelope has claimed is all unallocated', () async {
+      final container = _container(
+        accounts: [_account('cib', 2000000)],
+        envelopes: const [],
+      );
+
+      expect(await _unallocated(container), Money.egp(2000000));
+    });
+
+    test('two envelopes splitting the salary leave nothing', () async {
+      // The user's own example: 20,000 in, 10,000 to fuel, 10,000 to bills.
+      final container = _container(
+        accounts: [_account('cib', 2000000)],
+        envelopes: [
+          _envelope('fuel', allocatedMinor: 1000000),
+          _envelope('bills', allocatedMinor: 1000000),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.zeroEgp);
+    });
+
+    test('spending from an envelope leaves the figure alone', () async {
+      // Both sides move by the same amount, which is what makes this
+      // "unbudgeted" rather than "unspent". 3,000 spent from fuel: the account
+      // is down to 17,000 and the envelopes hold 17,000 between them.
+      final container = _container(
+        accounts: [_account('cib', 1700000)],
+        envelopes: [
+          _envelope('fuel', allocatedMinor: 1000000, spentMinor: 300000),
+          _envelope('bills', allocatedMinor: 1000000),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.zeroEgp);
+    });
+
+    test('an uncategorised purchase comes out of it', () async {
+      // Money gone from the account and claimed by no envelope is no longer
+      // available to budget, so this is correct rather than a rounding artefact.
+      final container = _container(
+        accounts: [_account('cib', 1700000)],
+        envelopes: [_envelope('fuel', allocatedMinor: 1000000)],
+      );
+
+      expect(await _unallocated(container), Money.egp(700000));
+    });
+
+    test('money in a savings envelope counts as allocated', () async {
+      // The one budget total that must not exclude savings. Leaving a holiday
+      // fund out here would report it as spare and invite the user to budget
+      // the same money twice.
+      final container = _container(
+        accounts: [_account('cib', 2000000)],
+        envelopes: [
+          _envelope(
+            'holiday',
+            allocatedMinor: 500000,
+            kind: EnvelopeKind.savings,
+          ),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.egp(1500000));
+    });
+
+    test('a rollover balance counts as allocated too', () async {
+      // `availableAmount` is allocated + rollover - spent, and the rollover half
+      // is real money sitting in the envelope from last cycle.
+      final container = _container(
+        accounts: [_account('cib', 2000000)],
+        envelopes: [
+          _envelope('fuel', allocatedMinor: 1000000, rolloverMinor: 250000),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.egp(750000));
+    });
+
+    test('goes negative when the envelopes promise more than there is',
+        () async {
+      final container = _container(
+        accounts: [_account('cib', 1000000)],
+        envelopes: [
+          _envelope('fuel', allocatedMinor: 1000000),
+          _envelope('bills', allocatedMinor: 1000000),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.egp(-1000000));
+    });
+
+    test('every active account is counted', () async {
+      final container = _container(
+        accounts: [_account('cib', 1000000), _account('qnb', 30000)],
+        envelopes: const [],
+      );
+
+      expect(await _unallocated(container), Money.egp(1030000));
+    });
+
+    test('is null with no account, rather than zero', () async {
+      // Skipping the onboarding bank step is allowed. A user in that state
+      // holds an amount this app cannot know, and answering zero would put a
+      // "nothing left to budget" warning in front of every envelope they made.
+      final container = _container(accounts: const [], envelopes: const []);
+
+      expect(await _unallocated(container), isNull);
+    });
+
+    test('a foreign-currency account is skipped, not added', () async {
+      // `Money`'s operators throw across currencies and there is no rate
+      // anywhere in this app, so the alternative to skipping is a crash on the
+      // screen the user opens first.
+      final container = _container(
+        accounts: [
+          _account('cib', 1000000),
+          _account('hsbc-usd', 50000, currency: Currency.usd),
+        ],
+        envelopes: const [],
+      );
+
+      expect(await _unallocated(container), Money.egp(1000000));
+    });
+  });
+}

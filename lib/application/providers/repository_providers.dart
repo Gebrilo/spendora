@@ -11,6 +11,7 @@ import '../../domain/repositories/budget_period_repository.dart';
 import '../../domain/repositories/envelope_repository.dart';
 import '../../domain/repositories/merchant_rule_repository.dart';
 import '../../domain/repositories/transaction_repository.dart';
+import '../services/budget/account_balance_sync.dart';
 import '../services/budget/envelope_spend_sync.dart';
 import 'notification_providers.dart';
 
@@ -70,5 +71,17 @@ final envelopeSpendSyncProvider = Provider<EnvelopeSpendSync>((ref) {
     transactionRepository: ref.watch(transactionRepositoryProvider),
     onAlert: dispatcher.envelopeThresholdCrossed,
     warnPercentReader: dispatcher.envelopeWarnPercent,
+  );
+});
+
+/// Provider for the account balance synchronizer.
+///
+/// No callbacks and no policy: unlike `envelopeSpendSyncProvider` below, this
+/// service only derives a figure and stores it, so there is nothing for the
+/// wiring to decide.
+final accountBalanceSyncProvider = Provider<AccountBalanceSync>((ref) {
+  return AccountBalanceSync(
+    accountRepository: ref.watch(accountRepositoryProvider),
+    transactionRepository: ref.watch(transactionRepositoryProvider),
   );
 });

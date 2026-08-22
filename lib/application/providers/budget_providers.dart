@@ -5,6 +5,7 @@ import '../../domain/entities/envelope.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
 import '../services/budget/budget_cycle_service.dart';
+import 'account_providers.dart';
 import 'preferences_providers.dart';
 import 'repository_providers.dart';
 
@@ -113,4 +114,67 @@ final totalSavedProvider = Provider<Money>((ref) {
         },
       ) ??
       Money.zeroEgp;
+});
+
+/// Money held in the envelopes: every envelope's balance, savings included.
+///
+/// The one budget total that does *not* exclude savings, and the reason
+/// [_sumOverSpending] is not used for it. The three totals above answer "how
+/// much have I got left to spend?", where a holiday fund is deliberately not
+/// available. This one answers "how much of my money is already in an
+/// envelope?", and money put aside for a holiday is emphatically in one. Leaving
+/// savings out here would report the whole of every savings pot as unallocated
+/// and invite the user to budget it a second time.
+final totalEnvelopeBalanceProvider = Provider<Money>((ref) {
+  final envelopes = ref.watch(currentEnvelopesProvider).valueOrNull;
+  if (envelopes == null || envelopes.isEmpty) return Money.zeroEgp;
+
+  var minorUnits = 0;
+  for (final envelope in envelopes) {
+    minorUnits += envelope.availableAmount.minorUnits;
+  }
+  return Money.egp(minorUnits);
+});
+
+/// Money the user holds that no envelope has claimed yet, or null when there is
+/// no account to work it out from.
+///
+/// `money in accounts − money in envelopes`. Negative means over-allocated: the
+/// envelopes between them promise more than there is to give.
+///
+/// ## Why this arithmetic and not "income − allocations"
+///
+/// Because the account balance and the envelope balances move together, so the
+/// difference between them stays right without any bookkeeping of its own. Walk
+/// a salary through it, on an account opened at zero:
+///
+/// | event | accounts | envelopes | unallocated |
+/// |---|---|---|---|
+/// | salary of 20,000 arrives | 20,000 | 0 | **20,000** |
+/// | allocate 10,000 to Fuel | 20,000 | 10,000 | **10,000** |
+/// | allocate 10,000 to Bills | 20,000 | 20,000 | **0** |
+/// | spend 3,000 of Fuel | 17,000 | 17,000 | **0** |
+/// | a third envelope is opened | 17,000 | 17,000 | **0** — nothing to fund it |
+///
+/// Spending moves both sides by the same amount and so leaves this figure
+/// alone, which is what makes it mean "unbudgeted" rather than "unspent". An
+/// uncategorised purchase reduces the account balance without touching any
+/// envelope, so it comes out of here — correctly: money gone from the account
+/// and claimed by no envelope is no longer available to budget.
+///
+/// Deriving it from income instead would need a running total of every salary
+/// ever received, would ignore money the user already had when they installed
+/// the app, and would drift the first time a message was missed.
+///
+/// ## Null rather than zero with no accounts
+///
+/// Inherited from [totalAccountBalanceProvider], and load-bearing: a user who
+/// skipped the bank step holds an unknown amount, not nothing. Reporting zero
+/// would put a "nothing left to budget" warning in front of every envelope they
+/// created, on the strength of a figure this app has no evidence for. Callers
+/// must show nothing, or say the figure is unknown - never fall back to zero.
+final unallocatedMoneyProvider = Provider<Money?>((ref) {
+  final held = ref.watch(totalAccountBalanceProvider);
+  if (held == null) return null;
+  return held - ref.watch(totalEnvelopeBalanceProvider);
 });

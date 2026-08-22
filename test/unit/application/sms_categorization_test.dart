@@ -72,6 +72,7 @@ void main() {
     name: 'CIB Current',
     type: AccountType.bank,
     currentBalance: Money.egp(4000000),
+    openingBalance: Money.egp(4000000),
     currency: Currency.egp,
     maskedCardDigits: '1234',
     createdAt: receivedAt,
@@ -132,11 +133,14 @@ void main() {
       return stored!;
     });
     when(() => accountRepo.getActive()).thenAnswer((_) async => [bankAccount]);
-    // Ingestion reconciles the account balance after storing. This suite is
-    // about merchant naming and envelope routing, so the query finds nothing
-    // and the balance is left where it is.
+    when(() => accountRepo.getById(any())).thenAnswer((_) async => bankAccount);
+    // Ingestion derives the account balance after storing. This suite is about
+    // merchant naming and envelope routing, so the queries behind that find
+    // nothing and the balance is left where it is.
     when(() => transactionRepo.latestWithReportedBalance(any()))
         .thenAnswer((_) async => null);
+    when(() => transactionRepo.getAffectingAccount(any()))
+        .thenAnswer((_) async => <Transaction>[]);
     when(() => accountRepo.updateBalance(any(), any()))
         .thenAnswer((_) async {});
     when(() => periodRepo.getCurrent()).thenAnswer((_) async => period);

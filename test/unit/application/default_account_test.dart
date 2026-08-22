@@ -47,7 +47,7 @@ class _FakeAccountRepository implements AccountRepository {
   Future<Account> update(Account account) async => account;
 
   @override
-  Future<void> delete(AccountId id, {bool deleteTransactions = false}) async {}
+  Future<void> delete(AccountId id) async {}
 
   @override
   Future<void> updateBalance(AccountId id, Money newBalance) async {
@@ -89,6 +89,7 @@ Account _account(String name, {bool isActive = true}) {
     name: name,
     type: AccountType.bank,
     currentBalance: Money.zeroEgp,
+    openingBalance: Money.zeroEgp,
     currency: Currency.egp,
     isActive: isActive,
     createdAt: now,

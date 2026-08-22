@@ -22,8 +22,27 @@ abstract class AccountRepository {
   /// Updates an existing account.
   Future<Account> update(Account account);
 
-  /// Deletes an account and optionally its transactions.
-  Future<void> delete(AccountId id, {bool deleteTransactions = false});
+  /// Deletes an account, everything recorded against it, and any reference to
+  /// it as a transfer destination.
+  ///
+  /// There is no "keep the transactions" option, and there cannot be one.
+  /// `transactions.account_id` is `NOT NULL` and references `accounts(id)` with
+  /// no `ON DELETE` clause, so with `PRAGMA foreign_keys = ON` (set in
+  /// `DatabaseProvider._onOpen`) deleting an account that still has a single
+  /// transaction raises `FOREIGN KEY constraint failed`. This method used to
+  /// take `deleteTransactions: false` by default and the accounts screen used
+  /// to promise "transactions recorded against it are kept" - so deleting any
+  /// account that had ever been on the receiving end of an import failed with a
+  /// raw database exception, every time.
+  ///
+  /// A row on *another* account that merely names this one as its transfer
+  /// destination is not deleted. It belongs to an account that still exists and
+  /// destroying it would take a surviving account's history with it; only the
+  /// now-dangling `transfer_to_account_id` is cleared.
+  ///
+  /// Callers must tell the user what is about to go: see
+  /// `TransactionRepository.countByAccount`.
+  Future<void> delete(AccountId id);
 
   /// Updates display order for multiple accounts.
   Future<void> reorder(List<AccountId> orderedIds);

@@ -77,6 +77,43 @@ class TransactionRepositoryImpl implements TransactionRepository {
   }
 
   @override
+  Future<int> countByAccount(AccountId accountId) async {
+    final db = await _db;
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) as count FROM transactions WHERE account_id = ?',
+      [accountId.value],
+    );
+    return (result.first['count'] as int?) ?? 0;
+  }
+
+  /// The SQL behind [getAffectingAccount], named so a test can pin it.
+  ///
+  /// Extracted for the same reason as [latestWithReportedBalanceSql]: the
+  /// `OR transfer_to_account_id = ?` is the whole point of the query and
+  /// dropping it would leave every balance quietly wrong - cash withdrawn from
+  /// a bank would never arrive in the cash account - while every test that
+  /// mocks this method stayed green.
+  ///
+  /// Both placeholders bind the same account id. Written twice rather than once
+  /// because sqflite binds positionally, and a named parameter is not available
+  /// on this path.
+  static const affectingAccountSql = '''
+SELECT * FROM transactions
+WHERE account_id = ? OR transfer_to_account_id = ?
+ORDER BY transaction_date ASC, created_at ASC
+''';
+
+  @override
+  Future<List<Transaction>> getAffectingAccount(AccountId accountId) async {
+    final db = await _db;
+    final maps = await db.rawQuery(
+      affectingAccountSql,
+      [accountId.value, accountId.value],
+    );
+    return maps.map((m) => TransactionModel.fromMap(m).toEntity()).toList();
+  }
+
+  @override
   Future<List<Transaction>> getByEnvelope(EnvelopeId envelopeId) async {
     return getFiltered(TransactionFilter(envelopeId: envelopeId));
   }

@@ -148,5 +148,66 @@ void main() {
         ),
       );
     });
+
+    test('upgrading from v5 adds the opening-balance column and fills it', () {
+      final statements = migrationStatements(from: 5, to: 6);
+
+      expect(statements, hasLength(2));
+      expect(statements.first, startsWith('ALTER TABLE accounts ADD COLUMN '));
+      expect(statements.last, startsWith('UPDATE accounts SET '));
+    });
+
+    test('the opening-balance column is the one _onCreate uses', () {
+      // Shared with `DatabaseProvider._onCreate` as a constant rather than
+      // retyped there, so this assertion covers both and a fresh install cannot
+      // diverge from an upgraded one in silence.
+      final statements = migrationStatements(from: 5, to: 6);
+
+      expect(statements.first, contains(openingBalanceColumn));
+    });
+
+    test('the opening balance is NOT NULL with a zero default', () {
+      // Unlike the nullable columns above there is no "unset" state to
+      // represent: an account opened holding nothing holds zero, and a NULL
+      // would have to be read as zero at every use anyway.
+      final statement = migrationStatements(from: 5, to: 6).first;
+
+      expect(statement, contains('NOT NULL'));
+      expect(statement, contains('DEFAULT 0'));
+    });
+
+    test('existing accounts inherit their current balance as the opening one',
+        () {
+      // The substance of the migration, and the reason it is two statements
+      // rather than one. Left at DEFAULT 0, every account on an install whose
+      // bank quotes no balance - a cash-only user, or a credit card, which
+      // quotes an available limit - would derive a balance of zero.
+      final update = migrationStatements(from: 5, to: 6).last;
+
+      expect(
+        update,
+        'UPDATE accounts SET opening_balance_minor = current_balance_minor',
+      );
+    });
+
+    test('the backfill runs after the column it fills is added', () {
+      // Returned in the order they are executed in, and reversing these two
+      // would fail on a column that does not exist yet.
+      final statements = migrationStatements(from: 5, to: 6);
+
+      expect(
+        statements.indexWhere((s) => s.startsWith('ALTER TABLE')),
+        lessThan(statements.indexWhere((s) => s.startsWith('UPDATE'))),
+      );
+    });
+
+    test('stopping at v5 does not apply the v6 column', () {
+      final statements = migrationStatements(from: 1, to: 5);
+
+      expect(
+        statements.any((s) => s.contains('opening_balance_minor')),
+        isFalse,
+      );
+    });
   });
 }

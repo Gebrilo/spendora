@@ -6,6 +6,7 @@ import '../../domain/enums/transaction_status.dart';
 import '../../domain/enums/transaction_type.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
+import 'account_providers.dart';
 import 'budget_providers.dart';
 import 'insights_providers.dart';
 import 'message_ingestion_providers.dart';
@@ -17,8 +18,13 @@ import 'transaction_providers.dart';
 /// Amounts are always stored as unsigned magnitudes; the transaction type
 /// carries the direction and [Transaction.signedAmount] applies the sign.
 ///
-/// Every mutation re-syncs the affected envelopes' spent totals and refreshes
-/// the providers the screens read from.
+/// Every mutation re-syncs the affected envelopes' spent totals *and* the
+/// account balances, then refreshes the providers the screens read from.
+///
+/// The account half was missing entirely: money recorded as spent came off the
+/// envelope and left the account balance where it was, so Home showed the same
+/// figure however much was entered against it, and there was nothing to derive
+/// "how much is not yet in an envelope" from.
 class TransactionActions {
   final Ref _ref;
 
@@ -234,6 +240,11 @@ class TransactionActions {
     final sync = _ref.read(envelopeSpendSyncProvider);
     await sync.syncAll(envelopeIds.whereType<EnvelopeId>());
 
+    // Every account, not the one this transaction names. A transfer and an ATM
+    // withdrawal each move two accounts from a single row - see
+    // `AccountBalanceSync.syncEvery`.
+    await _ref.read(accountBalanceSyncProvider).syncEvery();
+
     _ref.invalidate(recentTransactionsProvider);
     _ref.invalidate(needsReviewTransactionsProvider);
     _ref.invalidate(needsReviewCountProvider);
@@ -242,6 +253,11 @@ class TransactionActions {
     _ref.invalidate(periodSummaryProvider);
     _ref.invalidate(topMerchantsProvider);
     _ref.invalidate(monthlyTrendProvider);
+    // The balance the sync above has just rewritten, and with it the unallocated
+    // figure derived from it. Without these the account row is correct in the
+    // database and stale on screen until something else happens to reload it.
+    _ref.invalidate(accountsProvider);
+    _ref.invalidate(activeAccountsProvider);
   }
 }
 

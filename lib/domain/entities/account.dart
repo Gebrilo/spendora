@@ -23,6 +23,19 @@ class Account extends Equatable {
   /// Current balance (cached, updated when transactions change)
   final Money currentBalance;
 
+  /// What the account held before any transaction was recorded against it.
+  ///
+  /// The starting point [currentBalance] is derived from - see
+  /// `AccountBalanceSync`. Kept separately because [currentBalance] is
+  /// overwritten: reconciliation replaces it with whatever balance the bank last
+  /// quoted, so the figure typed into the add-account form used to survive only
+  /// until the first import, and there was then nothing left to derive from.
+  ///
+  /// Set once, at creation, and never written again. Editing an account through
+  /// `AccountActions.update` deliberately leaves it alone: it is a fact about
+  /// the past, and changing it would silently move every balance derived since.
+  final Money openingBalance;
+
   /// Currency for this account
   final Currency currency;
 
@@ -47,6 +60,7 @@ class Account extends Equatable {
     required this.type,
     this.institution,
     required this.currentBalance,
+    required this.openingBalance,
     required this.currency,
     this.maskedCardDigits,
     this.isActive = true,
@@ -66,12 +80,17 @@ class Account extends Equatable {
     int displayOrder = 0,
   }) {
     final now = DateTime.now();
+    // One figure, stored in two columns, and that is the point: the balance
+    // starts where the user says it does, and only `currentBalance` moves from
+    // there.
+    final opening = initialBalance ?? Money.zero(currency);
     return Account(
       id: AccountId.generate(),
       name: name,
       type: type,
       institution: institution,
-      currentBalance: initialBalance ?? Money.zero(currency),
+      currentBalance: opening,
+      openingBalance: opening,
       currency: currency,
       maskedCardDigits: maskedCardDigits,
       isActive: true,
@@ -113,6 +132,8 @@ class Account extends Equatable {
   }
 
   /// Creates a copy with updated fields.
+  ///
+  /// [openingBalance] is deliberately absent: see the field.
   Account copyWith({
     String? name,
     AccountType? type,
@@ -130,6 +151,7 @@ class Account extends Equatable {
       type: type ?? this.type,
       institution: institution ?? this.institution,
       currentBalance: currentBalance ?? this.currentBalance,
+      openingBalance: openingBalance,
       currency: currency ?? this.currency,
       maskedCardDigits: maskedCardDigits ?? this.maskedCardDigits,
       isActive: isActive ?? this.isActive,
@@ -146,6 +168,7 @@ class Account extends Equatable {
         type,
         institution,
         currentBalance,
+        openingBalance,
         currency,
         maskedCardDigits,
         isActive,

@@ -71,7 +71,7 @@ class _FakeAccountRepository implements AccountRepository {
   Future<Account> update(Account account) async => account;
 
   @override
-  Future<void> delete(AccountId id, {bool deleteTransactions = false}) async {}
+  Future<void> delete(AccountId id) async {}
 
   @override
   Future<void> updateBalance(AccountId id, Money newBalance) async {
@@ -110,6 +110,7 @@ Account _account({
     type: AccountType.bank,
     institution: institution,
     currentBalance: Money.egpMajor(balance),
+    openingBalance: Money.egpMajor(balance),
     currency: Currency.egp,
     isActive: isActive,
     createdAt: now,
@@ -146,6 +147,11 @@ void main() {
       expect(find.text('Available to spend'), findsOneWidget);
       expect(find.byKey(homeAccountPagerKey), findsNothing);
       expect(find.byKey(homeAccountPageIndicatorKey), findsNothing);
+      // And says nothing at all about what is left to budget. With no account
+      // there is no evidence of what the user holds, and a figure of zero would
+      // be a claim rather than a blank - see `totalAccountBalanceProvider`.
+      expect(find.byKey(homeUnallocatedKey), findsNothing);
+      expect(find.text('Left to budget'), findsNothing);
     });
 
     testWidgets('one account shows its balance with no swipe affordance',
@@ -156,7 +162,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('CIB Current'), findsOneWidget);
-      expect(find.text(Money.egpMajor(12500).format()), findsOneWidget);
+      // Twice, and both are right: the headline balance, and "left to budget"
+      // below it. They coincide here because no envelope has claimed any of it,
+      // which is exactly what an account with no envelopes should report.
+      expect(find.text(Money.egpMajor(12500).format()), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(homeUnallocatedKey),
+          matching: find.text(Money.egpMajor(12500).format()),
+        ),
+        findsOneWidget,
+      );
       // The envelope-derived headline is gone: the card is about the account.
       expect(find.text('Available to spend'), findsNothing);
       // A one-page pager with one dot promises a swipe that goes nowhere.

@@ -106,28 +106,45 @@ class AccountRepositoryImpl implements AccountRepository {
   }
 
   @override
-  Future<void> delete(AccountId id, {bool deleteTransactions = false}) async {
+  Future<void> delete(AccountId id) async {
     final db = await _db;
 
+    // One transaction, and the order inside it is the foreign keys' order, not
+    // a preference. Every step has to run: skipping any one of them is what
+    // used to make this throw `FOREIGN KEY constraint failed` - see
+    // `AccountRepository.delete`.
     await db.transaction((txn) async {
-      if (deleteTransactions) {
-        // Delete associated transaction splits first
-        await txn.rawDelete('''
-          DELETE FROM transaction_splits
-          WHERE transaction_id IN (
-            SELECT id FROM transactions WHERE account_id = ?
-          )
-        ''', [id.value]);
+      // 1. Splits, which reference the transactions about to go. Declared
+      //    `ON DELETE CASCADE`, so SQLite would do this itself - done
+      //    explicitly because the cascade only fires while `foreign_keys` is
+      //    ON, and that pragma is per-connection.
+      await txn.rawDelete('''
+        DELETE FROM transaction_splits
+        WHERE transaction_id IN (
+          SELECT id FROM transactions WHERE account_id = ?
+        )
+      ''', [id.value]);
 
-        // Delete transactions
-        await txn.delete(
-          'transactions',
-          where: 'account_id = ?',
-          whereArgs: [id.value],
-        );
-      }
+      // 2. Rows on *other* accounts that name this one as where the money
+      //    went. They are not this account's history and are not deleted; only
+      //    the reference is cleared, or the accounts foreign key would refuse
+      //    the delete below on a row that has nothing else to do with it. An
+      //    ATM withdrawal from a bank into a since-deleted cash account is the
+      //    case that reaches this.
+      await txn.rawUpdate('''
+        UPDATE transactions
+        SET transfer_to_account_id = NULL, updated_at = ?
+        WHERE transfer_to_account_id = ? AND account_id != ?
+      ''', [DateTime.now().toIso8601String(), id.value, id.value]);
 
-      // Delete the account
+      // 3. The account's own transactions.
+      await txn.delete(
+        'transactions',
+        where: 'account_id = ?',
+        whereArgs: [id.value],
+      );
+
+      // 4. The account itself, now unreferenced.
       await txn.delete(
         'accounts',
         where: 'id = ?',

@@ -55,6 +55,27 @@ abstract class TransactionRepository {
   /// Retrieves all transactions for an account.
   Future<List<Transaction>> getByAccount(AccountId accountId);
 
+  /// How many transactions are recorded against [accountId].
+  ///
+  /// Counts every row, ignored ones included, because the question this
+  /// answers is "what would deleting this account destroy?" - and an ignored
+  /// transaction is still a row the `transactions -> accounts` foreign key
+  /// refuses to orphan.
+  Future<int> countByAccount(AccountId accountId);
+
+  /// Every transaction that moves money in or out of [accountId].
+  ///
+  /// Wider than [getByAccount] by exactly one case: a transfer or an ATM
+  /// withdrawal is stored as a single row against the account the money *left*,
+  /// naming its destination only in `transfer_to_account_id`. To the receiving
+  /// account that row is money arriving, and there is no second row to find it
+  /// by - so a balance derived from [getByAccount] alone would show cash
+  /// withdrawn from a bank as having vanished.
+  ///
+  /// Ignored rows are returned rather than filtered here: `AccountBalanceSync`
+  /// is where that policy lives, alongside the sign rules it belongs with.
+  Future<List<Transaction>> getAffectingAccount(AccountId accountId);
+
   /// Retrieves all transactions for an envelope.
   Future<List<Transaction>> getByEnvelope(EnvelopeId envelopeId);
 

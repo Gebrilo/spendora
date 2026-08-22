@@ -84,6 +84,7 @@ void main() {
     name: 'CIB Current',
     type: AccountType.bank,
     currentBalance: Money.egp(4000000),
+    openingBalance: Money.egp(4000000),
     currency: Currency.egp,
     maskedCardDigits: '1234',
     createdAt: receivedAt,
@@ -216,6 +217,19 @@ void main() {
           .toList()
         ..sort((a, b) => b.transactionDate.compareTo(a.transactionDate));
       return candidates.isEmpty ? null : candidates.first;
+    });
+    // The other half of the table stand-in, and the query `AccountBalanceSync`
+    // derives a balance from: every row on the account, plus any row that names
+    // it as a transfer destination. Modelled over the same `stored` map as the
+    // reads above, so the balance under test is derived by production's own
+    // rule from rows production's own `create` put there.
+    when(() => transactionRepo.getAffectingAccount(any()))
+        .thenAnswer((invocation) async {
+      final id = invocation.positionalArguments[0] as AccountId;
+      return stored.values
+          .where((t) => t.accountId == id || t.transferToAccountId == id)
+          .toList()
+        ..sort((a, b) => a.transactionDate.compareTo(b.transactionDate));
     });
     when(() => periodRepo.getCurrent())
         .thenAnswer((_) async => BudgetPeriod.forMonth(year: 2026, month: 3));
@@ -526,10 +540,15 @@ void main() {
   // an account was created and never again, and the balance on the Home screen
   // did not move for a single imported transaction.
   //
-  // The rule is derived, not accumulated: the account's balance is the one
-  // reported by its newest balance-bearing transaction. That is
-  // order-independent and self-correcting, which a running total of deltas
-  // would not be.
+  // The rule is derived, not accumulated: the balance reported by the account's
+  // newest balance-bearing transaction, plus every movement recorded since.
+  // Anchoring on the bank's latest word keeps it order-independent and
+  // self-correcting, which a running total of deltas would not be; applying the
+  // movements after it is what stops a message quoting no balance - or anything
+  // the user typed in by hand - being invisible.
+  //
+  // The anchor half of that was `_reconcileAccountBalance`, which this replaced.
+  // See `AccountBalanceSync`.
   group('MessageIngestionService account reconciliation', () {
     // Neither body states a date, so each transaction is dated by its own
     // message timestamp - see cibSmsAt.
@@ -586,14 +605,33 @@ void main() {
       verify(() => accountRepo.updateBalance(any(), any())).called(1);
     });
 
-    test('a first-ever message that states no balance changes nothing',
+    test('a first-ever message that states no balance still spends the money',
         () async {
       await buildService().processMessage(cardLimitSms);
 
-      // Whatever onboarding set, untouched. A credit-card charge reports a
-      // limit, so there is nothing here to reconcile against.
-      expect(await currentBalance(), bankAccount.currentBalance);
-      verifyNever(() => accountRepo.updateBalance(any(), any()));
+      // EGP 40,000 opening, less the EGP 1,338 charge. There is no balance to
+      // anchor on - a credit-card message reports an available *limit* - so the
+      // sum runs from the opening balance, and the charge comes off it.
+      //
+      // This is the behaviour that used to be missing, and it was the whole of
+      // the complaint: reconciliation only ever wrote a balance a message had
+      // quoted, so an account whose bank quotes none never moved at all, however
+      // much was spent from it.
+      expect((await currentBalance()).majorUnits, closeTo(38662.00, 0.01));
+      verify(() => accountRepo.updateBalance(any(), any())).called(1);
+    });
+
+    test('the opening balance is what an unanchored sum runs from', () async {
+      // The pair above and below turn on it, so it is worth pinning on its own:
+      // `current_balance_minor` is overwritten by every reconciliation, and
+      // deriving from it would compound each import into the next.
+      expect(bankAccount.openingBalance, bankAccount.currentBalance);
+
+      await buildService().processMessage(cardLimitSms);
+
+      final expected =
+          bankAccount.openingBalance.majorUnits - 1338.00;
+      expect((await currentBalance()).majorUnits, closeTo(expected, 0.01));
     });
 
     test('a duplicate message does not re-reconcile', () async {

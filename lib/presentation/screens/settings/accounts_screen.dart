@@ -17,6 +17,10 @@ class AccountsScreen extends ConsumerWidget {
   /// Present only for an account that is not already the default.
   static const Key setDefaultKey = ValueKey<String>('account-set-default');
 
+  /// Key of the delete confirmation dialog, so a test can assert on what it
+  /// says about the transactions that are about to go with the account.
+  static const Key deleteDialogKey = ValueKey<String>('account-delete-confirm');
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accountsAsync = ref.watch(accountsProvider);
@@ -355,17 +359,43 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     }
   }
 
+  /// Confirms, then deletes the account and everything recorded against it.
+  ///
+  /// The count is read *before* the dialog is raised rather than after, because
+  /// it is the whole content of the question being asked. Deleting an account
+  /// takes its transactions with it - `AccountRepository.delete` explains why
+  /// there is no alternative - and this screen used to promise the opposite in
+  /// so many words while the delete itself failed on a foreign key.
   Future<void> _delete() async {
     final account = widget.account;
     if (account == null) return;
 
+    final actions = ref.read(accountActionsProvider);
+    var messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _saving = true);
+
+    final int transactionCount;
+    try {
+      transactionCount = await actions.transactionCount(account.id);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not check the account: $error')),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() => _saving = false);
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        key: AccountsScreen.deleteDialogKey,
         title: Text('Delete ${account.name}?'),
-        content: const Text(
-          'The account is removed. Transactions recorded against it are kept.',
-        ),
+        content: Text(deleteWarningFor(transactionCount)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -382,13 +412,16 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     if (confirmed != true || !mounted) return;
 
     setState(() => _saving = true);
-    final messenger = ScaffoldMessenger.of(context);
+    // Re-read across the await above: the old messenger belongs to a context
+    // that the dialog may have outlived.
+    messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
 
     try {
-      await ref.read(accountActionsProvider).delete(account.id);
+      await actions.delete(account.id);
       navigator.pop();
     } catch (error) {
+      if (!mounted) return;
       setState(() => _saving = false);
       messenger.showSnackBar(
         SnackBar(content: Text('Could not delete account: $error')),
@@ -396,6 +429,24 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     }
   }
 }
+
+/// What deleting an account with [transactionCount] transactions will do.
+///
+/// A top-level function so the wording can be asserted without pumping the
+/// sheet, and so the singular case cannot quietly read "1 transactions".
+@visibleForTesting
+String deleteWarningFor(int transactionCount) {
+  if (transactionCount <= 0) {
+    return 'The account is removed. Nothing has been recorded against it yet, '
+        'so nothing else changes.';
+  }
+
+  final plural = transactionCount == 1 ? 'transaction' : 'transactions';
+  return 'This also deletes the $transactionCount $plural recorded against it, '
+      'and takes their spending back out of the envelopes they were budgeted '
+      'to. This cannot be undone.';
+}
+
 
 class _EmptyState extends StatelessWidget {
   final VoidCallback onAdd;

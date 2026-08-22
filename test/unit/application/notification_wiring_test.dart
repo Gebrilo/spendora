@@ -686,27 +686,29 @@ void main() {
         if (hash != null) stored[hash] = transaction;
         return transaction;
       });
-      // Ingestion reconciles the account balance after storing, so these two
-      // are reached on the salary path. This suite is about notifications, not
-      // balances: the query finds nothing and the balance is left alone.
+      // Ingestion derives the account balance after storing, so these are
+      // reached on the salary path. This suite is about notifications, not
+      // balances: the queries find nothing and the balance is left alone.
       when(() => transactionRepo.latestWithReportedBalance(any()))
           .thenAnswer((_) async => null);
+      when(() => transactionRepo.getAffectingAccount(any()))
+          .thenAnswer((_) async => <Transaction>[]);
       when(() => accountRepo.updateBalance(any(), any()))
           .thenAnswer((_) async {});
-      when(() => accountRepo.getActive()).thenAnswer(
-        (_) async => <Account>[
-          Account(
-            id: accountId,
-            name: 'CIB Current',
-            type: AccountType.bank,
-            currentBalance: Money.egp(4000000),
-            currency: Currency.egp,
-            maskedCardDigits: '1234',
-            createdAt: fixedDate,
-            updatedAt: fixedDate,
-          ),
-        ],
+      final account = Account(
+        id: accountId,
+        name: 'CIB Current',
+        type: AccountType.bank,
+        currentBalance: Money.egp(4000000),
+        openingBalance: Money.egp(4000000),
+        currency: Currency.egp,
+        maskedCardDigits: '1234',
+        createdAt: fixedDate,
+        updatedAt: fixedDate,
       );
+      when(() => accountRepo.getActive())
+          .thenAnswer((_) async => <Account>[account]);
+      when(() => accountRepo.getById(any())).thenAnswer((_) async => account);
       // The period this fixture pretends is current, and it must contain the
       // ingested messages' dates: BudgetCycleService compares boundaries, so a
       // period that does not hold "now" would be treated as an ended cycle and

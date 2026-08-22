@@ -11,6 +11,7 @@ import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/budget_period_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
+import '../budget/account_balance_sync.dart';
 import '../budget/budget_cycle_service.dart';
 import '../budget/envelope_spend_sync.dart';
 import '../categorization/categorization_engine.dart';
@@ -36,6 +37,14 @@ class MessageIngestionService {
   final AccountRepository _accountRepository;
   final BudgetPeriodRepository _budgetPeriodRepository;
   final EnvelopeSpendSync _envelopeSpendSync;
+
+  /// Brings the account's balance up to date after a transaction is stored.
+  ///
+  /// Built here from the two repositories this service already holds rather
+  /// than injected, because there is nothing about it for a caller to decide:
+  /// it takes no callbacks and applies no policy, unlike [EnvelopeSpendSync],
+  /// whose alert delivery the wiring caller owns.
+  final AccountBalanceSync _accountBalanceSync;
 
   /// Keeps the budget on the user's cycle before a transaction is filed.
   ///
@@ -88,7 +97,11 @@ class MessageIngestionService {
         _accountRepository = accountRepository,
         _budgetPeriodRepository = budgetPeriodRepository,
         _envelopeSpendSync = envelopeSpendSync,
-        _budgetCycle = budgetCycle;
+        _budgetCycle = budgetCycle,
+        _accountBalanceSync = AccountBalanceSync(
+          accountRepository: accountRepository,
+          transactionRepository: transactionRepository,
+        );
 
   /// Processes a single raw message through the ingestion pipeline.
   Future<IngestionResult> processMessage(RawFinancialMessage message) async {
@@ -152,8 +165,8 @@ class MessageIngestionService {
       await _envelopeSpendSync.sync(envelopeId);
     }
 
-    // Step 8: Bring the account's balance up to the bank's latest word.
-    await _reconcileAccountBalance(account);
+    // Step 8: Bring the account's balance up to date.
+    await _accountBalanceSync.sync(account.id);
 
     return IngestionSuccess(
       transactionId: transaction.id.value,
@@ -353,49 +366,13 @@ class MessageIngestionService {
     );
   }
 
-  /// Sets [account]'s balance to the one its newest balance-bearing message
-  /// stated.
-  ///
-  /// Derived from the transactions rather than accumulated from them, which is
-  /// the whole point. `AccountRepositoryImpl.updateBalance` had existed with no
-  /// callers, so an account's balance was written once at creation and never
-  /// again - the Home screen's figure did not move for a single import. The
-  /// obvious repair, adding or subtracting each transaction as it arrives, would
-  /// have been wrong in two ways this is not:
-  ///
-  /// - Messages arrive out of order. A backfill scan reads an inbox
-  ///   oldest-first, and a shared or pasted message can be months old. Taking
-  ///   the newest *reported* balance gives the same answer whatever order they
-  ///   were ingested in; summing deltas does not.
-  /// - Deltas accumulate error. One missed message, one duplicate, or one
-  ///   misparsed amount would skew the balance permanently. Here the next
-  ///   message that states a balance corrects the lot.
-  ///
-  /// No "last reconciled" state is needed either: [Transaction.transactionDate]
-  /// already carries it.
-  ///
-  /// Nothing happens when no transaction on the account reported a balance -
-  /// notably a credit-card account, because CIB reports an available *limit*
-  /// for a card rather than a balance. Such an account keeps whatever balance
-  /// it was created with, which is correct: there is no bank statement of it to
-  /// follow.
-  ///
-  /// Errors propagate, matching the envelope sync above. A balance shown as
-  /// current while silently failing to update is worse than a visible failure,
-  /// and the transaction is stored either way.
-  Future<void> _reconcileAccountBalance(Account account) async {
-    final latest =
-        await _transactionRepository.latestWithReportedBalance(account.id);
-    final reported = latest?.reportedBalance;
-    if (reported == null) return;
-
-    // Compared before writing so a message that states no balance - or restates
-    // one already applied - costs no write and no stream emission: updateBalance
-    // notifies every account listener.
-    if (reported == account.currentBalance) return;
-
-    await _accountRepository.updateBalance(account.id, reported);
-  }
+  // `_reconcileAccountBalance` lived here. It set the account's balance to the
+  // balance quoted by its newest balance-bearing message, which was right as far
+  // as it went and wrong in what it left out: an account whose messages quote no
+  // balance never moved at all, and neither did anything the user entered by
+  // hand. `AccountBalanceSync` keeps the quoted balance as the anchor and
+  // applies every movement since, so both paths are covered by one derivation -
+  // shared with `TransactionActions`, which had no reconciliation of any kind.
 
   /// Formats a description for the ingestion result.
   String _formatDescription(ParsedTransaction parsed) {
