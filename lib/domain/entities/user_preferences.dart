@@ -134,6 +134,7 @@ class UserPreferences extends Equatable {
     ThemeMode? themeMode,
     String? displayName,
     bool clearDisplayName = false,
+    bool clearSweepTarget = false,
     bool? notifyEnvelopeThreshold,
     bool? notifySalary,
     bool? notifySummary,
@@ -145,12 +146,19 @@ class UserPreferences extends Equatable {
       'clearDisplayName takes precedence, so the displayName passed alongside '
       'it would be dropped. Pass one or the other.',
     );
+    assert(
+      !(clearSweepTarget && sweepTargetEnvelopeId != null),
+      'clearSweepTarget takes precedence, so the sweepTargetEnvelopeId passed '
+      'alongside it would be dropped. Pass one or the other.',
+    );
 
     return UserPreferences(
       preferredCurrency: preferredCurrency ?? this.preferredCurrency,
       locale: locale ?? this.locale,
       firstDayOfBudgetMonth: firstDayOfBudgetMonth ?? this.firstDayOfBudgetMonth,
-      sweepTargetEnvelopeId: sweepTargetEnvelopeId ?? this.sweepTargetEnvelopeId,
+      sweepTargetEnvelopeId: clearSweepTarget
+          ? null
+          : (sweepTargetEnvelopeId ?? this.sweepTargetEnvelopeId),
       biometricLockEnabled: biometricLockEnabled ?? this.biometricLockEnabled,
       requireAuthOnOpen: requireAuthOnOpen ?? this.requireAuthOnOpen,
       hideAmountsInAppSwitcher: hideAmountsInAppSwitcher ?? this.hideAmountsInAppSwitcher,

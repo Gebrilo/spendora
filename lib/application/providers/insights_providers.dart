@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/insights/insights_service.dart';
+import 'preferences_providers.dart';
 import 'repository_providers.dart';
 
 /// Provider for the insights service.
@@ -48,7 +49,14 @@ final topMerchantsProvider = FutureProvider<List<MerchantSpending>>((ref) async 
 /// Provider for monthly trend (last 6 months).
 final monthlyTrendProvider = FutureProvider<List<MonthlyTrend>>((ref) async {
   final service = ref.watch(insightsServiceProvider);
-  return service.getMonthlyTrend(monthsBack: 6);
+  // On the user's own cycle, so these totals agree with the envelope totals on
+  // the budget screen. Calendar months would put a salary arriving on the 26th
+  // in a different bucket from the envelopes it funds.
+  final preferences = await ref.watch(userPreferencesProvider.future);
+  return service.getMonthlyTrend(
+    monthsBack: 6,
+    firstDayOfMonth: preferences.firstDayOfBudgetMonth,
+  );
 });
 
 /// State for selected time period in insights.

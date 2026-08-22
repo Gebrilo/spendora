@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../application/providers/providers.dart';
 import '../../../core/theme/spacing.dart';
+import '../../../domain/entities/user_preferences.dart';
 import '../../navigation/app_router.dart';
 import 'accounts_screen.dart';
 import 'rules_screen.dart';
@@ -58,6 +59,24 @@ class SettingsScreen extends ConsumerWidget {
                 subtitle: 'Customize envelope categories',
                 onTap: () => context.go(AppRoutes.envelopes),
               ),
+            ],
+          ),
+          _SettingsSection(
+            title: 'Budget cycle',
+            children: [
+              _SettingsTile(
+                icon: Icons.event_repeat_outlined,
+                title: 'Cycle starts on',
+                // Spelled out rather than shown as a bare number, because "1"
+                // and "the 1st" read very differently next to a date.
+                subtitle: preferences == null
+                    ? 'Loading...'
+                    : _cycleDayLabel(preferences.firstDayOfBudgetMonth),
+                onTap: preferences == null
+                    ? null
+                    : () => _pickCycleDay(context, ref, preferences.firstDayOfBudgetMonth),
+              ),
+              _SweepTargetTile(preferences: preferences),
             ],
           ),
           _SettingsSection(
@@ -505,6 +524,137 @@ class _SettingsTile extends StatelessWidget {
       ),
       trailing: trailing ?? (onTap != null ? const Icon(Icons.chevron_right) : null),
       onTap: onTap,
+    );
+  }
+}
+
+/// The cycle day as a person would say it.
+String _cycleDayLabel(int day) {
+  final suffix = switch (day % 100) {
+    11 || 12 || 13 => 'th',
+    _ => switch (day % 10) {
+        1 => 'st',
+        2 => 'nd',
+        3 => 'rd',
+        _ => 'th',
+      },
+  };
+  return day == 1
+      ? 'The 1st of each month'
+      : 'The $day$suffix of each month';
+}
+
+/// Lets the user pick the day their budget month begins.
+///
+/// Offered up to the 28th only. The period arithmetic clamps a 29th, 30th or
+/// 31st per month, but offering one would promise a boundary the calendar cannot
+/// keep in February - better to not offer it than to explain it.
+Future<void> _pickCycleDay(BuildContext context, WidgetRef ref, int current) async {
+  final chosen = await showModalBottomSheet<int>(
+    context: context,
+    isScrollControlled: true,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(Spacing.md),
+            child: Text(
+              'The day your money arrives is the day your budget should start.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: 28,
+              itemBuilder: (context, index) {
+                final day = index + 1;
+                return RadioListTile<int>(
+                  value: day,
+                  groupValue: current,
+                  title: Text(_cycleDayLabel(day)),
+                  onChanged: (value) => Navigator.of(context).pop(value),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  if (chosen == null || chosen == current) return;
+  await ref.read(preferencesActionsProvider).setFirstDayOfBudgetMonth(chosen);
+}
+
+/// Nominates the savings envelope that receives leftover money each cycle.
+///
+/// Only savings envelopes are offered: a spending envelope would be reset by the
+/// next cycle, so money swept into one would vanish. Shows why it is unavailable
+/// when the user has no savings envelope yet, rather than an empty picker.
+class _SweepTargetTile extends ConsumerWidget {
+  final UserPreferences? preferences;
+
+  const _SweepTargetTile({required this.preferences});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final envelopes = ref.watch(currentEnvelopesProvider).valueOrNull;
+    final savings = envelopes?.where((e) => e.isSavings && !e.isArchived).toList();
+    final targetId = preferences?.sweepTargetEnvelopeId;
+    final target = savings?.where((e) => e.id.value == targetId).firstOrNull;
+
+    final subtitle = switch ((savings, target)) {
+      (null, _) => 'Loading...',
+      ([], _) => 'Create a savings envelope to use this',
+      (_, null) => 'Not set - leftovers stay where they are',
+      (_, final chosen?) => 'Leftovers go to ${chosen.name}',
+    };
+
+    return _SettingsTile(
+      icon: Icons.savings_outlined,
+      title: 'Sweep leftovers into',
+      subtitle: subtitle,
+      onTap: savings == null || savings.isEmpty
+          ? null
+          : () async {
+              final chosen = await showModalBottomSheet<String?>(
+                context: context,
+                builder: (context) => SafeArea(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.all(Spacing.md),
+                        child: Text(
+                          'At the end of each cycle, whatever is left in your '
+                          'spending envelopes moves here.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                      for (final envelope in savings)
+                        RadioListTile<String?>(
+                          value: envelope.id.value,
+                          groupValue: targetId,
+                          title: Text(envelope.name),
+                          onChanged: (value) => Navigator.of(context).pop(value),
+                        ),
+                      ListTile(
+                        leading: const Icon(Icons.block_outlined),
+                        title: const Text('Do not sweep'),
+                        onTap: () => Navigator.of(context).pop(null),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+
+              if (!context.mounted) return;
+              await ref
+                  .read(preferencesActionsProvider)
+                  .setSweepTargetEnvelope(chosen);
+            },
     );
   }
 }

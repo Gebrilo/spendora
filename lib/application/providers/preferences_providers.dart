@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/repositories/user_preferences_repository_impl.dart';
 import '../../domain/entities/user_preferences.dart';
 import '../../domain/repositories/user_preferences_repository.dart';
+import 'budget_providers.dart';
 import 'repository_providers.dart';
 
 /// Provider for UserPreferencesRepository.
@@ -67,6 +68,36 @@ class PreferencesActions {
 
   Future<void> setThemeMode(ThemeMode mode) =>
       _apply((current) => current.copyWith(themeMode: mode));
+
+  /// Sets the day of the month the budget cycle starts on.
+  ///
+  /// Invalidates the current-period provider as well as preferences, because
+  /// moving the cycle day re-cuts the period the budget is measured over -
+  /// BudgetCycleService acts on the change the next time the period is read, and
+  /// the budget screens would otherwise keep showing the old boundaries until
+  /// something else happened to refresh them.
+  ///
+  /// Clamped to 1-28. A cycle day of 29, 30 or 31 does not exist in every month,
+  /// and while the period arithmetic clamps such a day per month, offering it
+  /// would promise a boundary the calendar cannot keep.
+  Future<void> setFirstDayOfBudgetMonth(int day) async {
+    await _apply(
+      (current) => current.copyWith(firstDayOfBudgetMonth: day.clamp(1, 28)),
+    );
+    _ref.invalidate(currentBudgetPeriodProvider);
+  }
+
+  /// Nominates the savings envelope that receives leftover money at the end of a
+  /// cycle, or clears it with null so nothing is swept.
+  Future<void> setSweepTargetEnvelope(String? envelopeId) async {
+    await _apply(
+      (current) => current.copyWith(
+        sweepTargetEnvelopeId: envelopeId,
+        clearSweepTarget: envelopeId == null,
+      ),
+    );
+    _ref.invalidate(currentBudgetPeriodProvider);
+  }
 
   /// Stores the greeting name. Blank or whitespace-only input clears it.
   Future<void> setDisplayName(String? name) {

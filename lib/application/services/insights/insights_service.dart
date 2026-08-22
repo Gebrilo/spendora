@@ -1,4 +1,5 @@
 import '../../../core/constants/transaction_labels.dart';
+import '../../../domain/entities/budget_period.dart';
 import '../../../domain/entities/transaction.dart';
 import '../../../domain/enums/transaction_type.dart';
 import '../../../domain/repositories/transaction_repository.dart';
@@ -196,27 +197,59 @@ class InsightsService {
     return result.take(limit).toList();
   }
 
-  /// Gets monthly spending trend.
+  /// Gets the spending trend, one entry per budget cycle.
+  ///
+  /// [firstDayOfMonth] is the user's cycle day, so a month here means the same
+  /// span the envelopes are budgeted over. With a calendar cycle nothing changes;
+  /// with a salary cycle it matters twice over. Calendar months would report
+  /// income and spending for a window the budget never used - a salary arriving
+  /// on the 26th would land in one bucket while the envelopes it funds sat in the
+  /// next - and the totals on this screen would disagree with the envelope totals
+  /// on the budget screen for reasons no user could be expected to work out.
+  ///
+  /// Each entry is labelled by the calendar month its cycle *starts* in, which is
+  /// how someone paid on the 26th of July describes that money: "July's pay".
   Future<List<MonthlyTrend>> getMonthlyTrend({
     int monthsBack = 6,
     Currency currency = Currency.egp,
+    int firstDayOfMonth = 1,
   }) async {
-    final now = DateTime.now();
     final result = <MonthlyTrend>[];
+    var period = BudgetPeriod.containing(
+      DateTime.now(),
+      firstDayOfMonth: firstDayOfMonth,
+    );
 
-    for (var i = monthsBack - 1; i >= 0; i--) {
-      final month = DateTime(now.year, now.month - i, 1);
-      final startDate = month;
-      final endDate = DateTime(month.year, month.month + 1, 0, 23, 59, 59);
+    // Walk back from the current cycle so the boundaries are the real ones,
+    // rather than subtracting months from today and hoping the arithmetic lands
+    // on a cycle day that exists in every month.
+    final periods = <BudgetPeriod>[period];
+    for (var i = 1; i < monthsBack; i++) {
+      period = BudgetPeriod.containing(
+        period.startDate.subtract(const Duration(days: 1)),
+        firstDayOfMonth: firstDayOfMonth,
+      );
+      periods.add(period);
+    }
 
+    for (final cycle in periods.reversed) {
       final summary = await getSpendingSummary(
-        startDate: startDate,
-        endDate: endDate,
+        startDate: cycle.startDate,
+        // Inclusive of the last day: endDate is a date, and a transaction at
+        // 20:40 on it belongs to this cycle.
+        endDate: DateTime(
+          cycle.endDate.year,
+          cycle.endDate.month,
+          cycle.endDate.day,
+          23,
+          59,
+          59,
+        ),
         currency: currency,
       );
 
       result.add(MonthlyTrend(
-        month: month,
+        month: cycle.startDate,
         income: summary.totalIncome,
         expenses: summary.totalExpenses,
         netCashFlow: summary.netCashFlow,
