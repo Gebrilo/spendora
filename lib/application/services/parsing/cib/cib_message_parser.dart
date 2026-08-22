@@ -1,13 +1,9 @@
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart';
-
 import '../../../../core/utils/arabic_digits.dart';
 import '../../../../domain/entities/parsed_transaction.dart';
 import '../../../../domain/entities/raw_financial_message.dart';
-import '../../../../domain/enums/currency.dart';
 import '../../../../domain/enums/transaction_type.dart';
 import '../../../../domain/value_objects/money.dart';
+import '../../message_ingestion/message_source_hash.dart';
 import '../bank_message_parser.dart';
 import 'cib_patterns.dart';
 
@@ -363,23 +359,65 @@ class CibMessageParser implements BankMessageParser {
   }
 
   // Extraction helpers
+  /// The amount the message says moved, in the currency the message names.
+  ///
+  /// Verb-anchored patterns first, generic ones as a fallback, EGP before any
+  /// other currency: see [CibPatterns.orderedAmountPatterns] for why each of
+  /// those orderings matters.
+  ///
+  /// ## Why a candidate figure can be refused
+  ///
+  /// The generic tiers take a figure because a currency token sits beside it,
+  /// with nothing to say that figure is the transaction. On a credit-card
+  /// message the first such figure is the available limit, and on a debit-card
+  /// message the available balance - and both were being booked as the amount
+  /// that moved. That is how a USD 60.00 charge came out as EGP 148,300.00: no
+  /// pattern could match a dollar amount, so the message fell to the generic
+  /// tier, which took the only EGP figure in the body - the whole card limit.
+  ///
+  /// So a figure the message itself *labels* is refused. If a candidate match
+  /// overlaps what [CibPatterns.balancePattern] or
+  /// [CibPatterns.availableLimitPattern] matched, the message has said what
+  /// that figure is, and a balance or a limit is never the amount that moved.
+  /// The search then continues - to the next occurrence of the same pattern, and
+  /// then to the next pattern - which is why "Card available limit is EGP
+  /// 77276.86. Your credit card was charged for 1338.00 EGP" now reports the
+  /// charge rather than the limit, a figure-before-token shape that no
+  /// verb-anchored pattern reaches.
+  ///
+  /// Whole matches are compared rather than the digits alone because Dart's
+  /// [Match] exposes no per-group offsets. It is the tighter test in any case:
+  /// every one of these patterns is contiguous, so a candidate overlapping a
+  /// balance clause is reading part of that clause.
+  ///
+  /// Returning null when every candidate is refused is deliberate. The message
+  /// then surfaces as unparsed, which the user can act on. A confident wrong
+  /// figure is worse than no figure, and this one was wrong by a factor of
+  /// 2,470.
   Money? _extractAmount(String body) {
-    // Verb-anchored patterns first, generic ones as a fallback: see
-    // CibPatterns.transactionAmountPatterns for why the order matters.
-    for (final pattern in CibPatterns.orderedAmountPatterns) {
-      final match = pattern.firstMatch(body);
-      if (match != null) {
-        final amountStr = match.group(1);
-        if (amountStr != null) {
-          final amount = _parseAmountString(amountStr);
-          if (amount != null) {
-            return Money.fromMajor(amount, Currency.egp);
-          }
-        }
+    final labelled = [
+      ...CibPatterns.balancePattern.allMatches(body),
+      ...CibPatterns.availableLimitPattern.allMatches(body),
+    ];
+
+    for (final candidate in CibPatterns.orderedAmountPatterns) {
+      for (final match in candidate.pattern.allMatches(body)) {
+        if (labelled.any((span) => _overlaps(match, span))) continue;
+
+        final figure = match.group(candidate.figureGroup);
+        if (figure == null) continue;
+
+        final amount = _parseAmountString(figure);
+        if (amount == null) continue;
+
+        return Money.fromMajor(amount, candidate.currencyOf(match));
       }
     }
     return null;
   }
+
+  /// Whether two matches cover any of the same text.
+  static bool _overlaps(Match a, Match b) => a.start < b.end && b.start < a.end;
 
   double? _parseAmountString(String str) {
     // Digits arrive ASCII here: each parse method translates the body through
@@ -457,15 +495,24 @@ class CibMessageParser implements BankMessageParser {
     return null;
   }
 
+  /// The balance the message reports, in the currency it reports it in.
+  ///
+  /// The currency comes from the token beside the figure rather than being
+  /// assumed EGP, so a foreign-currency account's balance is stored as that
+  /// currency. `AccountBalanceSync` only anchors on a balance matching the
+  /// account's own currency, so a misread one would be silently ignored rather
+  /// than visibly wrong - the worse of the two failures.
   Money? _extractBalance(String body) {
     final match = CibPatterns.balancePattern.firstMatch(body);
-    if (match != null && match.groupCount >= 1) {
-      final amount = _parseAmountString(match.group(1) ?? '');
-      if (amount != null) {
-        return Money.fromMajor(amount, Currency.egp);
-      }
-    }
-    return null;
+    if (match == null) return null;
+
+    final amount = _parseAmountString(match.group(2) ?? '');
+    if (amount == null) return null;
+
+    return Money.fromMajor(
+      amount,
+      CibPatterns.currencyForToken(match.group(1)),
+    );
   }
 
   /// The remaining credit limit, when the message states one.
@@ -475,13 +522,15 @@ class CibMessageParser implements BankMessageParser {
   /// [CibPatterns.availableLimitPattern].
   Money? _extractAvailableLimit(String body) {
     final match = CibPatterns.availableLimitPattern.firstMatch(body);
-    if (match != null && match.groupCount >= 1) {
-      final amount = _parseAmountString(match.group(1) ?? '');
-      if (amount != null) {
-        return Money.fromMajor(amount, Currency.egp);
-      }
-    }
-    return null;
+    if (match == null) return null;
+
+    final amount = _parseAmountString(match.group(2) ?? '');
+    if (amount == null) return null;
+
+    return Money.fromMajor(
+      amount,
+      CibPatterns.currencyForToken(match.group(1)),
+    );
   }
 
   /// When the transaction happened, according to the message itself.
@@ -582,34 +631,19 @@ class CibMessageParser implements BankMessageParser {
     return confidence.clamp(0.0, 1.0);
   }
 
+  /// Delegates to [MessageSourceHash], which is where the rule now lives: the
+  /// repair pass recomputes it for candidate amounts, and a second copy of it
+  /// here could drift out of step with that silently.
   String _generateHash(
     RawFinancialMessage message,
     Money? amount,
     DateTime transactionDate,
   ) {
-    final components = [
-      bankId,
-      message.sender ?? '',
-      amount?.minorUnits.toString() ?? '',
-      // The transaction's own date, not the message's arrival date. Those are
-      // the same thing for an SMS read out of the inbox, but a pasted or shared
-      // message arrives with DateTime.now(), so hashing arrival made one message
-      // hash differently on Monday and Tuesday and import twice. A date belongs
-      // in the hash - without one, a subscription charging the same amount at
-      // the same merchant every month would collapse into a single transaction -
-      // but it has to be the date the transaction happened.
-      transactionDate.toIso8601String().substring(0, 10),
-      // The message content itself, not merely its length: two distinct
-      // transactions on the same day for the same amount routinely produce
-      // equal-length bodies, and hashing the length collapsed them into one,
-      // silently discarding the second as a duplicate. normalizedBody is used
-      // so that case and surrounding whitespace still dedupe correctly.
-      message.normalizedBody,
-    ];
-
-    final input = components.join('|');
-    final bytes = utf8.encode(input);
-    final digest = sha256.convert(bytes);
-    return digest.toString().substring(0, 32);
+    return MessageSourceHash.of(
+      bankId: bankId,
+      message: message,
+      amount: amount,
+      transactionDate: transactionDate,
+    );
   }
 }

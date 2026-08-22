@@ -1,4 +1,5 @@
 import 'budget_providers.dart';
+import 'data_refresh.dart';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,6 +83,21 @@ final messageIngestionServiceProvider = Provider<MessageIngestionService>((ref) 
   );
 });
 
+/// Repairs amounts that were imported before the currency fix.
+///
+/// A one-off correction pass rather than part of a scan: it re-reads the inbox
+/// for messages already imported, which is work every scan would otherwise
+/// repeat forever to find rows that, once fixed, stay fixed. See
+/// [MisparsedAmountRepair].
+final misparsedAmountRepairProvider = Provider<MisparsedAmountRepair>((ref) {
+  return MisparsedAmountRepair(
+    parserRegistry: ref.watch(messageParserRegistryProvider),
+    transactionRepository: ref.watch(transactionRepositoryProvider),
+    accountRepository: ref.watch(accountRepositoryProvider),
+    envelopeSpendSync: ref.watch(envelopeSpendSyncProvider),
+  );
+});
+
 /// Provider for SMS permission status.
 final smsPermissionStatusProvider = FutureProvider<SmsPermissionStatus>((ref) async {
   final permissionService = ref.watch(smsPermissionServiceProvider);
@@ -99,11 +115,29 @@ class SmsScanNotifier extends StateNotifier<SmsScanState> {
   final SmsInboxReader _smsReader;
   final MessageIngestionService _ingestionService;
 
+  /// Used for one thing: publishing the scan's writes once it has finished.
+  ///
+  /// [MessageIngestionService] writes transactions and account balances through
+  /// the repositories, which no `FutureProvider` is watching, so before this the
+  /// screens went on showing whatever they had cached before the scan. A salary
+  /// message could be ingested, its transaction stored and the account balance
+  /// updated, and Home would still show the old total - which is exactly what
+  /// the user reported. See `refreshPersistedData`.
+  ///
+  /// Safe to hold, and safe to invalidate with: nothing this notifier's own
+  /// provider watches - `smsInboxReaderProvider`,
+  /// `messageIngestionServiceProvider`, and the repositories and dispatcher
+  /// under it - appears in that list, so refreshing cannot dispose the notifier
+  /// mid-scan.
+  final Ref _ref;
+
   SmsScanNotifier({
     required SmsInboxReader smsReader,
     required MessageIngestionService ingestionService,
+    required Ref ref,
   })  : _smsReader = smsReader,
         _ingestionService = ingestionService,
+        _ref = ref,
         super(const SmsScanState.idle());
 
   /// Starts scanning SMS inbox for bank messages.
@@ -125,6 +159,12 @@ class SmsScanNotifier extends StateNotifier<SmsScanState> {
     } catch (e) {
       state = SmsScanState.error(e.toString());
     }
+
+    // Outside the try, and after the state is set, on purpose. A scan that
+    // threw part-way through has still ingested everything it got to, so those
+    // rows must be published too; and the state is what the screen is waiting
+    // for, so it should not sit behind a dozen invalidations.
+    refreshPersistedData(_ref.invalidate);
   }
 
   /// Resets the scan state.
@@ -181,6 +221,7 @@ final smsScanNotifierProvider =
   return SmsScanNotifier(
     smsReader: smsReader,
     ingestionService: ingestionService,
+    ref: ref,
   );
 });
 

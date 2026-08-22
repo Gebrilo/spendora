@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../application/providers/providers.dart';
+import '../../../application/services/message_ingestion/message_ingestion.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../domain/entities/user_preferences.dart';
 import '../../navigation/app_router.dart';
@@ -97,6 +98,12 @@ class SettingsScreen extends ConsumerWidget {
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const RulesScreen()),
                 ),
+              ),
+              _SettingsTile(
+                icon: Icons.currency_exchange,
+                title: 'Recheck imported amounts',
+                subtitle: 'Fix foreign-currency bills read as EGP',
+                onTap: () => _repairAmounts(context, ref),
               ),
             ],
           ),
@@ -322,19 +329,111 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   /// Refreshes every provider that reads persisted data.
+  ///
+  /// The list itself lives in `refreshPersistedData`, which Home's
+  /// pull-to-refresh and a finished SMS scan also go through: one list, so a
+  /// provider added to the app cannot be refreshed on one path and left stale
+  /// on another.
   void _refreshEverything(WidgetRef ref) {
-    ref.invalidate(currentBudgetPeriodProvider);
-    ref.invalidate(currentEnvelopesProvider);
-    ref.invalidate(recentTransactionsProvider);
-    ref.invalidate(needsReviewCountProvider);
-    ref.invalidate(needsReviewTransactionsProvider);
-    ref.invalidate(accountsProvider);
-    ref.invalidate(activeAccountsProvider);
-    ref.invalidate(currentMonthSummaryProvider);
-    ref.invalidate(periodSummaryProvider);
-    ref.invalidate(topMerchantsProvider);
-    ref.invalidate(monthlyTrendProvider);
-    ref.invalidate(userPreferencesProvider);
+    refreshPersistedData(ref.invalidate);
+  }
+
+  /// Re-reads the bank messages behind imported transactions and corrects any
+  /// amount that was stored wrong.
+  ///
+  /// Behind a confirmation because it writes to transactions the user may have
+  /// filed and categorised, even though it only ever changes the figure that was
+  /// wrong. The dialog says what will change and what will not, because "fix my
+  /// amounts" is not a thing anyone should have to take on trust.
+  ///
+  /// Needs the SMS inbox: the message bodies are not stored, so with no inbox to
+  /// read there is nothing to compare against. Checked up front so the user gets
+  /// told that rather than a report of zero.
+  Future<void> _repairAmounts(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (!await ref.read(smsEnabledProvider.future)) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Reading bank messages is off, so there is nothing to check '
+            'against. Turn it on under Bank Messages first.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (!context.mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Recheck imported amounts?'),
+        content: const Text(
+          'A bill charged in a foreign currency used to be imported with the '
+          'wrong figure — usually your card limit. This reads those bank '
+          'messages again and corrects the amounts.\\n\\n'
+          'Your envelopes, notes and categories are kept, and anything you '
+          'have already corrected by hand is left alone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Recheck'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+    // See the note in the erase handler: the confirm dialog is an await.
+    if (!context.mounted) return;
+
+    try {
+      final result = await ref.read(misparsedAmountRepairProvider).run(
+            ref.read(smsInboxReaderProvider),
+          );
+
+      // Only when something moved. Invalidating on a no-op would throw away
+      // every cached read to display "nothing to fix".
+      if (result.changedAnything) _refreshEverything(ref);
+
+      messenger.showSnackBar(
+        SnackBar(content: Text(_repairSummary(result))),
+      );
+    } catch (error) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not recheck amounts: $error')),
+      );
+    }
+  }
+
+  /// The repair result as a sentence.
+  ///
+  /// Counts the user can act on, and no others: how many were corrected, and
+  /// how many were skipped because they had already been corrected by hand. The
+  /// rest of [AmountRepairResult] describes messages that were always fine or
+  /// were never imported, which is not news.
+  String _repairSummary(AmountRepairResult result) {
+    if (result.repaired == 0) {
+      return result.messagesRead == 0
+          ? 'No bank messages found to check.'
+          : 'Checked ${result.messagesRead} messages — nothing to fix.';
+    }
+
+    final fixed = result.repaired == 1
+        ? '1 amount corrected'
+        : '${result.repaired} amounts corrected';
+    final kept = result.editedByHand == 0
+        ? ''
+        : ', ${result.editedByHand} left as you edited them';
+    return '$fixed$kept.';
   }
 
   /// Debug-only: replaces the database contents with the demo dataset.

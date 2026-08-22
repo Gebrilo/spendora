@@ -44,129 +44,157 @@ class HomeScreen extends ConsumerWidget {
         ref.watch(userPreferencesProvider).valueOrNull?.displayName;
 
     return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          // App bar with greeting
-          SliverAppBar(
-            expandedHeight: 120,
-            floating: false,
-            pinned: true,
-            flexibleSpace: FlexibleSpaceBar(
-              title: Text(
-                homeGreeting(now: DateTime.now(), displayName: displayName),
-                style: theme.textTheme.titleLarge,
-              ),
-              titlePadding: const EdgeInsets.only(
-                left: Spacing.screenPadding,
-                bottom: Spacing.lg,
-              ),
-            ),
-          ),
-
-          // Budget summary card
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(Spacing.screenPadding),
-              child: _AvailableBalance(
-                accounts: accounts,
-                envelopeAvailable: totalAvailable,
-                spentThisMonth: totalSpent,
-                unallocated: unallocated,
+      body: RefreshIndicator(
+        onRefresh: () => _refresh(ref),
+        child: CustomScrollView(
+          slivers: [
+            // App bar with greeting
+            SliverAppBar(
+              expandedHeight: 120,
+              floating: false,
+              pinned: true,
+              flexibleSpace: FlexibleSpaceBar(
+                title: Text(
+                  homeGreeting(now: DateTime.now(), displayName: displayName),
+                  style: theme.textTheme.titleLarge,
+                ),
+                titlePadding: const EdgeInsets.only(
+                  left: Spacing.screenPadding,
+                  bottom: Spacing.lg,
+                ),
               ),
             ),
-          ),
 
-          // Needs review banner
-          needsReviewAsync.when(
-            data: (count) {
-              if (count == 0) return const SliverToBoxAdapter(child: SizedBox.shrink());
-              return SliverToBoxAdapter(
-                child: _NeedsReviewBanner(count: count),
-              );
-            },
-            loading: () => const SliverToBoxAdapter(child: SizedBox.shrink()),
-            error: (_, __) => const SliverToBoxAdapter(child: SizedBox.shrink()),
-          ),
-
-          // Envelopes section header
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Spacing.screenPadding,
-                Spacing.lg,
-                Spacing.screenPadding,
-                Spacing.sm,
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Envelopes',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  TextButton(
-                    onPressed: () => context.go(AppRoutes.envelopes),
-                    child: const Text('See all'),
-                  ),
-                ],
+            // Budget summary card
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(Spacing.screenPadding),
+                child: _AvailableBalance(
+                  accounts: accounts,
+                  envelopeAvailable: totalAvailable,
+                  spentThisMonth: totalSpent,
+                  unallocated: unallocated,
+                ),
               ),
             ),
-          ),
 
-          // Envelope list
-          envelopesAsync.when(
-            data: (envelopes) {
-              if (envelopes.isEmpty) {
-                return const SliverToBoxAdapter(
-                  child: _EmptyEnvelopesState(),
+            // Needs review banner
+            needsReviewAsync.when(
+              data: (count) {
+                if (count == 0) return const SliverToBoxAdapter(child: SizedBox.shrink());
+                return SliverToBoxAdapter(
+                  child: _NeedsReviewBanner(count: count),
                 );
-              }
-              return SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    final envelope = envelopes[index];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.screenPadding,
-                        vertical: Spacing.xs,
-                      ),
-                      child: EnvelopeCard(
-                        envelope: envelope,
-                        colorIndex: index,
-                        onTap: () => context
-                            .push('/envelopes/${envelope.id.value}'),
-                      ),
-                    );
-                  },
-                  childCount: envelopes.length > 6 ? 6 : envelopes.length,
-                ),
-              );
-            },
-            loading: () => const SliverToBoxAdapter(
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.all(Spacing.xxl),
-                  child: CircularProgressIndicator(),
-                ),
-              ),
+              },
+              loading: () => const SliverToBoxAdapter(child: SizedBox.shrink()),
+              error: (_, __) => const SliverToBoxAdapter(child: SizedBox.shrink()),
             ),
-            error: (error, _) => SliverToBoxAdapter(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(Spacing.xxl),
-                  child: Text('Error loading envelopes: $error'),
-                ),
-              ),
-            ),
-          ),
 
-          // Bottom padding
-          const SliverToBoxAdapter(
-            child: SizedBox(height: 100),
-          ),
-        ],
+            // Envelopes section header
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Spacing.screenPadding,
+                  Spacing.lg,
+                  Spacing.screenPadding,
+                  Spacing.sm,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Envelopes',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    TextButton(
+                      onPressed: () => context.go(AppRoutes.envelopes),
+                      child: const Text('See all'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Envelope list
+            envelopesAsync.when(
+              data: (envelopes) {
+                if (envelopes.isEmpty) {
+                  return const SliverToBoxAdapter(
+                    child: _EmptyEnvelopesState(),
+                  );
+                }
+                return SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) {
+                      final envelope = envelopes[index];
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Spacing.screenPadding,
+                          vertical: Spacing.xs,
+                        ),
+                        child: EnvelopeCard(
+                          envelope: envelope,
+                          colorIndex: index,
+                          onTap: () => context
+                              .push('/envelopes/${envelope.id.value}'),
+                        ),
+                      );
+                    },
+                    childCount: envelopes.length > 6 ? 6 : envelopes.length,
+                  ),
+                );
+              },
+              loading: () => const SliverToBoxAdapter(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(Spacing.xxl),
+                    child: CircularProgressIndicator(),
+                  ),
+                ),
+              ),
+              error: (error, _) => SliverToBoxAdapter(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(Spacing.xxl),
+                    child: Text('Error loading envelopes: $error'),
+                  ),
+                ),
+              ),
+            ),
+
+            // Bottom padding
+            const SliverToBoxAdapter(
+              child: SizedBox(height: 100),
+            ),
+          ],
+        ),
       ),
     );
+  }
+
+  /// Re-reads everything, then looks for bank messages that arrived since the
+  /// last scan.
+  ///
+  /// Both halves are needed and neither is enough on its own. The re-read is
+  /// what shows work already done - by the background scan task, or by a
+  /// message shared into the app - because ingestion writes through the
+  /// repositories and leaves every `FutureProvider` holding its cached answer.
+  /// The scan is what finds a message nothing has read yet, which on a phone
+  /// whose background work has been throttled is the salary SMS the user is
+  /// pulling down to look for.
+  ///
+  /// Re-read first, so a pull still refreshes the screen where there is no
+  /// inbox to scan - iOS, or a declined SMS permission. [smsEnabledProvider] is
+  /// checked rather than letting the scan fail, because a failed scan leaves an
+  /// error state behind that the import screen would then report.
+  ///
+  /// The scan publishes its own writes when it finishes; see [SmsScanNotifier].
+  Future<void> _refresh(WidgetRef ref) async {
+    refreshPersistedData(ref.invalidate);
+
+    if (await ref.read(smsEnabledProvider.future)) {
+      await ref.read(smsScanNotifierProvider.notifier).startScan();
+    }
   }
 }
 

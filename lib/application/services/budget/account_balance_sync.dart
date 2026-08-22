@@ -1,5 +1,6 @@
 import '../../../domain/entities/account.dart';
 import '../../../domain/entities/transaction.dart';
+import '../../../domain/enums/currency.dart';
 import '../../../domain/enums/transaction_status.dart';
 import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
@@ -132,15 +133,24 @@ class AccountBalanceSync {
 ///   its amount as an inflow. That is the other half of a transfer or an ATM
 ///   withdrawal, which exists as a single row against the account the money
 ///   left.
+/// * A row in a currency other than the account's is excluded entirely, and so
+///   is a balance it quotes. There is no exchange rate in this app - see
+///   `totalAccountBalanceProvider` - so a USD 60.00 charge on an EGP account
+///   can be neither converted nor added, and adding its minor units regardless
+///   moved the balance by E£ 60.00. Excluding it understates the balance until
+///   the bank quotes one that accounts for it, which the anchor rule above then
+///   adopts; that is the same trade the anchor already makes for a message this
+///   app never saw.
 Money deriveAccountBalance({
   required Account account,
   required List<Transaction> transactions,
 }) {
   final live = transactions
       .where((tx) => tx.status != TransactionStatus.ignored)
+      .where((tx) => tx.amount.currency == account.currency)
       .toList();
 
-  final anchor = _newestReportedBalance(live, account.id);
+  final anchor = _newestReportedBalance(live, account.id, account.currency);
 
   var minorUnits = anchor == null
       ? account.openingBalance.minorUnits
@@ -161,14 +171,21 @@ Money deriveAccountBalance({
 /// Deliberately restricted to rows whose own `accountId` matches: a transfer
 /// into this account is a row belonging to another one, and the balance its
 /// message quoted is that other account's, not this one's.
+///
+/// Restricted to balances quoted in [currency] for the same reason: a figure in
+/// another currency is not this account's balance, and adopting it as the anchor
+/// would replace the whole balance with a number in the wrong unit - the worst
+/// available outcome, because the anchor overrides every movement before it.
 Transaction? _newestReportedBalance(
   List<Transaction> transactions,
   AccountId accountId,
+  Currency currency,
 ) {
   Transaction? newest;
   for (final tx in transactions) {
     if (tx.accountId != accountId) continue;
     if (tx.reportedBalance == null) continue;
+    if (tx.reportedBalance!.currency != currency) continue;
     if (newest == null || tx.transactionDate.isAfter(newest.transactionDate)) {
       newest = tx;
     }

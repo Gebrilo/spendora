@@ -19,15 +19,39 @@ class InsightsService {
   })  : _transactionRepository = transactionRepository,
         _envelopeRepository = envelopeRepository;
 
+  /// The rows every figure on this screen is derived from: those already in the
+  /// currency being reported.
+  ///
+  /// This app holds no exchange rate - `totalAccountBalanceProvider` documents
+  /// why, and skips foreign-currency accounts for the same reason - so a charge
+  /// in another currency can be neither converted nor added.
+  ///
+  /// Every method here needs it, and for two different failures.
+  /// [getSpendingSummary] adds with `Money.operator+`, which *throws* on a
+  /// currency mismatch: one USD row in the range and the whole Insights screen
+  /// reported an error. The rest sum `minorUnits` directly and so failed
+  /// quietly instead, counting USD 60.00 as EGP 60.00.
+  ///
+  /// Filtering here rather than in each loop keeps the two failure modes from
+  /// drifting apart, and keeps the currency out of the arithmetic below.
+  static List<Transaction> _inCurrency(
+    List<Transaction> transactions,
+    Currency currency,
+  ) {
+    return transactions
+        .where((tx) => tx.amount.currency == currency)
+        .toList();
+  }
+
   /// Gets spending summary for a date range.
   Future<SpendingSummary> getSpendingSummary({
     required DateTime startDate,
     required DateTime endDate,
     Currency currency = Currency.egp,
   }) async {
-    final transactions = await _transactionRepository.getByDateRange(
-      startDate,
-      endDate,
+    final transactions = _inCurrency(
+      await _transactionRepository.getByDateRange(startDate, endDate),
+      currency,
     );
 
     var totalIncome = Money.zero(currency);
@@ -85,11 +109,12 @@ class InsightsService {
     required DateTime startDate,
     required DateTime endDate,
     required BudgetPeriodId periodId,
+    Currency currency = Currency.egp,
   }) async {
     final envelopes = await _envelopeRepository.getByBudgetPeriod(periodId);
-    final transactions = await _transactionRepository.getByDateRange(
-      startDate,
-      endDate,
+    final transactions = _inCurrency(
+      await _transactionRepository.getByDateRange(startDate, endDate),
+      currency,
     );
 
     // Group spending by envelope
@@ -123,7 +148,7 @@ class InsightsService {
       result.add(EnvelopeSpending(
         envelopeId: envelope.id,
         envelopeName: envelope.name,
-        amountSpent: Money.fromMinorUnits(spent, Currency.egp),
+        amountSpent: Money.fromMinorUnits(spent, currency),
         budgetAmount: envelope.allocatedAmount,
         percentage: percentage,
         color: _getEnvelopeColor(envelope.name),
@@ -135,8 +160,8 @@ class InsightsService {
       result.add(EnvelopeSpending(
         envelopeId: null,
         envelopeName: TransactionLabels.uncategorizedEnvelope,
-        amountSpent: Money.fromMinorUnits(uncategorizedAmount, Currency.egp),
-        budgetAmount: Money.zero(Currency.egp),
+        amountSpent: Money.fromMinorUnits(uncategorizedAmount, currency),
+        budgetAmount: Money.zero(currency),
         percentage: totalSpending > 0 ? (uncategorizedAmount / totalSpending * 100) : 0.0,
         color: 0xFF9E9E9E, // Grey
       ));
@@ -153,10 +178,11 @@ class InsightsService {
     required DateTime startDate,
     required DateTime endDate,
     int limit = 10,
+    Currency currency = Currency.egp,
   }) async {
-    final transactions = await _transactionRepository.getByDateRange(
-      startDate,
-      endDate,
+    final transactions = _inCurrency(
+      await _transactionRepository.getByDateRange(startDate, endDate),
+      currency,
     );
 
     // Group by merchant
@@ -188,7 +214,7 @@ class InsightsService {
     final result = merchantSpending.entries
         .map((e) => MerchantSpending(
               merchantName: e.key,
-              totalAmount: Money.fromMinorUnits(e.value.totalAmount, Currency.egp),
+              totalAmount: Money.fromMinorUnits(e.value.totalAmount, currency),
               transactionCount: e.value.transactionCount,
             ))
         .toList()

@@ -623,7 +623,12 @@ void main() {
     // in this group prevents for the token-first spelling. Asserted so the
     // remaining cost is visible in the suite and a future fix has somewhere to
     // land; when that fix arrives, change this to expect 1338.00.
-    test('documents the figure-before-currency gap', () {
+    // Was 'documents the figure-before-currency gap', which asserted the limit.
+    // A figure printed before its token still reaches no verb-anchored pattern,
+    // but the generic tier no longer takes the limit on the way past: see
+    // `CibMessageParser._extractAmount`, and cib_parser_currency_test.dart for
+    // the rest of that behaviour.
+    test('closes the figure-before-currency gap', () {
       final result = parser.parse(_createMessage(
         'Card available limit is EGP 77276.86. Your credit card was charged '
         'for 1338.00 EGP at Instashop',
@@ -631,7 +636,7 @@ void main() {
 
       expect(result, isA<ParseSuccess>());
       expect((result as ParseSuccess).transaction.amount.majorUnits,
-          closeTo(77276.86, 0.01));
+          closeTo(1338.00, 0.01));
     });
 
     // Pins the user's verbatim message. Not the guard for verb anchoring: this

@@ -93,6 +93,13 @@ class EnvelopeSpendSync {
     for (final tx in transactions) {
       if (tx.status == TransactionStatus.ignored) continue;
 
+      // A charge in another currency is not spend against this envelope's
+      // budget, and its minor units are not this envelope's minor units. There
+      // is no exchange rate in this app - see `totalAccountBalanceProvider` -
+      // so the choice is to exclude it or to count USD 60.00 as E£ 60.00, which
+      // is what the bare `minorUnits` sum below used to do.
+      if (tx.amount.currency != envelope.currency) continue;
+
       if (tx.transactionType.affectsEnvelopeSpending) {
         spentMinor += tx.amount.minorUnits.abs();
       } else if (tx.transactionType == TransactionType.refund) {

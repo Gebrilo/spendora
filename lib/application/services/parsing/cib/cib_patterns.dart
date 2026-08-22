@@ -1,3 +1,5 @@
+import '../../../../domain/enums/currency.dart';
+
 /// Regex patterns for parsing CIB bank messages.
 ///
 /// These patterns are designed to match various CIB message formats
@@ -84,7 +86,33 @@ abstract class CibPatterns {
     caseSensitive: false,
   );
 
-  /// Amounts tied to a transaction verb, tried before [amountPatterns].
+  /// Every currency token CIB writes beside a figure, as regex alternations.
+  ///
+  /// Kept in two tiers because the order they are tried in is load-bearing -
+  /// see [orderedAmountPatterns] - and because two of the symbols are
+  /// ambiguous:
+  ///
+  /// * `£` is sterling on its own and the second half of the Egyptian `E£`. The
+  ///   lookbehind on it is what stops the foreign tier reading "E£ 250.00" as
+  ///   GBP 250.00.
+  /// * Three-letter codes occur inside ordinary words - `SAR` inside CAESAR,
+  ///   `LE` inside SAMPLE - and a merchant name is routinely followed by a
+  ///   figure. Every token is therefore preceded by a not-a-letter lookbehind,
+  ///   so "CAESAR 500" names no amount. That guard matters more than it did
+  ///   while EGP was the only tier: widening the vocabulary widens the false
+  ///   positives there are to reject.
+  ///
+  /// A *trailing* boundary is deliberately absent. CIB writes "EGP1234.56" with
+  /// no space, and there is no word boundary between `P` and `1`.
+  static const egpTokens = r'EGP|LE|E£';
+  static const foreignTokens = r'USD|EUR|GBP|SAR|AED|\$|€|(?<![A-Za-z])£';
+  static const anyTokens = '$egpTokens|$foreignTokens';
+
+  /// The token alternation as it is spliced into a pattern: guarded, and
+  /// capturing so the caller can tell which currency matched.
+  static String _token(String tokens) => '(?<![A-Za-z])($tokens)';
+
+  /// Amounts tied to a transaction verb, tried before the generic tiers.
   ///
   /// A CIB message routinely names two or three amounts - what moved, what is
   /// left, and how much credit limit remains - and the generic patterns below
@@ -98,88 +126,198 @@ abstract class CibPatterns {
   /// beside a verb is more often a date, a time, a reference number or a
   /// percentage than an amount: "Purchase 884321 of EGP 625.40" booked the
   /// reference number as EGP 884321, and "An amount of 500 reward points has
-  /// been credited" invented a EGP 500 inflow from nothing. The token itself
-  /// says nothing about the currency - the caller hardcodes EGP whichever
-  /// pattern matched, generic ones included.
+  /// been credited" invented a EGP 500 inflow from nothing.
   ///
-  /// The accepted cost: a figure printed before its token - "charged for
-  /// 1338.00 EGP" - matches none of these and falls through to the generic
-  /// patterns, which take the first figure in the message. On a limit-first or
-  /// balance-first message that is the limit or the balance, i.e. the wrong
-  /// number. Pinned by the test 'documents the figure-before-currency gap'.
-  static final transactionAmountPatterns = [
-    // Token, figure, then the verb - "EGP 1338.00 has been charged", "An
-    // instalment of EGP 1000.00 was debited". Tried first because a message
-    // whose amount precedes its verb would otherwise fall through to the
-    // forward pattern below, which then anchors on a *later* verb and reports
-    // that sentence's figure: a EGP 1000 instalment was read as the EGP 12000
-    // purchase it was taken against. The verb must follow the figure
-    // immediately, bar an auxiliary, or "balance is EGP 4500.00 after your
-    // account was debited" would match the balance.
-    //
-    // Only past and perfect auxiliaries, never "is"/"are": those admit habitual
-    // clauses, which describe a standing arrangement rather than an event, and a
-    // standing arrangement quoted beside a real transaction was being read as
-    // the transaction. "EGP 15.00 is charged monthly for SMS alerts. Your card
-    // was charged for EGP 1338.00 at Instashop" booked EGP 15.00.
-    RegExp(
-      r'(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)\s+(?:has\s+been|have\s+been|was|were)\s+'
-      r'(?:charged|debited|credited|withdrawn|transferred|deposited|refunded|reversed|settled|deducted|paid)\b',
-      caseSensitive: false,
-    ),
-    // Verb, then the figure - CIB's usual spelling, "was charged for EGP
-    // 1338.00".
-    RegExp(
-      r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|deposited|refunded|reversed|settled|deducted|paid|purchase|payment)'
-      r'\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)',
-      caseSensitive: false,
-    ),
-    // "you spent EGP 300.00 at CARREFOUR" - an event, and the only form of
-    // "spent" that names a transaction. The bare verb is deliberately absent
-    // from the forward pattern above, because CIB also writes "you have spent
-    // EGP 20000.00 of your monthly limit", a running total against the limit;
-    // read as an amount it overstated a EGP 1338 charge fifteenfold. Requiring
-    // the trailing "at"/"on" keeps the event and rejects the total, and mirrors
-    // how purchasePatterns already distinguishes them. It also sits below the
-    // forward pattern, which is belt to that brace rather than a second
-    // independent guard: measured, a spend-to-date quoted ahead of a
-    // forward-form charge stays correct under either the trailing-token
-    // requirement or this position alone, and misreads the total as the amount
-    // only if both are given up.
-    RegExp(
-      r'spent\s*(?:of|for|with|by)?\s*(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)\s+(?:at|on)\b',
-      caseSensitive: false,
-    ),
-    // "An amount of EGP 5000.00 has been credited ...". The figure precedes its
-    // verb here and the verb is too far away for the reverse pattern's
-    // auxiliary-only gap, so no pattern above reaches it.
-    RegExp(
-      r'amount\s+of\s+(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)',
-      caseSensitive: false,
-    ),
-  ];
+  /// The token used to say nothing about the currency - the caller hardcoded
+  /// EGP whichever pattern matched. That is what booked a USD 60.00 charge as
+  /// EGP 148,300.00: no pattern here could match a dollar amount, so the
+  /// message fell through to the generic tier, which took the first EGP figure
+  /// in the body - the card's available limit. The token is now captured and
+  /// resolved through [currencyForToken], and the same four shapes are built a
+  /// second time over [foreignTokens].
+  static List<AmountPattern> _verbAnchoredPatternsFor(String tokens) {
+    final token = _token(tokens);
+    return [
+      // Token, figure, then the verb - "EGP 1338.00 has been charged", "An
+      // instalment of EGP 1000.00 was debited". Tried first because a message
+      // whose amount precedes its verb would otherwise fall through to the
+      // forward pattern below, which then anchors on a *later* verb and reports
+      // that sentence's figure: a EGP 1000 instalment was read as the EGP 12000
+      // purchase it was taken against. The verb must follow the figure
+      // immediately, bar an auxiliary, or "balance is EGP 4500.00 after your
+      // account was debited" would match the balance.
+      //
+      // Only past and perfect auxiliaries, never "is"/"are": those admit
+      // habitual clauses, which describe a standing arrangement rather than an
+      // event, and a standing arrangement quoted beside a real transaction was
+      // being read as the transaction. "EGP 15.00 is charged monthly for SMS
+      // alerts. Your card was charged for EGP 1338.00 at Instashop" booked
+      // EGP 15.00.
+      AmountPattern(
+        RegExp(
+          '$token'
+          r'\s*([0-9,]+\.?\d*)\s+(?:has\s+been|have\s+been|was|were)\s+'
+          r'(?:charged|debited|credited|withdrawn|transferred|deposited|refunded|reversed|settled|deducted|paid)\b',
+          caseSensitive: false,
+        ),
+        tokenGroup: 1,
+        figureGroup: 2,
+      ),
+      // Verb, then the figure - CIB's usual spelling, "was charged for EGP
+      // 1338.00".
+      AmountPattern(
+        RegExp(
+          r'(?:charged|debited|credited|withdraw(?:n|al)|transferred|deposited|refunded|reversed|settled|deducted|paid|purchase|payment)'
+          r'\s*(?:of|for|with|by)?\s*'
+          '$token'
+          r'\s*([0-9,]+\.?\d*)',
+          caseSensitive: false,
+        ),
+        tokenGroup: 1,
+        figureGroup: 2,
+      ),
+      // "you spent EGP 300.00 at CARREFOUR" - an event, and the only form of
+      // "spent" that names a transaction. The bare verb is deliberately absent
+      // from the forward pattern above, because CIB also writes "you have spent
+      // EGP 20000.00 of your monthly limit", a running total against the limit;
+      // read as an amount it overstated a EGP 1338 charge fifteenfold. Requiring
+      // the trailing "at"/"on" keeps the event and rejects the total, and mirrors
+      // how purchasePatterns already distinguishes them. It also sits below the
+      // forward pattern, which is belt to that brace rather than a second
+      // independent guard: measured, a spend-to-date quoted ahead of a
+      // forward-form charge stays correct under either the trailing-token
+      // requirement or this position alone, and misreads the total as the amount
+      // only if both are given up.
+      AmountPattern(
+        RegExp(
+          r'spent\s*(?:of|for|with|by)?\s*'
+          '$token'
+          r'\s*([0-9,]+\.?\d*)\s+(?:at|on)\b',
+          caseSensitive: false,
+        ),
+        tokenGroup: 1,
+        figureGroup: 2,
+      ),
+      // "An amount of EGP 5000.00 has been credited ...". The figure precedes
+      // its verb here and the verb is too far away for the reverse pattern's
+      // auxiliary-only gap, so no pattern above reaches it.
+      AmountPattern(
+        RegExp(
+          r'amount\s+of\s+'
+          '$token'
+          r'\s*([0-9,]+\.?\d*)',
+          caseSensitive: false,
+        ),
+        tokenGroup: 1,
+        figureGroup: 2,
+      ),
+    ];
+  }
 
-  // Amount patterns - various formats. The fallback tier: reached only when
-  // no pattern in transactionAmountPatterns above matched, and blind to which
-  // of a message's several figures is the transaction.
-  static final amountPatterns = [
-    // EGP 1,234.56 or EGP1234.56
-    RegExp(r'(?:EGP|LE|E£)\s*([0-9,]+\.?\d*)', caseSensitive: false),
-    // 1,234.56 EGP
-    RegExp(r'([0-9,]+\.?\d*)\s*(?:EGP|LE|E£)', caseSensitive: false),
+  /// The generic tier: a token beside a figure, with no verb to say the figure
+  /// is the transaction. Reached only when no verb-anchored pattern matched, and
+  /// blind to which of a message's several figures moved.
+  ///
+  /// Being blind is survivable only because the parser now refuses a figure the
+  /// message itself labels as a balance or a limit - see
+  /// `CibMessageParser._extractAmount`. Without that refusal this tier is the
+  /// hole every wrong amount came through.
+  static List<AmountPattern> _genericPatternsFor(String tokens) {
+    final token = _token(tokens);
+    return [
+      // EGP 1,234.56 or EGP1234.56
+      AmountPattern(
+        RegExp('$token' r'\s*([0-9,]+\.?\d*)', caseSensitive: false),
+        tokenGroup: 1,
+        figureGroup: 2,
+      ),
+      // 1,234.56 EGP - the figure before its token, so the groups are the other
+      // way round. This is why [AmountPattern] carries the positions rather than
+      // fixing them by convention.
+      AmountPattern(
+        RegExp(r'([0-9,]+\.?\d*)\s*' '$token', caseSensitive: false),
+        tokenGroup: 2,
+        figureGroup: 1,
+      ),
+    ];
+  }
+
+  /// Verb-anchored amounts written in EGP.
+  static final transactionAmountPatterns = _verbAnchoredPatternsFor(egpTokens);
+
+  /// Verb-anchored amounts written in any other supported currency.
+  static final foreignTransactionAmountPatterns =
+      _verbAnchoredPatternsFor(foreignTokens);
+
+  /// Generic EGP amounts.
+  static final amountPatterns = _genericPatternsFor(egpTokens);
+
+  /// Generic amounts in any other supported currency.
+  static final foreignAmountPatterns = _genericPatternsFor(foreignTokens);
+
+  /// Amounts named by a label rather than a currency token, so the currency is
+  /// unknown and is read as EGP.
+  static final untokenizedAmountPatterns = [
     // Amount: 1234.56
-    RegExp(r'(?:amount|amt)[:\s]+([0-9,]+\.?\d*)', caseSensitive: false),
+    AmountPattern(
+      RegExp(r'(?:amount|amt)[:\s]+([0-9,]+\.?\d*)', caseSensitive: false),
+      figureGroup: 1,
+    ),
     // Debit/Credit of 1234.56
-    RegExp(r'(?:debit|credit)(?:ed)?\s+(?:of\s+)?([0-9,]+\.?\d*)', caseSensitive: false),
+    AmountPattern(
+      RegExp(r'(?:debit|credit)(?:ed)?\s+(?:of\s+)?([0-9,]+\.?\d*)',
+          caseSensitive: false),
+      figureGroup: 1,
+    ),
   ];
 
-  /// Every amount pattern in the order the parser tries them: the verb-anchored
-  /// tier first, the generic tier as a fallback. Built once here, beside the two
-  /// lists it orders, rather than being spread together on every parse.
+  /// Every amount pattern in the order the parser tries them.
+  ///
+  /// EGP's verb-anchored tier comes before the foreign one on purpose. CIB
+  /// settles a foreign charge in EGP and quotes the original alongside - "was
+  /// charged for EGP 2910.00 (USD 60.00)" - and the EGP figure is the money
+  /// that actually left the account. A verb-anchored EGP amount is therefore
+  /// the better answer whenever the message offers one, and only a message that
+  /// offers none should be read in a foreign currency.
+  ///
+  /// Both generic tiers come last, and the untokenized pair last of all: a
+  /// pattern that cannot even see a currency is the weakest evidence there is.
   static final orderedAmountPatterns = [
     ...transactionAmountPatterns,
+    ...foreignTransactionAmountPatterns,
     ...amountPatterns,
+    ...foreignAmountPatterns,
+    ...untokenizedAmountPatterns,
   ];
+
+  /// The currency a matched token names.
+  ///
+  /// Lives beside the alternations above because it must list exactly the same
+  /// tokens: one added to the regex and not to this switch resolves to the
+  /// wrong currency, and one added here and not to the regex never matches.
+  ///
+  /// Null - a pattern that captured no token at all - and anything
+  /// unrecognised are both EGP, which is the assumption the parser made for
+  /// every token before foreign amounts were read at all.
+  static Currency currencyForToken(String? token) {
+    switch (token?.toUpperCase()) {
+      case 'USD':
+      case r'$':
+        return Currency.usd;
+      case 'EUR':
+      case '€':
+        return Currency.eur;
+      case 'GBP':
+      case '£':
+        return Currency.gbp;
+      case 'SAR':
+        return Currency.sar;
+      case 'AED':
+        return Currency.aed;
+      default:
+        return Currency.egp;
+    }
+  }
 
   /// The balance the message reports after the transaction.
   ///
@@ -201,11 +339,22 @@ abstract class CibPatterns {
   /// above still read with them in place - including the bare "Your balance is
   /// 4500" - and "Balance verification pending 1234 approval" and "Your
   /// balance is unavailable at the moment" correctly yield nothing.
+  ///
+  /// The currency token is captured, not merely tolerated, so a balance quoted
+  /// in a foreign currency is stored as that currency instead of being relabelled
+  /// EGP. It stays optional: CIB writes the bare "Your balance is 4500" too, and
+  /// [currencyForToken] reads a missing token as EGP.
   static final balancePattern = RegExp(
     r'\b(?:available\s+balance|avl\s*bal(?:ance)?|balance|bal)\b'
-    r'\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+    r'\s*(?:is|of|:)?\s*'
+    '(?:$_guardedAnyToken)?'
+    r'\s*([0-9,]+\.?\d*)',
     caseSensitive: false,
   );
+
+  /// [anyTokens], guarded and capturing, for the two patterns below that treat
+  /// the token as optional.
+  static final String _guardedAnyToken = _token(anyTokens);
 
   /// The credit limit still available on a card.
   ///
@@ -214,7 +363,9 @@ abstract class CibPatterns {
   /// the transaction would overstate every credit-card account by its whole
   /// limit.
   static final availableLimitPattern = RegExp(
-    r'available\s+limit\s*(?:is|of|:)?\s*(?:EGP|LE|E£)?\s*([0-9,]+\.?\d*)',
+    r'available\s+limit\s*(?:is|of|:)?\s*'
+    '(?:$_guardedAnyToken)?'
+    r'\s*([0-9,]+\.?\d*)',
     caseSensitive: false,
   );
 
@@ -637,4 +788,35 @@ abstract class CibPatterns {
     RegExp(r'reminder', caseSensitive: false),
     RegExp(r'survey', caseSensitive: false),
   ];
+}
+
+/// An amount pattern, and where in a match its answer sits.
+///
+/// The generic tier writes the figure both before and after its currency token,
+/// so the group numbers differ from pattern to pattern and cannot be fixed by
+/// convention. Carrying them beside the pattern is what lets the parser read
+/// every tier through one loop.
+///
+/// [tokenGroup] is 0 for a pattern that names no currency at all;
+/// `CibPatterns.currencyForToken` reads that as EGP.
+class AmountPattern {
+  const AmountPattern(
+    this.pattern, {
+    required this.figureGroup,
+    this.tokenGroup = 0,
+  });
+
+  final RegExp pattern;
+
+  /// The group holding the digits of the amount.
+  final int figureGroup;
+
+  /// The group holding the currency token, or 0 when the pattern has none.
+  final int tokenGroup;
+
+  /// The currency [match] names, defaulting to EGP.
+  Currency currencyOf(RegExpMatch match) {
+    if (tokenGroup == 0) return Currency.egp;
+    return CibPatterns.currencyForToken(match.group(tokenGroup));
+  }
 }
