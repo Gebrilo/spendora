@@ -14,6 +14,16 @@ class UserPreferences extends Equatable {
   /// First day of the budget month (1-28)
   final int firstDayOfBudgetMonth;
 
+  /// The savings envelope that receives whatever is left in the spending
+  /// envelopes when a budget cycle ends.
+  ///
+  /// Null means no target has been chosen, and a rollover then leaves the
+  /// leftovers where they are rather than guessing an envelope to move real
+  /// money into. Held as a plain id rather than an EnvelopeId so that a
+  /// preferences row survives the envelope being deleted: the rollover resolves
+  /// it and skips the sweep if it no longer exists.
+  final String? sweepTargetEnvelopeId;
+
   /// Whether biometric lock is enabled
   final bool biometricLockEnabled;
 
@@ -65,6 +75,7 @@ class UserPreferences extends Equatable {
     this.preferredCurrency = Currency.egp,
     this.locale = 'en_EG',
     this.firstDayOfBudgetMonth = 1,
+    this.sweepTargetEnvelopeId,
     this.biometricLockEnabled = false,
     this.requireAuthOnOpen = true,
     this.hideAmountsInAppSwitcher = true,
@@ -114,6 +125,7 @@ class UserPreferences extends Equatable {
     Currency? preferredCurrency,
     String? locale,
     int? firstDayOfBudgetMonth,
+    String? sweepTargetEnvelopeId,
     bool? biometricLockEnabled,
     bool? requireAuthOnOpen,
     bool? hideAmountsInAppSwitcher,
@@ -138,6 +150,7 @@ class UserPreferences extends Equatable {
       preferredCurrency: preferredCurrency ?? this.preferredCurrency,
       locale: locale ?? this.locale,
       firstDayOfBudgetMonth: firstDayOfBudgetMonth ?? this.firstDayOfBudgetMonth,
+      sweepTargetEnvelopeId: sweepTargetEnvelopeId ?? this.sweepTargetEnvelopeId,
       biometricLockEnabled: biometricLockEnabled ?? this.biometricLockEnabled,
       requireAuthOnOpen: requireAuthOnOpen ?? this.requireAuthOnOpen,
       hideAmountsInAppSwitcher: hideAmountsInAppSwitcher ?? this.hideAmountsInAppSwitcher,
@@ -193,6 +206,7 @@ class UserPreferences extends Equatable {
       preferredCurrency: preferredCurrency,
       locale: locale,
       firstDayOfBudgetMonth: firstDayOfBudgetMonth,
+      sweepTargetEnvelopeId: sweepTargetEnvelopeId,
       biometricLockEnabled: biometricLockEnabled,
       requireAuthOnOpen: requireAuthOnOpen,
       hideAmountsInAppSwitcher: hideAmountsInAppSwitcher,
@@ -217,6 +231,7 @@ class UserPreferences extends Equatable {
         preferredCurrency,
         locale,
         firstDayOfBudgetMonth,
+        sweepTargetEnvelopeId,
         biometricLockEnabled,
         requireAuthOnOpen,
         hideAmountsInAppSwitcher,

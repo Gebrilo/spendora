@@ -6,8 +6,13 @@ abstract class BudgetPeriodRepository {
   /// Retrieves all budget periods, ordered by start date descending.
   Future<List<BudgetPeriod>> getAll();
 
-  /// Retrieves the current budget period (creates if not exists).
-  Future<BudgetPeriod> getCurrent();
+  /// Retrieves the current budget period, creating it if none exists.
+  ///
+  /// [firstDayOfMonth] is the cycle day the period should be built on when one
+  /// has to be created. It does not re-cut an existing period: advancing the
+  /// budget when a cycle ends, and re-aligning it when the cycle day changes,
+  /// both belong to `BudgetCycleService`, which owns the envelope consequences.
+  Future<BudgetPeriod> getCurrent({int firstDayOfMonth = 1});
 
   /// Retrieves a budget period by ID.
   Future<BudgetPeriod?> getById(BudgetPeriodId id);
@@ -19,7 +24,7 @@ abstract class BudgetPeriodRepository {
   Future<BudgetPeriod> create(BudgetPeriod period);
 
   /// Creates the next budget period based on current settings.
-  Future<BudgetPeriod> createNext();
+  Future<BudgetPeriod> createNext({int firstDayOfMonth = 1});
 
   /// Sets a period as the current period.
   Future<void> setCurrent(BudgetPeriodId id);

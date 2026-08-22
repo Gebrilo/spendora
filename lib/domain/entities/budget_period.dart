@@ -41,7 +41,7 @@ class BudgetPeriod extends Equatable {
     int firstDayOfMonth = 1,
     bool isCurrent = false,
   }) {
-    final startDate = DateTime(year, month, firstDayOfMonth);
+    final startDate = DateTime(year, month, _clampDay(year, month, firstDayOfMonth));
     final endDate = _calculateEndDate(year, month, firstDayOfMonth);
     final name = _formatMonthName(year, month);
 
@@ -55,14 +55,64 @@ class BudgetPeriod extends Equatable {
     );
   }
 
-  /// Creates the current month's budget period.
-  factory BudgetPeriod.current({int firstDayOfMonth = 1}) {
-    final now = DateTime.now();
+  /// Creates the budget period that contains [date].
+  ///
+  /// This is the factory to use whenever the question is "which period does
+  /// this date belong to", which is almost always the question. [forMonth] names
+  /// a period by the calendar month its start falls in, and those are the same
+  /// thing only when [firstDayOfMonth] is 1.
+  ///
+  /// With a cycle starting on the 26th, the period containing the 22nd of August
+  /// began on the 26th of *July*. Asking [forMonth] for August would return a
+  /// period starting on the 26th of August - one that has not begun yet - which
+  /// is how a salary-day budget ends up empty for the first three weeks of every
+  /// cycle.
+  ///
+  /// A [firstDayOfMonth] later than a month is long is clamped to that month's
+  /// last day, so a cycle starting on the 31st runs from the 28th in February
+  /// rather than silently rolling into March.
+  factory BudgetPeriod.containing(
+    DateTime date, {
+    int firstDayOfMonth = 1,
+    bool isCurrent = false,
+  }) {
+    final day = _clampDay(date.year, date.month, firstDayOfMonth);
+    // Before this month's cycle day, the period began in the previous month.
+    final startsThisMonth = date.day >= day;
+    final anchor = startsThisMonth
+        ? DateTime(date.year, date.month)
+        : DateTime(date.year, date.month - 1);
+
     return BudgetPeriod.forMonth(
-      year: now.year,
-      month: now.month,
+      year: anchor.year,
+      month: anchor.month,
+      firstDayOfMonth: firstDayOfMonth,
+      isCurrent: isCurrent,
+    );
+  }
+
+  /// Creates the budget period containing today.
+  factory BudgetPeriod.current({int firstDayOfMonth = 1}) {
+    return BudgetPeriod.containing(
+      DateTime.now(),
       firstDayOfMonth: firstDayOfMonth,
       isCurrent: true,
+    );
+  }
+
+  /// The period that follows this one, on the same cycle day.
+  ///
+  /// Derived from [startDate] rather than from [endDate] + 1 day, so the cycle
+  /// day survives a short month: a cycle on the 31st runs to the 28th of
+  /// February, and the period after it must return to the 31st of March rather
+  /// than inheriting the 1st from where February happened to end.
+  BudgetPeriod next({int firstDayOfMonth = 1, bool isCurrent = false}) {
+    final anchor = DateTime(startDate.year, startDate.month + 1);
+    return BudgetPeriod.forMonth(
+      year: anchor.year,
+      month: anchor.month,
+      firstDayOfMonth: firstDayOfMonth,
+      isCurrent: isCurrent,
     );
   }
 
@@ -106,14 +156,25 @@ class BudgetPeriod extends Equatable {
     );
   }
 
+  /// The cycle day, clamped to the length of the given month.
+  ///
+  /// A cycle day of 29, 30 or 31 does not exist in every month. Passing it
+  /// straight to DateTime would roll the date into the following month - the 31st
+  /// of February becoming the 3rd of March - which would silently shorten one
+  /// period and lengthen the next.
+  static int _clampDay(int year, int month, int firstDayOfMonth) {
+    final daysInMonth = DateTime(year, month + 1, 0).day;
+    return firstDayOfMonth.clamp(1, daysInMonth);
+  }
+
   static DateTime _calculateEndDate(int year, int month, int firstDayOfMonth) {
-    // End date is the day before next period starts
-    DateTime nextPeriodStart;
-    if (month == 12) {
-      nextPeriodStart = DateTime(year + 1, 1, firstDayOfMonth);
-    } else {
-      nextPeriodStart = DateTime(year, month + 1, firstDayOfMonth);
-    }
+    // End date is the day before the next period starts, with the cycle day
+    // clamped in the *next* month rather than this one: a period starting on the
+    // 31st of January ends on the 27th of February, the day before a cycle day
+    // clamped to the 28th.
+    final nextMonth = DateTime(year, month + 1);
+    final nextDay = _clampDay(nextMonth.year, nextMonth.month, firstDayOfMonth);
+    final nextPeriodStart = DateTime(nextMonth.year, nextMonth.month, nextDay);
     return nextPeriodStart.subtract(const Duration(days: 1));
   }
 

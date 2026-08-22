@@ -92,6 +92,7 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
         'preferred_currency': preferences.preferredCurrency.code,
         'locale': preferences.locale,
         'first_day_of_budget_month': preferences.firstDayOfBudgetMonth,
+        'sweep_target_envelope_id': preferences.sweepTargetEnvelopeId,
         'biometric_lock_enabled': preferences.biometricLockEnabled ? 1 : 0,
         'require_auth_on_open': preferences.requireAuthOnOpen ? 1 : 0,
         'hide_amounts_in_app_switcher':
@@ -125,6 +126,7 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
       locale: row['locale'] as String? ?? 'en_EG',
       firstDayOfBudgetMonth:
           (row['first_day_of_budget_month'] as num?)?.toInt() ?? 1,
+      sweepTargetEnvelopeId: row['sweep_target_envelope_id'] as String?,
       biometricLockEnabled: _asBool(row['biometric_lock_enabled']),
       requireAuthOnOpen: _asBool(row['require_auth_on_open'], fallback: true),
       hideAmountsInAppSwitcher:

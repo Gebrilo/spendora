@@ -65,10 +65,24 @@ const _v4 = <String>[
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.
+/// The column introduced in version 5, shared with `_onCreate` as [_v4]'s is.
+///
+/// Nullable, and it must stay nullable: NULL means "no envelope has been chosen
+/// to receive the leftover money at the end of a cycle", which is the correct
+/// state for every existing install and for anyone who keeps no savings
+/// envelope. With no target, a rollover carries leftovers nowhere rather than
+/// guessing an envelope to move real money into.
+const sweepTargetColumn = 'sweep_target_envelope_id TEXT';
+
+const _v5 = <String>[
+  'ALTER TABLE user_preferences ADD COLUMN $sweepTargetColumn',
+];
+
 List<String> migrationStatements({required int from, required int to}) {
   final statements = <String>[];
   if (from < 2 && to >= 2) statements.addAll(_v2);
   if (from < 3 && to >= 3) statements.addAll(_v3);
   if (from < 4 && to >= 4) statements.addAll(_v4);
+  if (from < 5 && to >= 5) statements.addAll(_v5);
   return statements;
 }

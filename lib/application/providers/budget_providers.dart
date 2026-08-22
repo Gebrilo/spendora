@@ -4,12 +4,28 @@ import '../../domain/entities/budget_period.dart';
 import '../../domain/entities/envelope.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
+import '../services/budget/budget_cycle_service.dart';
+import 'preferences_providers.dart';
 import 'repository_providers.dart';
 
+/// Keeps the budget on the user's cycle, and closes a cycle when it ends.
+final budgetCycleServiceProvider = Provider<BudgetCycleService>((ref) {
+  return BudgetCycleService(
+    periodRepository: ref.watch(budgetPeriodRepositoryProvider),
+    envelopeRepository: ref.watch(envelopeRepositoryProvider),
+    preferencesRepository: ref.watch(userPreferencesRepositoryProvider),
+  );
+});
+
 /// Provider for the current budget period.
+///
+/// Goes through [BudgetCycleServiceProvider] rather than reading the repository
+/// directly, because reading is what advances the budget: nothing else in the
+/// app crosses a cycle boundary, and before this existed the period created on
+/// first launch stayed current forever. The call is idempotent, so watching it
+/// from several screens does not sweep the same money twice.
 final currentBudgetPeriodProvider = FutureProvider<BudgetPeriod>((ref) async {
-  final repository = ref.watch(budgetPeriodRepositoryProvider);
-  return repository.getCurrent();
+  return ref.watch(budgetCycleServiceProvider).ensureCurrentPeriod();
 });
 
 /// Provider for all budget periods.

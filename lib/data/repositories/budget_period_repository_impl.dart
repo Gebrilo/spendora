@@ -31,7 +31,7 @@ class BudgetPeriodRepositoryImpl implements BudgetPeriodRepository {
   }
 
   @override
-  Future<BudgetPeriod> getCurrent() async {
+  Future<BudgetPeriod> getCurrent({int firstDayOfMonth = 1}) async {
     final db = await _db;
     final maps = await db.query(
       'budget_periods',
@@ -44,8 +44,10 @@ class BudgetPeriodRepositoryImpl implements BudgetPeriodRepository {
       return BudgetPeriodModel.fromMap(maps.first).toEntity();
     }
 
-    // Create current period if none exists
-    final currentPeriod = BudgetPeriod.current();
+    // Create the period containing today, on the caller's cycle day. Not
+    // BudgetPeriod.forMonth: with a cycle day past the 1st, the period holding
+    // today usually began in the previous calendar month.
+    final currentPeriod = BudgetPeriod.current(firstDayOfMonth: firstDayOfMonth);
     return create(currentPeriod);
   }
 
@@ -100,17 +102,11 @@ class BudgetPeriodRepositoryImpl implements BudgetPeriodRepository {
   }
 
   @override
-  Future<BudgetPeriod> createNext() async {
-    final current = await getCurrent();
-    final nextMonth = current.endDate.add(const Duration(days: 1));
-
-    final nextPeriod = BudgetPeriod.forMonth(
-      year: nextMonth.year,
-      month: nextMonth.month,
-      isCurrent: false,
-    );
-
-    return create(nextPeriod);
+  Future<BudgetPeriod> createNext({int firstDayOfMonth = 1}) async {
+    final current = await getCurrent(firstDayOfMonth: firstDayOfMonth);
+    // Derived from the current period rather than from endDate + 1 day, so a
+    // cycle day clamped by a short month returns to its real day afterwards.
+    return create(current.next(firstDayOfMonth: firstDayOfMonth));
   }
 
   @override
