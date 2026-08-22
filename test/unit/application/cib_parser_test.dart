@@ -1082,6 +1082,66 @@ void main() {
       expect(parser.parse(pasted), isA<ParseSuccess>());
     });
 
+    test('reads an amount written in Arabic numerals', () {
+      final result = parser.parse(_createMessage(
+        'Your account ending with#1234 was debited with EGP ١٣٣٨٫٠٠ at TALABAT '
+        'on 19/08/26. Available balance is EGP 4500.00',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      final tx = (result as ParseSuccess).transaction;
+      // Not 4500.00: the balance is the figure this used to pick, because the
+      // real amount was invisible to every ASCII-only capture class.
+      expect(tx.amount.majorUnits, closeTo(1338.00, 0.01));
+      expect(tx.merchantRaw, 'TALABAT');
+    });
+
+    test('reads a date written in Arabic numerals', () {
+      final result = parser.parse(_createMessage(
+        'Your account ending with#1234 was debited with EGP 250.00 at TALABAT '
+        'on ٢٠/٠٨/٢٦',
+      ));
+
+      expect(result, isA<ParseSuccess>());
+      expect((result as ParseSuccess).transaction.transactionDate,
+          DateTime(2026, 8, 20));
+    });
+
+    test('hashes a pasted message the same on any day', () {
+      // A share-intent paste carries receivedAt = now, not the bank's timestamp,
+      // so hashing arrival imported the same message twice on two days.
+      RawFinancialMessage pastedOn(DateTime day) => RawFinancialMessage(
+            body: _accountDebit,
+            sender: null,
+            receivedAt: day,
+            source: TransactionSource.sharedText,
+          );
+
+      final first = parser.parse(pastedOn(DateTime(2026, 8, 19, 13, 2)));
+      final second = parser.parse(pastedOn(DateTime(2026, 8, 25, 9, 0)));
+
+      expect(first, isA<ParseSuccess>());
+      expect(second, isA<ParseSuccess>());
+      expect((second as ParseSuccess).transaction.sourceHash,
+          (first as ParseSuccess).transaction.sourceHash);
+    });
+
+    test('still tells two same-day, same-amount transactions apart', () {
+      // Why a date belongs in the hash at all: a repeated charge must not
+      // collapse into its predecessor.
+      final a = parser.parse(_createMessage(
+        'Your card ending with#7956 was charged for EGP 50.00 at CAFE on '
+        '19/08/26 at 09:00',
+      ));
+      final b = parser.parse(_createMessage(
+        'Your card ending with#7956 was charged for EGP 50.00 at CAFE on '
+        '19/08/26 at 17:30',
+      ));
+
+      expect((a as ParseSuccess).transaction.sourceHash,
+          isNot((b as ParseSuccess).transaction.sourceHash));
+    });
+
     test('still declines a message from another bank', () {
       final hsbc = RawFinancialMessage(
         body: 'HSBC: Your card was used',

@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../../../core/utils/arabic_digits.dart';
 import '../../../../domain/entities/parsed_transaction.dart';
 import '../../../../domain/entities/raw_financial_message.dart';
 import '../../../../domain/enums/currency.dart';
@@ -192,9 +192,11 @@ class CibMessageParser implements BankMessageParser {
 
   // Parse implementations
   ParsedTransaction? _parsePurchase(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final merchant = _extractMerchant(body);
     final cardSuffix = _extractCardSuffix(body);
@@ -205,12 +207,12 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.purchase,
       amount: amount,
       merchantRaw: merchant,
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: _calculateConfidence(amount, merchant, cardSuffix),
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
       metadata: {
         if (availableLimit != null)
@@ -220,9 +222,11 @@ class CibMessageParser implements BankMessageParser {
   }
 
   ParsedTransaction? _parseAtmWithdrawal(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final cardSuffix = _extractCardSuffix(body);
     final balance = _extractBalance(body);
@@ -231,20 +235,22 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.atmWithdrawal,
       amount: amount,
       merchantRaw: 'ATM Withdrawal',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: 0.95,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
     );
   }
 
   ParsedTransaction? _parseIncomingTransfer(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final balance = _extractBalance(body);
     final sender = _extractTransferParty(body, incoming: true);
@@ -253,19 +259,21 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.income,
       amount: amount,
       merchantRaw: sender ?? 'Transfer Received',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
     );
   }
 
   ParsedTransaction? _parseOutgoingTransfer(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final balance = _extractBalance(body);
     final recipient = _extractTransferParty(body, incoming: false);
@@ -274,19 +282,21 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.transfer,
       amount: amount,
       merchantRaw: recipient ?? 'Transfer Sent',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
     );
   }
 
   ParsedTransaction? _parseSalary(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final balance = _extractBalance(body);
 
@@ -294,20 +304,22 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.income,
       amount: amount,
       merchantRaw: 'Salary',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       balanceAfter: balance,
       confidence: 0.95,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
       metadata: {'income_type': 'salary'},
     );
   }
 
   ParsedTransaction? _parseRefund(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final merchant = _extractMerchant(body);
     final cardSuffix = _extractCardSuffix(body);
@@ -317,20 +329,22 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.refund,
       amount: amount,
       merchantRaw: merchant ?? 'Refund',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       cardSuffix: cardSuffix,
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
     );
   }
 
   ParsedTransaction? _parseFee(RawFinancialMessage message) {
-    final body = message.body;
+    final body = ArabicDigits.toAscii(message.body);
     final amount = _extractAmount(body);
     if (amount == null) return null;
+
+    final transactionDate = _extractTransactionDate(body, message.receivedAt);
 
     final balance = _extractBalance(body);
     final feeType = _extractFeeType(body);
@@ -339,11 +353,11 @@ class CibMessageParser implements BankMessageParser {
       type: TransactionType.bankFee,
       amount: amount,
       merchantRaw: feeType ?? 'Bank Fee',
-      transactionDate: _extractTransactionDate(body, message.receivedAt),
+      transactionDate: transactionDate,
       balanceAfter: balance,
       confidence: 0.90,
       source: message.source,
-      sourceHash: _generateHash(message, amount),
+      sourceHash: _generateHash(message, amount, transactionDate),
       bankId: bankId,
     );
   }
@@ -368,32 +382,18 @@ class CibMessageParser implements BankMessageParser {
   }
 
   double? _parseAmountString(String str) {
-    // Remove currency symbols, commas, spaces
-    var cleaned = str
+    // Digits arrive ASCII here: each parse method translates the body through
+    // ArabicDigits.toAscii before any pattern runs, which is the only place the
+    // translation can work. Every amount pattern captures with [0-9,], which is
+    // ASCII-only under Dart's regex semantics, so converting *after* the match -
+    // as this method used to - converted nothing: the pattern had already failed
+    // to capture an Arabic-Indic amount, and a Western-digit balance elsewhere
+    // in the message was taken as the transaction instead.
+    final cleaned = str
         .replaceAll(RegExp(r'[EGP£LE,\s]', caseSensitive: false), '')
-        .replaceAll('٫', '.')  // Arabic decimal separator - unreachable, see below
         .trim();
 
-    // Arabic-Indic digits are NOT supported, despite this conversion. Every
-    // amount pattern in CibPatterns captures with [0-9,], which is ASCII-only,
-    // so an Arabic-digit amount is never captured in the first place and
-    // neither this call nor the '٫' replacement above can ever fire. Widening
-    // the capture classes is what a real fix needs; the digit mapping itself
-    // already exists, done correctly, in AmountFormatter._asciiFor.
-    cleaned = _convertArabicNumerals(cleaned);
-
     return double.tryParse(cleaned);
-  }
-
-  String _convertArabicNumerals(String str) {
-    const arabicNumerals = '٠١٢٣٤٥٦٧٨٩';
-    const westernNumerals = '0123456789';
-
-    var result = str;
-    for (var i = 0; i < arabicNumerals.length; i++) {
-      result = result.replaceAll(arabicNumerals[i], westernNumerals[i]);
-    }
-    return result;
   }
 
   /// The shape of a capture that is really the user's own account, not a payer.
@@ -582,12 +582,23 @@ class CibMessageParser implements BankMessageParser {
     return confidence.clamp(0.0, 1.0);
   }
 
-  String _generateHash(RawFinancialMessage message, Money? amount) {
+  String _generateHash(
+    RawFinancialMessage message,
+    Money? amount,
+    DateTime transactionDate,
+  ) {
     final components = [
       bankId,
       message.sender ?? '',
       amount?.minorUnits.toString() ?? '',
-      message.receivedAt.toIso8601String().substring(0, 10), // Date only
+      // The transaction's own date, not the message's arrival date. Those are
+      // the same thing for an SMS read out of the inbox, but a pasted or shared
+      // message arrives with DateTime.now(), so hashing arrival made one message
+      // hash differently on Monday and Tuesday and import twice. A date belongs
+      // in the hash - without one, a subscription charging the same amount at
+      // the same merchant every month would collapse into a single transaction -
+      // but it has to be the date the transaction happened.
+      transactionDate.toIso8601String().substring(0, 10),
       // The message content itself, not merely its length: two distinct
       // transactions on the same day for the same amount routinely produce
       // equal-length bodies, and hashing the length collapsed them into one,
