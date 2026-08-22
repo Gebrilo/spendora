@@ -1142,6 +1142,71 @@ void main() {
           isNot((b as ParseSuccess).transaction.sourceHash));
     });
 
+    test('parses every current CIB wording, skipping none', () {
+      // The whole point of this plan in one assertion: each of these was either
+      // dropped, mis-signed or misnamed before it. If a future pattern change
+      // breaks one, this fails by name rather than by a silent skip.
+      final expected = <String, ({TransactionType type, double amount, String? merchant})>{
+        _ccCharge: (type: TransactionType.purchase, amount: 1338.00, merchant: 'Instashop'),
+        _accountDebit: (type: TransactionType.purchase, amount: 250.00, merchant: 'TALABAT'),
+        _cashWithdrawal: (type: TransactionType.atmWithdrawal, amount: 2000.00, merchant: 'ATM Withdrawal'),
+        _incomingTransfer: (type: TransactionType.income, amount: 5000.00, merchant: 'AHMED ALI'),
+        _outgoingTransfer: (type: TransactionType.transfer, amount: 1000.00, merchant: 'MOHAMED'),
+      };
+
+      expected.forEach((body, want) {
+        final result = parser.parse(_createMessage(body));
+        expect(result, isA<ParseSuccess>(), reason: body);
+
+        final tx = (result as ParseSuccess).transaction;
+        expect(tx.type, want.type, reason: body);
+        expect(tx.amount.majorUnits, closeTo(want.amount, 0.01), reason: body);
+        expect(tx.merchantRaw, want.merchant, reason: body);
+        // Stored unsigned; the direction carries the sign.
+        expect(tx.amount.isPositive, isTrue, reason: body);
+      });
+    });
+
+    test('signs every current CIB wording by its direction', () {
+      // The user's original complaint was that everything read as positive.
+      final expected = <String, TransactionDirection>{
+        _ccCharge: TransactionDirection.outflow,
+        _accountDebit: TransactionDirection.outflow,
+        _cashWithdrawal: TransactionDirection.transfer,
+        _incomingTransfer: TransactionDirection.inflow,
+        _outgoingTransfer: TransactionDirection.transfer,
+      };
+
+      expected.forEach((body, direction) {
+        final tx = (parser.parse(_createMessage(body)) as ParseSuccess).transaction;
+        expect(tx.type.direction, direction, reason: body);
+      });
+    });
+
+    test('reads the card or account a message names', () {
+      // cardSuffix is what _resolveAccount matches on, so a missing one sends
+      // the import to the fallback account rather than the right one.
+      for (final body in [_ccCharge, _accountDebit, _cashWithdrawal]) {
+        final tx = (parser.parse(_createMessage(body)) as ParseSuccess).transaction;
+        expect(tx.cardSuffix, isNotNull, reason: body);
+      }
+    });
+
+    test('dates every current CIB wording from its own body', () {
+      final expected = <String, DateTime>{
+        _ccCharge: DateTime(2026, 8, 20, 20, 40),
+        _accountDebit: DateTime(2026, 8, 19, 13, 2),
+        _cashWithdrawal: DateTime(2026, 8, 18),
+        _incomingTransfer: DateTime(2026, 8, 17),
+        _outgoingTransfer: DateTime(2026, 8, 16),
+      };
+
+      expected.forEach((body, date) {
+        final tx = (parser.parse(_createMessage(body)) as ParseSuccess).transaction;
+        expect(tx.transactionDate, date, reason: body);
+      });
+    });
+
     test('still declines a message from another bank', () {
       final hsbc = RawFinancialMessage(
         body: 'HSBC: Your card was used',
