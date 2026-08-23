@@ -1302,3 +1302,20 @@ Recorded during execution. None are defects in this plan's work; all were surfac
 4. **Twelve pre-existing analyzer warnings**, mostly `unused_local_variable` and `unused_import`. Four are in `import_messages_screen.dart`, which Task 6 edits. Left alone throughout so each task's diff stayed readable.
 
 5. **One loose test comment** at `message_ingestion_service_test.dart:576-580`: it states the production fall-through confidence of 0.0 while the mock in that file supplies 0.20. Accurate as background, mildly confusing beside the fixture.
+
+---
+
+## A concurrency incident, and the rule it produced
+
+Recorded because the fix is not obvious and the failure was silent.
+
+Several tasks ran concurrently on one branch. Every agent was told to **stage only its own files, by name** — and that rule is not sufficient. `git add <path>` stages whatever the working tree holds at that instant, including another agent's uncommitted edits to the same file.
+
+What happened: Task 4 had prose fixes sitting uncommitted in `user_preferences.dart` and `sms_scan_config_test.dart`. Task 5 edited both files too and ran `git add` on them. Task 4's edits were swallowed into Task 5's commit `dcff747`, and by the time Task 4 tried to stage, its diff was empty.
+
+**Nothing was lost** — both fixes are in history, in the wrong commit, with the wrong author line. History was not rewritten to correct it: with several agents live on the branch, rewriting shared history risks far more than misattribution costs.
+
+**Two rules, in order of preference:**
+
+1. **The coordinator must not run two implementers against the same file.** This was the real error. File-disjointness was checked for the *planned* scope of each task, but Task 5 reached into `user_preferences.dart` to fix stale prose that had been assigned to it — a legitimate edit outside its listed files, and one nobody had scheduled against Task 4's.
+2. **When a shared file cannot be avoided, stage hunks and not paths.** Build a one-hunk patch and `git apply --cached` it, rather than `git add <path>`. Task 4 did exactly this for the first file and it worked; the loss came from the second file, where it used `git add`.
