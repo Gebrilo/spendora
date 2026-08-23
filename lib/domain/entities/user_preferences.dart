@@ -14,6 +14,18 @@ class UserPreferences extends Equatable {
   /// First day of the budget month (1-28)
   final int firstDayOfBudgetMonth;
 
+  /// How many days of SMS history a scan reads.
+  ///
+  /// Was a hardcoded 90 in four places (`SmsScanConfig`, `SmsInboxReader`, and
+  /// the prose on the import screen). 90 remains the default so an existing
+  /// install behaves exactly as it did until the user changes it.
+  ///
+  /// Not clamped here. A row written by an older build, or edited by hand, is
+  /// read back verbatim so the bad value stays diagnosable — the same rule
+  /// [envelopeWarnPercent] follows. `SmsScanConfig.fromPreferences` clamps at
+  /// the point of use, which is also the only place a bad value could do harm.
+  final int scanLookbackDays;
+
   /// The savings envelope that receives whatever is left in the spending
   /// envelopes when a budget cycle ends.
   ///
@@ -71,10 +83,20 @@ class UserPreferences extends Equatable {
   /// to change course, and 100 would collide with the "exceeded" alert.
   static const int maxEnvelopeWarnPercent = 95;
 
+  /// Lowest accepted [scanLookbackDays]. Zero or negative would make
+  /// `DateTime.now().subtract(...)` ask for messages from the future.
+  static const int minScanLookbackDays = 1;
+
+  /// Highest accepted [scanLookbackDays]. Two years, matching the deliberately
+  /// wide window `MisparsedAmountRepair` uses for its one-off pass — there is
+  /// no reason for a routine scan to reach further back than the widest repair.
+  static const int maxScanLookbackDays = 730;
+
   const UserPreferences({
     this.preferredCurrency = Currency.egp,
     this.locale = 'en_EG',
     this.firstDayOfBudgetMonth = 1,
+    this.scanLookbackDays = 90,
     this.sweepTargetEnvelopeId,
     this.biometricLockEnabled = false,
     this.requireAuthOnOpen = true,
@@ -125,6 +147,7 @@ class UserPreferences extends Equatable {
     Currency? preferredCurrency,
     String? locale,
     int? firstDayOfBudgetMonth,
+    int? scanLookbackDays,
     String? sweepTargetEnvelopeId,
     bool? biometricLockEnabled,
     bool? requireAuthOnOpen,
@@ -156,6 +179,7 @@ class UserPreferences extends Equatable {
       preferredCurrency: preferredCurrency ?? this.preferredCurrency,
       locale: locale ?? this.locale,
       firstDayOfBudgetMonth: firstDayOfBudgetMonth ?? this.firstDayOfBudgetMonth,
+      scanLookbackDays: scanLookbackDays ?? this.scanLookbackDays,
       sweepTargetEnvelopeId: clearSweepTarget
           ? null
           : (sweepTargetEnvelopeId ?? this.sweepTargetEnvelopeId),
@@ -214,6 +238,7 @@ class UserPreferences extends Equatable {
       preferredCurrency: preferredCurrency,
       locale: locale,
       firstDayOfBudgetMonth: firstDayOfBudgetMonth,
+      scanLookbackDays: scanLookbackDays,
       sweepTargetEnvelopeId: sweepTargetEnvelopeId,
       biometricLockEnabled: biometricLockEnabled,
       requireAuthOnOpen: requireAuthOnOpen,
@@ -239,6 +264,7 @@ class UserPreferences extends Equatable {
         preferredCurrency,
         locale,
         firstDayOfBudgetMonth,
+        scanLookbackDays,
         sweepTargetEnvelopeId,
         biometricLockEnabled,
         requireAuthOnOpen,

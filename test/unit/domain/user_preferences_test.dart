@@ -178,4 +178,41 @@ void main() {
       expect(withPercent(200).envelopeWarnPercent, 200);
     });
   });
+
+  group('UserPreferences scan lookback', () {
+    test('defaults to 90 days, which is what the app scanned before it was '
+        'configurable', () {
+      expect(UserPreferences.defaults().scanLookbackDays, 90);
+    });
+
+    test('range constants are the documented 1 to 730', () {
+      expect(UserPreferences.minScanLookbackDays, 1);
+      expect(UserPreferences.maxScanLookbackDays, 730);
+    });
+
+    test('copyWith replaces the window', () {
+      final updated = UserPreferences.defaults().copyWith(scanLookbackDays: 30);
+
+      expect(updated.scanLookbackDays, 30);
+    });
+
+    test('copyWith does not clamp, so a bad stored value stays diagnosable', () {
+      // Same rule envelopeWarnPercent follows: the entity reports what it was
+      // given, and the clamp happens where the value is used.
+      expect(
+        UserPreferences.defaults().copyWith(scanLookbackDays: 5000)
+            .scanLookbackDays,
+        5000,
+      );
+    });
+
+    test('the window takes part in equality', () {
+      final at = DateTime(2026, 8, 23);
+
+      expect(
+        UserPreferences(updatedAt: at, scanLookbackDays: 30),
+        isNot(UserPreferences(updatedAt: at, scanLookbackDays: 60)),
+      );
+    });
+  });
 }
