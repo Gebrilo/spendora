@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../application/providers/message_ingestion_providers.dart';
+import '../../../application/providers/preferences_providers.dart';
 import '../../../application/services/message_ingestion/message_ingestion.dart';
 import '../../../core/theme/spacing.dart';
+import '../../../domain/entities/user_preferences.dart';
 import '../../navigation/app_router.dart';
 
 /// Screen for importing bank messages.
@@ -36,10 +38,29 @@ class _ImportMessagesScreenState extends ConsumerState<ImportMessagesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final smsPermission = ref.watch(smsPermissionStatusProvider);
     final scanState = ref.watch(smsScanNotifierProvider);
     final importState = ref.watch(messageImportNotifierProvider);
+    final preferences = ref.watch(userPreferencesProvider).valueOrNull;
+
+    // Read back through SmsScanConfig rather than off the entity, so every
+    // number on this screen is the number the scan will actually use. The
+    // entity is deliberately unclamped, so a window restored from a backup or
+    // written by an older build can sit outside the supported range; promising
+    // the user a 5,000-day scan that the config will cut to 730 would be worse
+    // than showing 730. The message cap comes from the same place for the same
+    // reason - one formula owns it, and it is not restated here.
+    final scanConfig =
+        preferences == null ? null : SmsScanConfig.fromPreferences(preferences);
+    // Covers the loading frame only, and matches the entity's own default.
+    final lookbackDays = scanConfig?.lookbackPeriod.inDays ?? 90;
+
+    // Provider-backed rather than `Platform.isAndroid` directly: the host
+    // running the widget tests is neither Android nor iOS, so a bare dart:io
+    // check makes both platform sections untestable. `messages_step.dart`
+    // already reads `isIosProvider` this way.
+    final isAndroid = ref.watch(isAndroidProvider);
+    final isIos = ref.watch(isIosProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -49,13 +70,19 @@ class _ImportMessagesScreenState extends ConsumerState<ImportMessagesScreen> {
         padding: const EdgeInsets.all(Spacing.screenPadding),
         children: [
           // SMS Import Section (Android only)
-          if (Platform.isAndroid) ...[
+          if (isAndroid) ...[
             _SectionHeader(
               title: 'Scan SMS Inbox',
               subtitle: 'Automatically import from bank messages',
             ),
-            const SizedBox(height: Spacing.md),
+            const SizedBox(height: Spacing.sm),
+            // Outside the card, not inside its idle branch. Inside, the row
+            // vanished the moment a scan completed - which is precisely when
+            // someone decides they want more history and comes looking for it.
+            _ScanWindowTile(config: scanConfig),
+            const SizedBox(height: Spacing.sm),
             _SmsImportCard(
+              lookbackDays: lookbackDays,
               permissionStatus: smsPermission,
               scanState: scanState,
               onRequestPermission: () async {
@@ -115,7 +142,7 @@ class _ImportMessagesScreenState extends ConsumerState<ImportMessagesScreen> {
           const SizedBox(height: Spacing.xl),
 
           // iOS Setup Section (iOS only)
-          if (Platform.isIOS) ...[
+          if (isIos) ...[
             _SectionHeader(
               title: 'iOS Import Setup',
               subtitle: 'Configure Shortcuts automation',
@@ -180,6 +207,7 @@ class _SectionHeader extends StatelessWidget {
 }
 
 class _SmsImportCard extends StatelessWidget {
+  final int lookbackDays;
   final AsyncValue<SmsPermissionStatus> permissionStatus;
   final SmsScanState scanState;
   final VoidCallback onRequestPermission;
@@ -187,6 +215,7 @@ class _SmsImportCard extends StatelessWidget {
   final VoidCallback onStartScan;
 
   const _SmsImportCard({
+    required this.lookbackDays,
     required this.permissionStatus,
     required this.scanState,
     required this.onRequestPermission,
@@ -287,7 +316,8 @@ class _SmsImportCard extends StatelessWidget {
             ),
             const SizedBox(height: Spacing.md),
             Text(
-              'Scan your SMS inbox to find and import CIB bank messages from the last 90 days.',
+              'Scan your SMS inbox to find and import CIB bank messages from '
+              'the last $lookbackDays days.',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: Spacing.md),
@@ -321,6 +351,215 @@ class _SmsImportCard extends StatelessWidget {
           onRetry: onStartScan,
         ),
     };
+  }
+}
+
+/// The scan window, and what a wide one costs.
+///
+/// The cost is stated as a line of helper text rather than a warning: it is
+/// real but small at the default, and only becomes interesting near the top of
+/// the range. A dialog would make every choice feel dangerous, and a permanent
+/// warning colour would make the default look like a mistake.
+///
+/// The figures move with the setting, which is the one thing fixed prose
+/// cannot do - it puts the cost under the user's finger while they are
+/// deciding. Both are derived, never literal: the interval is `scanFrequency`
+/// and the cap is [SmsScanConfig.maxMessages], so neither can drift from the
+/// behaviour it describes. Note the cap is pinned at its floor of 500 for
+/// windows under about two months, so it genuinely stops tracking down there
+/// rather than the text merely rounding.
+class _ScanWindowTile extends ConsumerWidget {
+  final SmsScanConfig? config;
+
+  const _ScanWindowTile({required this.config});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final current = config;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.history),
+          title: const Text('Scan the last'),
+          subtitle: Text(
+            current == null
+                ? 'Loading...'
+                : '${current.lookbackPeriod.inDays} days',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          // Disabled until preferences load, so a tap can never open the
+          // picker on a value the screen has not read yet.
+          onTap: current == null
+              ? null
+              : () => _pickLookback(context, ref, current.lookbackPeriod.inDays),
+        ),
+        if (current != null)
+          Text(
+            'Re-read in full by the hourly background scan, up to '
+            '${current.maxMessages} messages each time. A longer window costs '
+            'battery every hour, not just once.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Windows offered as one tap each. Custom covers everything between.
+const List<int> _lookbackPresets = <int>[30, 60, 90, 180, 365];
+
+/// Lets the user choose how far back a scan reads.
+Future<void> _pickLookback(
+  BuildContext context,
+  WidgetRef ref,
+  int current,
+) async {
+  final chosen = await showDialog<int>(
+    context: context,
+    builder: (_) => _ScanWindowDialog(initialDays: current),
+  );
+
+  if (chosen == null || chosen == current) return;
+
+  await ref.read(preferencesActionsProvider).setScanLookbackDays(chosen);
+
+  // The setter is what clamps; this only reports it. A typed 5,000 is stored
+  // as 730, and the row quietly settling on a different number than the one
+  // just typed reads as the field having been ignored.
+  final clamped = chosen.clamp(
+    UserPreferences.minScanLookbackDays,
+    UserPreferences.maxScanLookbackDays,
+  );
+  if (clamped != chosen && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '$chosen is outside the supported '
+          '${UserPreferences.minScanLookbackDays}-'
+          '${UserPreferences.maxScanLookbackDays} days. '
+          'The scan window is now $clamped.',
+        ),
+      ),
+    );
+  }
+}
+
+class _ScanWindowDialog extends StatefulWidget {
+  final int initialDays;
+
+  const _ScanWindowDialog({required this.initialDays});
+
+  @override
+  State<_ScanWindowDialog> createState() => _ScanWindowDialogState();
+}
+
+class _ScanWindowDialogState extends State<_ScanWindowDialog> {
+  /// The selected preset, or null for Custom - which is why the radio group is
+  /// typed nullable rather than carrying a sentinel day count.
+  int? _preset;
+  late final TextEditingController _customDays;
+
+  @override
+  void initState() {
+    super.initState();
+    final isPreset = _lookbackPresets.contains(widget.initialDays);
+    _preset = isPreset ? widget.initialDays : null;
+    // A window that is not one of the presets opens the field already holding
+    // it, so Save without an edit is not a silent change.
+    _customDays = TextEditingController(
+      text: isPreset ? '' : '${widget.initialDays}',
+    );
+  }
+
+  @override
+  void dispose() {
+    _customDays.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final preset = _preset;
+    if (preset != null) {
+      Navigator.of(context).pop(preset);
+      return;
+    }
+    // An empty or unparseable field is not a number to clamp, so it pops null
+    // and leaves the stored window alone, exactly as Cancel would.
+    Navigator.of(context).pop(int.tryParse(_customDays.text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Scan the last'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // RadioGroup rather than per-tile groupValue/onChanged, which
+            // Flutter deprecated after 3.32. Same control, current API.
+            //
+            // Typed nullable so Custom can be a member of the same group: it
+            // is the absence of a preset rather than a sixth day count, and
+            // making it null keeps that out of the parsed value. A sentinel
+            // day count would have to be excluded again at every read.
+            RadioGroup<int?>(
+              groupValue: _preset,
+              onChanged: (value) => setState(() => _preset = value),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final days in _lookbackPresets)
+                    RadioListTile<int?>(
+                      value: days,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('$days days'),
+                    ),
+                  const RadioListTile<int?>(
+                    value: null,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Custom'),
+                  ),
+                ],
+              ),
+            ),
+            if (_preset == null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Spacing.sm),
+                child: TextField(
+                  controller: _customDays,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                    labelText: 'Days',
+                    helperText: '${UserPreferences.minScanLookbackDays} to '
+                        '${UserPreferences.maxScanLookbackDays}',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _save,
+          child: const Text('Save'),
+        ),
+      ],
+    );
   }
 }
 

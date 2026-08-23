@@ -145,6 +145,28 @@ class PreferencesActions {
         ),
       );
 
+  /// Sets how far back a scan reads, clamped to the supported range.
+  ///
+  /// Clamped here as well as in [SmsScanConfig.fromPreferences], and the two
+  /// are not redundant: they defend different things. This one bounds what the
+  /// app will ever *store*, so every caller of this setter - the import
+  /// screen's picker today, anything else later - gets the same bounds without
+  /// having to know them. That one bounds what the app will ever *act on*, and
+  /// exists for a value that never came through a setter at all: a row written
+  /// by an older build, restored from a backup, or edited by hand.
+  ///
+  /// [UserPreferences] itself stays unclamped on purpose, so such a value
+  /// survives a read intact and stays diagnosable rather than being quietly
+  /// normalised on its way through.
+  Future<void> setScanLookbackDays(int days) => _apply(
+        (current) => current.copyWith(
+          scanLookbackDays: days.clamp(
+            UserPreferences.minScanLookbackDays,
+            UserPreferences.maxScanLookbackDays,
+          ),
+        ),
+      );
+
   Future<void> _apply(
     UserPreferences Function(UserPreferences current) change,
   ) async {
