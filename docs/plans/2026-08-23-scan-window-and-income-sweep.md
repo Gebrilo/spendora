@@ -44,7 +44,11 @@ flutter analyze                                    # must end with "No issues fo
 **Baseline, measured on `feat/sms-transaction-direction` at commit `2a2ffc9`:**
 
 - **831 tests passing**, 0 failing. (An earlier draft of this plan said 743; that figure came from a design doc written weeks ago and the suite has grown since.)
-- **`flutter analyze` reports 92 info-level issues and zero errors or warnings** — 83 in `lib/`, 9 in `test/`. They are `prefer_initializing_formals` (30), `deprecated_member_use` (25), `unnecessary_underscores` (13), `dangling_library_doc_comments` (11), `unused_local_variable` (10), and 3 unused/unnecessary imports.
+- **`flutter analyze` reports 92 issues: 80 info and 12 WARNINGS, zero errors.** An earlier version of this line claimed "zero errors or warnings"; that was wrong — the grep behind it silently missed the warning lines, and two implementers caught the error independently before it was corrected here.
+
+  The 12 warnings are 9 `unused_local_variable` (`insights_service.dart:59`, `envelope_repository_impl.dart:138`, `import_messages_screen.dart` ×4, `ios_setup_screen.dart:15`, two integration tests) and 3 `unused_import` (`transaction_providers.dart:4`, `message_source.dart:3`, and one more). The 80 info are `prefer_initializing_formals` (30), `deprecated_member_use` (25), `unnecessary_underscores` (13), `dangling_library_doc_comments` (11), plus one unnecessary import.
+
+  Two of these sit in files this plan touches, so expect to see them and leave them alone: `message_source.dart:3` (Task 4) and `import_messages_screen.dart` ×4 (Task 6).
 
 **So the analyzer gate is "no *new* issues", not "No issues found!".** Do not clean up pre-existing lint as part of a task — it buries the diff under unrelated churn and makes the review meaningless. If a task's own code trips a lint, fix that one. If you think the backlog is worth clearing, say so at the end and it will be scheduled separately.
 
