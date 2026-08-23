@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/data/datasources/migrations.dart';
 
@@ -207,6 +209,76 @@ void main() {
       expect(
         statements.any((s) => s.contains('opening_balance_minor')),
         isFalse,
+      );
+    });
+  });
+
+  group('v7 — the scan lookback window', () {
+    test('upgrading from v6 adds the scan-lookback column', () {
+      final statements = migrationStatements(from: 6, to: 7);
+
+      expect(statements, hasLength(1));
+      expect(statements.single, contains('ALTER TABLE user_preferences'));
+      expect(statements.single, contains('scan_lookback_days'));
+    });
+
+    test('the scan-lookback column is the one _onCreate uses', () {
+      // Shared constant, not a remembered comment: a fresh install and an
+      // upgraded one cannot describe the column differently.
+      expect(migrationStatements(from: 6, to: 7).single,
+          endsWith(scanLookbackColumn));
+    });
+
+    test('the window is NOT NULL and defaults to the 90 days the app already '
+        'scanned', () {
+      // There is no "unset" state to represent: every install scans some
+      // window. A NULL would have to be read as 90 at every use anyway.
+      expect(scanLookbackColumn, contains('NOT NULL'));
+      expect(scanLookbackColumn, contains('DEFAULT 90'));
+    });
+
+    test('stopping at v6 does not apply the v7 column', () {
+      expect(
+        migrationStatements(from: 5, to: 6).join(' '),
+        isNot(contains('scan_lookback_days')),
+      );
+    });
+
+    test('a v1 database is taken all the way to v7 in one pass', () {
+      final statements = migrationStatements(from: 1, to: 7);
+
+      expect(statements.first, contains('display_name'));
+      expect(statements.last, contains('scan_lookback_days'));
+    });
+
+    test('DatabaseProvider declares the newest version the migrations know', () {
+      // `_databaseVersion` is private and the encrypted database cannot be
+      // opened in the Flutter test runner (sqflite_common_ffi has no SQLCipher
+      // build), so it is read from the source the way
+      // `sms_channel_registration_test.dart` reads its wiring. Nothing else
+      // catches a forgotten bump: the ALTER simply never runs, `_fromRow`
+      // falls back to the constructor default, and the app looks fine while
+      // the setting silently fails to persist.
+      final source =
+          File('lib/data/datasources/database_provider.dart').readAsStringSync();
+      final match = RegExp(r'static const int _databaseVersion = (\d+);')
+          .firstMatch(source);
+
+      expect(match, isNotNull,
+          reason: 'Could not find the _databaseVersion declaration.');
+      final declared = int.parse(match!.group(1)!);
+
+      expect(
+        migrationStatements(from: declared - 1, to: declared),
+        isNotEmpty,
+        reason: 'v$declared has no migration, so the declared version has run '
+            'ahead of migrations.dart.',
+      );
+      expect(
+        migrationStatements(from: declared, to: declared + 1),
+        isEmpty,
+        reason: 'migrations.dart knows a version newer than the declared '
+            '$declared, so onUpgrade will never run it.',
       );
     });
   });

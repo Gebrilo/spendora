@@ -113,6 +113,21 @@ const _v6 = <String>[
   'UPDATE accounts SET opening_balance_minor = current_balance_minor',
 ];
 
+/// The column introduced in version 7, shared with `_onCreate` as [_v4]'s is.
+///
+/// `NOT NULL DEFAULT 90` on purpose. Unlike the nullable columns above there is
+/// no "unset" state to represent: every install scans *some* window of SMS
+/// history, and 90 days is the window every install scanned before this was
+/// configurable. A NULL would have to be read as 90 at every use anyway.
+///
+/// 90 rather than something shorter so that upgrading changes nothing the user
+/// can see until they choose to change it.
+const scanLookbackColumn = 'scan_lookback_days INTEGER NOT NULL DEFAULT 90';
+
+const _v7 = <String>[
+  'ALTER TABLE user_preferences ADD COLUMN $scanLookbackColumn',
+];
+
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.
@@ -123,5 +138,6 @@ List<String> migrationStatements({required int from, required int to}) {
   if (from < 4 && to >= 4) statements.addAll(_v4);
   if (from < 5 && to >= 5) statements.addAll(_v5);
   if (from < 6 && to >= 6) statements.addAll(_v6);
+  if (from < 7 && to >= 7) statements.addAll(_v7);
   return statements;
 }

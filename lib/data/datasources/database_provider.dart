@@ -31,7 +31,7 @@ class DatabaseKeyUnavailableException implements Exception {
 /// platform secure storage (Android Keystore / iOS Keychain).
 class DatabaseProvider {
   static const String _databaseName = 'spendora.db';
-  static const int _databaseVersion = 6;
+  static const int _databaseVersion = 7;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -325,7 +325,9 @@ class DatabaseProvider {
         notify_salary INTEGER NOT NULL DEFAULT 1,
         notify_summary INTEGER NOT NULL DEFAULT 1,
         notify_needs_review INTEGER NOT NULL DEFAULT 1,
-        envelope_warn_percent INTEGER NOT NULL DEFAULT 80
+        envelope_warn_percent INTEGER NOT NULL DEFAULT 80,
+        -- v7
+        $scanLookbackColumn
       )
     ''');
 
@@ -451,6 +453,7 @@ class DatabaseProvider {
           notify_summary = 1,
           notify_needs_review = 1,
           envelope_warn_percent = 80,
+          scan_lookback_days = 90,
           updated_at = datetime('now')
         WHERE id = 1
       ''');
