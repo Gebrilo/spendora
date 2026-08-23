@@ -200,6 +200,27 @@ const insertDefaultUserPreferences = '''
       VALUES (1, datetime('now'))
 ''';
 
+/// Restores the preferences row to every default, for "Erase All Data".
+///
+/// A DELETE and the seeding INSERT, rather than an UPDATE assigning each
+/// column. The UPDATE this replaces listed sixteen assignments and every one
+/// of them restated that column's own `DEFAULT` — so the same result is
+/// available by letting SQLite apply them, and the version that cannot fall
+/// out of step is the one that does not restate anything.
+///
+/// It also fixes a bug by construction. `sweep_target_envelope_id` was absent
+/// from that UPDATE, so a nominated sweep target survived "Erase All Data"
+/// and pointed at an envelope that had just been deleted. Here it returns to
+/// its NULL default because nothing has to remember to clear it.
+///
+/// Safe as a DELETE: no foreign key references `user_preferences`, and
+/// `CHECK (id = 1)` is satisfied by the INSERT that follows. Both run inside
+/// the caller's transaction.
+const resetUserPreferences = <String>[
+  'DELETE FROM user_preferences',
+  insertDefaultUserPreferences,
+];
+
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.

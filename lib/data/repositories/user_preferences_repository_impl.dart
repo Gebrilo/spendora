@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import '../../domain/entities/user_preferences.dart';
@@ -14,13 +15,34 @@ import '../datasources/database_provider.dart';
 class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
   static const _table = 'user_preferences';
 
-  final DatabaseProvider _databaseProvider;
+  /// How this repository reaches SQLite, held as a function rather than as a
+  /// [DatabaseProvider] so that [UserPreferencesRepositoryImpl.withDatabase]
+  /// can supply an already-open one.
+  final Future<Database> Function() _openDatabase;
+
   final _controller = StreamController<UserPreferences>.broadcast();
 
   UserPreferencesRepositoryImpl({required DatabaseProvider databaseProvider})
-      : _databaseProvider = databaseProvider;
+      : _openDatabase = (() => databaseProvider.database);
 
-  Future<Database> get _db => _databaseProvider.database;
+  /// Binds the repository to an already-open [database].
+  ///
+  /// The production constructor takes a [DatabaseProvider], which opens
+  /// through SQLCipher — and `sqflite_common_ffi` has no SQLCipher build, so
+  /// no test can obtain one. Without this seam the column mapping below could
+  /// only ever be exercised against a fake repository, which is how
+  /// `scan_lookback_days` came to be missing from [_toRow] with 645 tests
+  /// green: an unwritten column simply reads back as its constructor default.
+  ///
+  /// Deliberately the narrowest widening available. It adds no public type, no
+  /// method, and no production call site; the only thing it grants a caller is
+  /// the choice of database, and `@visibleForTesting` makes reaching for it
+  /// from `lib/` an analyzer error.
+  @visibleForTesting
+  UserPreferencesRepositoryImpl.withDatabase(Database database)
+      : _openDatabase = (() async => database);
+
+  Future<Database> get _db => _openDatabase();
 
   @override
   Future<UserPreferences> get() async {
@@ -92,6 +114,7 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
         'preferred_currency': preferences.preferredCurrency.code,
         'locale': preferences.locale,
         'first_day_of_budget_month': preferences.firstDayOfBudgetMonth,
+        'scan_lookback_days': preferences.scanLookbackDays,
         'sweep_target_envelope_id': preferences.sweepTargetEnvelopeId,
         'biometric_lock_enabled': preferences.biometricLockEnabled ? 1 : 0,
         'require_auth_on_open': preferences.requireAuthOnOpen ? 1 : 0,
@@ -116,6 +139,10 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
   /// Deliberately does not clamp `envelope_warn_percent`: an out-of-range row
   /// is surfaced as-is so it stays diagnosable, and the fallback covers only a
   /// NULL column, not a stored `0` or `100`. The next write normalises it.
+  ///
+  /// `scan_lookback_days` is read the same way and for the same reason. It has
+  /// no CHECK either, and `SmsScanConfig.fromPreferences` clamps at the point
+  /// of use — the only place a bad value could do harm.
   UserPreferences _fromRow(Map<String, Object?> row) {
     final updatedAt = row['updated_at'] as String?;
 
@@ -126,6 +153,7 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
       locale: row['locale'] as String? ?? 'en_EG',
       firstDayOfBudgetMonth:
           (row['first_day_of_budget_month'] as num?)?.toInt() ?? 1,
+      scanLookbackDays: (row['scan_lookback_days'] as num?)?.toInt() ?? 90,
       sweepTargetEnvelopeId: row['sweep_target_envelope_id'] as String?,
       biometricLockEnabled: _asBool(row['biometric_lock_enabled']),
       requireAuthOnOpen: _asBool(row['require_auth_on_open'], fallback: true),
