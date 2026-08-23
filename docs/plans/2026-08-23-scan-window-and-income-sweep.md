@@ -1281,7 +1281,7 @@ Use @superpowers:finishing-a-development-branch to decide between merging, openi
 Carried from the design doc, restated so they do not get quietly picked up:
 
 1. **No audit trail for the sweep.** Money still moves by adjusting a rollover figure. This change makes the swept figure *larger* — the whole unbudgeted balance, not just envelope remnants — so the invisibility matters more than it did, but recording it as transactions would feed those transactions back into the totals the sweep is derived from. Out of scope, and it needs its own design.
-2. **Nobody measures a 365-day background sweep.** Task 4 makes a 2,920-message read possible; nothing establishes what it costs on a real phone re-reading that window every 15 minutes.
+2. **Nobody measures a 365-day background sweep.** Task 4 makes a 2,920-message read possible; nothing establishes what it costs on a real phone re-reading that window every hour. (Said "every 15 minutes" until Task 6 checked: `scanFrequency` is `Duration(hours: 1)`, and its own doc explains why an hour rather than WorkManager's 15-minute floor — "a quarter-hourly sweep would spend four times the battery to find the same nothing.")
 3. **The pool stays EGP-only.** A user with a USD account holds money the sweep cannot see and will not bank.
 4. **No test runs a rollover against a real database.** Task 8's tests go through fakes. Adding `sqflite_common_ffi` as a dev dependency would let an in-memory database run the real statements — the same gap, and the same fix, already recorded twice in earlier plans.
 

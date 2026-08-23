@@ -174,7 +174,7 @@ To be written with the implementation, all measured rather than reasoned:
 
 1. **The sweep still leaves no audit trail.** Money moves by adjusting a rollover figure, so nothing in insights says "E£ 7,600 banked to Savings". This was already item 1 in `2026-08-22-budget-cycle-and-sweep.md`; this change makes the swept figure *larger* — the whole unbudgeted balance rather than the envelope remnants — so the invisibility matters more than it did. Recording it as transactions is the fix and still needs thought, because those transactions would feed back into the totals the sweep is derived from.
 
-2. **A 365-day window against the 15-minute background sweep is unmeasured.** Scaling the cap makes a 2,920-message read *possible*; nothing establishes what it costs on a real phone, and the sweep re-reads the whole window every time with a hash lookup per message. The setting permits it; no one has watched it.
+2. **A 365-day window against the hourly background sweep is unmeasured.** (An earlier version of this line said "15-minute". Wrong: `scanFrequency` is `Duration(hours: 1)` — 15 minutes is WorkManager's floor and the initial delay. The error overstated the ongoing cost of a wide window by four times.) Scaling the cap makes a 2,920-message read *possible*; nothing establishes what it costs on a real phone, and the sweep re-reads the whole window every time with a hash lookup per message. The setting permits it; no one has watched it.
 
 3. **The pool is EGP-only**, inherited from `totalAccountBalanceProvider`. A user with a USD account holds money the sweep cannot see and will not bank. Unchanged from today in substance — but today that limitation only affects a *displayed* figure, and after this it decides how much money *moves*.
 
