@@ -115,13 +115,25 @@ const _v6 = <String>[
 
 /// The column introduced in version 7, shared with `_onCreate` as [_v4]'s is.
 ///
-/// `NOT NULL DEFAULT 90` on purpose. Unlike the nullable columns above there is
-/// no "unset" state to represent: every install scans *some* window of SMS
-/// history, and 90 days is the window every install scanned before this was
-/// configurable. A NULL would have to be read as 90 at every use anyway.
+/// `NOT NULL DEFAULT 90` on purpose - but not for the reason
+/// [openingBalanceColumn] is. There an unset state genuinely could not exist;
+/// here one can be described: NULL meaning "no limit, read the whole inbox".
+/// `MisparsedAmountRepair` approximates exactly that with its deliberately wide
+/// pass. It is rejected because a repair runs once and a scan runs on every
+/// sweep, over an inbox that only grows, so "everything" would make the routine
+/// case as expensive as the exceptional one - and it is rejected at the schema
+/// rather than left to each reader, because a NULL would otherwise have to be
+/// turned into some finite number of days at every use, which is the drift this
+/// column exists to prevent.
 ///
-/// 90 rather than something shorter so that upgrading changes nothing the user
-/// can see until they choose to change it.
+/// 90 because that is the window every install scanned before this was
+/// configurable, so the upgrade changes no behaviour. Defaulting shorter would
+/// silently narrow it: the background sweep would stop reaching messages 31-90
+/// days old, and a re-scan that used to backfill a gap would find nothing
+/// there. Nothing would report that. An empty scan is indistinguishable from a
+/// working scan that found nothing new - the same trap
+/// `UserPreferences.minScanLookbackDays` documents - so the loss would surface
+/// much later, as transactions that were never imported.
 const scanLookbackColumn = 'scan_lookback_days INTEGER NOT NULL DEFAULT 90';
 
 const _v7 = <String>[

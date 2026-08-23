@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/data/datasources/database_provider.dart';
 import 'package:spendora/data/datasources/migrations.dart';
 
 void main() {
@@ -223,10 +224,28 @@ void main() {
     });
 
     test('the scan-lookback column is the one _onCreate uses', () {
-      // Shared constant, not a remembered comment: a fresh install and an
-      // upgraded one cannot describe the column differently.
+      // Two halves, and the first alone does not prove the claim. That the
+      // migration ends with the constant says nothing about what `_onCreate`
+      // does; retyping the definition there as a literal - even a drifted one
+      // reading DEFAULT 7 - leaves this whole suite green while a fresh
+      // install scans a week and an upgraded one scans 90 days.
+      //
+      // So the second half reads the DDL and requires the *interpolation*
+      // rather than any particular text. That is the only form in which the
+      // two cannot describe the column differently, and it is checkable from
+      // Dart because `_onCreate` is a SQL string rather than code.
       expect(migrationStatements(from: 6, to: 7).single,
           endsWith(scanLookbackColumn));
+
+      final ddl =
+          File('lib/data/datasources/database_provider.dart').readAsStringSync();
+
+      expect(
+        ddl,
+        contains(r'$scanLookbackColumn'),
+        reason: 'The user_preferences CREATE TABLE must interpolate '
+            'scanLookbackColumn, not retype its definition.',
+      );
     });
 
     test('the window is NOT NULL and defaults to the 90 days the app already '
@@ -250,35 +269,34 @@ void main() {
       expect(statements.first, contains('display_name'));
       expect(statements.last, contains('scan_lookback_days'));
     });
+  });
 
-    test('DatabaseProvider declares the newest version the migrations know', () {
-      // `_databaseVersion` is private and the encrypted database cannot be
-      // opened in the Flutter test runner (sqflite_common_ffi has no SQLCipher
-      // build), so it is read from the source the way
-      // `sms_channel_registration_test.dart` reads its wiring. Nothing else
-      // catches a forgotten bump: the ALTER simply never runs, `_fromRow`
-      // falls back to the constructor default, and the app looks fine while
-      // the setting silently fails to persist.
-      final source =
-          File('lib/data/datasources/database_provider.dart').readAsStringSync();
-      final match = RegExp(r'static const int _databaseVersion = (\d+);')
-          .firstMatch(source);
-
-      expect(match, isNotNull,
-          reason: 'Could not find the _databaseVersion declaration.');
-      final declared = int.parse(match!.group(1)!);
-
+  group('the declared schema version', () {
+    // Not part of the v7 group: this is a permanent invariant about
+    // migrations.dart rather than anything to do with the scan window, and
+    // filed under v7 it would still be the thing reporting a missed bump at
+    // v8.
+    test('DatabaseProvider declares the newest version the migrations know',
+        () {
+      // Nothing else catches a forgotten bump. The ALTER simply never runs,
+      // every reader falls back to its default, and the app looks correct
+      // while the new column silently does not exist.
       expect(
-        migrationStatements(from: declared - 1, to: declared),
+        migrationStatements(
+            from: DatabaseProvider.databaseVersion - 1,
+            to: DatabaseProvider.databaseVersion),
         isNotEmpty,
-        reason: 'v$declared has no migration, so the declared version has run '
-            'ahead of migrations.dart.',
+        reason: 'v${DatabaseProvider.databaseVersion} has no migration, so the '
+            'declared version has run ahead of migrations.dart.',
       );
       expect(
-        migrationStatements(from: declared, to: declared + 1),
+        migrationStatements(
+            from: DatabaseProvider.databaseVersion,
+            to: DatabaseProvider.databaseVersion + 1),
         isEmpty,
         reason: 'migrations.dart knows a version newer than the declared '
-            '$declared, so onUpgrade will never run it.',
+            '${DatabaseProvider.databaseVersion}, so onUpgrade will never run '
+            'it.',
       );
     });
   });

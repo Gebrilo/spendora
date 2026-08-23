@@ -31,7 +31,16 @@ class DatabaseKeyUnavailableException implements Exception {
 /// platform secure storage (Android Keystore / iOS Keychain).
 class DatabaseProvider {
   static const String _databaseName = 'spendora.db';
-  static const int _databaseVersion = 7;
+
+  /// The schema version this build expects, and the newest version
+  /// `migrationStatements` knows how to reach.
+  ///
+  /// Public so a test can hold it against `migrations.dart` as an imported
+  /// constant rather than by string-matching this file. A forgotten bump is
+  /// invisible at runtime: `onUpgrade` simply never runs the new statements,
+  /// every reader falls back to its default, and the app behaves correctly
+  /// while the new column silently does not exist.
+  static const int databaseVersion = 7;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -106,7 +115,7 @@ class DatabaseProvider {
 
     return openDatabase(
       path,
-      version: _databaseVersion,
+      version: databaseVersion,
       password: encryptionKey,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
@@ -326,7 +335,10 @@ class DatabaseProvider {
         notify_summary INTEGER NOT NULL DEFAULT 1,
         notify_needs_review INTEGER NOT NULL DEFAULT 1,
         envelope_warn_percent INTEGER NOT NULL DEFAULT 80,
-        -- v7
+        -- v7: the same definition the ALTER in migrations.dart uses, shared as
+        -- a constant so this DDL cannot drift from the migration. Last of the
+        -- columns because ALTER TABLE ADD COLUMN appends, so an upgraded
+        -- database and a fresh one agree on ordinal position too.
         $scanLookbackColumn
       )
     ''');
