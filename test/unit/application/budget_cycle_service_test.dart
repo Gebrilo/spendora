@@ -369,8 +369,12 @@ void main() {
     });
 
     test('is banked once across three cycles, not once per boundary', () async {
-      // Three cycles lived through one at a time, re-nominating the target each
-      // time (see the catch-up test below for why that is necessary).
+      // Three cycles lived through one at a time - three separate launches -
+      // and the target is nominated once, at the start, exactly as a user would
+      // do it. Each call re-reads preferences from the repository, so this is
+      // the half of the re-pointing fix that proves the new id was *persisted*
+      // rather than merely threaded through one call; the catch-up test below
+      // proves the other half.
       //
       // Nothing marks the pool as spent. It does not need to: once the first
       // close has put it in savings, the savings envelope's own balance is part
@@ -395,8 +399,9 @@ void main() {
         await service.ensureCurrentPeriod(now: day);
         final newSavings = envelopes.created.lastWhere((e) => e.isSavings);
         banked.add(newSavings.rolloverAmount.minorUnits);
-        preferences.set(preferences.value
-            .copyWith(sweepTargetEnvelopeId: newSavings.id.value));
+        expect(preferences.value.sweepTargetEnvelopeId, newSavings.id.value,
+            reason: 'the close must leave the preference on the envelope it '
+                'just created, or the next launch sweeps into nothing');
       }
 
       // 9,000 of pool plus a 1,000 leftover at the first boundary; a 1,000
@@ -405,13 +410,12 @@ void main() {
     });
 
     test('three missed cycles bank the pool once, not three times', () async {
-      // The same money, reached through the catch-up loop instead of three
-      // launches. Only the first boundary sweeps at all: `_clone` gives every
-      // carried envelope a fresh id, so from the second boundary on the
-      // nominated target id names an envelope that no longer exists and
-      // `_resolveSweepTarget` returns null. That is pre-existing and out of
-      // scope here, but it is why the later figures are flat rather than
-      // climbing by a leftover each time.
+      // The same money, reached through the catch-up loop inside a single call
+      // instead of three launches. This is the half of the re-pointing fix that
+      // proves the new id is threaded from one pass of the loop to the next:
+      // the loop used to hand every pass the id it read from preferences before
+      // it started, so from the second boundary on the target named an envelope
+      // that no longer existed and nothing at all was banked.
       final current = julyCycle();
       periods.store(current);
       accounts.accounts = [_account(10000)];
@@ -428,9 +432,109 @@ void main() {
           .where((e) => e.isSavings)
           .map((e) => e.rolloverAmount.minorUnits)
           .toList();
-      // 9,000 of pool and a 1,000 leftover, banked at the first boundary and
-      // then carried, never banked again.
-      expect(banked, [10000, 10000, 10000]);
+      // Boundary 1: a 1,000 leftover and the 9,000 pool -> 10,000.
+      // Boundary 2: savings now holds 10,000, so the pool is
+      //   10,000 - (1,000 + 10,000) = -1,000 and is refused; the 1,000 leftover
+      //   goes in alone -> 11,000.
+      // Boundary 3: the pool is -2,000 and refused again -> 12,000.
+      //
+      // The climb of 1,000 a boundary is the leftover. The pool arrives once,
+      // and the reason the later boundaries refuse it is the negative rule -
+      // not, as it used to be, a lost target id silently banking nothing.
+      expect(banked, [10000, 11000, 12000]);
+      expect(preferences.value.sweepTargetEnvelopeId,
+          envelopes.created.lastWhere((e) => e.isSavings).id.value);
+    });
+
+    test('an unresolved target is left alone, not cleared and not guessed',
+        () async {
+      // The close re-points the preference at the envelope it just cloned, and
+      // that must not turn into a licence to write when there was nothing to
+      // follow. With no target nominated, nothing is resolved, nothing is
+      // banked, and nothing is written - a stored null stays null rather than
+      // becoming some savings envelope the user never chose.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      envelopes.store(_spending(current.id, allocated: 1000, spent: 0));
+      envelopes.store(_savings(current.id, saved: 0));
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      expect(preferences.value.sweepTargetEnvelopeId, isNull);
+      expect(preferences.updates, 0,
+          reason: 'no target was followed, so there is nothing to record');
+    });
+
+    test('a target that resolves to nothing keeps its stored id', () async {
+      // The other way `_resolveSweepTarget` answers null: the id names a
+      // spending envelope. The sweep is skipped, as it always was, and the
+      // preference is left exactly as the user set it. Clearing it here would
+      // quietly discard a setting on the strength of one bad close.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final spending = _spending(current.id, allocated: 1000, spent: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: spending.id.value));
+      envelopes.store(spending);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      expect(preferences.value.sweepTargetEnvelopeId, spending.id.value);
+      expect(preferences.updates, 0);
+    });
+
+    test('re-cutting the cycle day carries the sweep target with it', () async {
+      // `_moveEnvelopes` clones too, and `_clone` generates a fresh id whatever
+      // path it is on, so the mid-period re-cut lost the target just as a close
+      // did. Nothing is swept here - the month has not ended - but the
+      // preference still has to follow its envelope across, or changing the
+      // cycle day would silently kill every sweep from then on.
+      final calendar = BudgetPeriod.containing(
+        DateTime(2026, 8, 10),
+        isCurrent: true,
+      );
+      periods.store(calendar);
+      final savings = _savings(calendar.id, saved: 300);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+      envelopes.store(_spending(calendar.id, allocated: 3000, spent: 1000));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 22));
+
+      final moved = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(moved.id.value, isNot(savings.id.value),
+          reason: 'the clone really does get a new id');
+      expect(preferences.value.sweepTargetEnvelopeId, moved.id.value);
+    });
+
+    test('a sweep after a re-cut still finds its target', () async {
+      // The re-point above, proved by the money rather than by the id: re-cut
+      // the cycle day in mid-August, then run on to the end of the new period
+      // and check the leftovers and the pool actually land.
+      final calendar = BudgetPeriod.containing(
+        DateTime(2026, 8, 10),
+        isCurrent: true,
+      );
+      periods.store(calendar);
+      accounts.accounts = [_account(5000)];
+      final savings = _savings(calendar.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+      envelopes.store(_spending(calendar.id, allocated: 3000, spent: 1000));
+      envelopes.store(savings);
+
+      // Re-cut to the 26th cycle: 26 July - 25 August, envelopes untouched.
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 22));
+      // Then the cycle actually ends.
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      // 2,000 left in groceries, and a pool of 5,000 - 2,000 = 3,000.
+      final swept = envelopes.created.lastWhere((e) => e.isSavings);
+      expect(swept.rolloverAmount.minorUnits,
+          accounts.accounts.single.currentBalance.minorUnits);
     });
 
     test('a non-EGP period skips the pool but still sweeps its leftovers',
@@ -705,16 +809,24 @@ class _FakeAccounts implements AccountRepository {
 class _FakePreferences implements UserPreferencesRepository {
   UserPreferences value;
 
+  /// Counts writes, so a test can say "and nothing was written" rather than
+  /// only "the value did not change" - the two differ when a write happens to
+  /// store the same thing back.
+  int updates = 0;
+
   _FakePreferences(this.value);
 
+  /// Seeds the fixture. Not a write: [updates] is left alone.
   void set(UserPreferences next) => value = next;
 
   @override
   Future<UserPreferences> get() async => value;
 
   @override
-  Future<UserPreferences> update(UserPreferences preferences) async =>
-      value = preferences;
+  Future<UserPreferences> update(UserPreferences preferences) async {
+    updates++;
+    return value = preferences;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

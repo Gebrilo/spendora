@@ -108,21 +108,35 @@ class BudgetCycleService {
     // starts on the 26th of September, skipping the 26th of August entirely.
     if (!expected.startDate.isAfter(stored.endDate)) {
       final created = await _periodRepository.create(expected);
-      await _moveEnvelopes(from: stored, to: created);
+      await _moveEnvelopes(
+        from: stored,
+        to: created,
+        sweepTargetId: preferences.sweepTargetEnvelopeId,
+      );
       await _periodRepository.setCurrent(created.id);
       return created;
     }
 
+    // Carried between passes rather than re-read from [preferences], which is a
+    // snapshot taken before the loop started. Each close clones the nominated
+    // envelope under a new id, so a loop that handed every pass the same
+    // starting id would resolve a target at the first boundary and nothing at
+    // any of the others - see [_closeCycle] on why the id has to move.
+    var sweepTargetId = preferences.sweepTargetEnvelopeId;
     var period = stored;
     var guard = 0;
     while (!period.containsDate(today) && guard++ < _maxCatchUpPeriods) {
       final created =
           await _periodRepository.create(period.next(firstDayOfMonth: cycleDay));
-      await _closeCycle(
-        from: period,
-        to: created,
-        sweepTargetId: preferences.sweepTargetEnvelopeId,
-      );
+      // Null means this close resolved no target, which is not a reason to
+      // forget the one we have: the id is kept so a later boundary can still
+      // resolve it.
+      sweepTargetId = await _closeCycle(
+            from: period,
+            to: created,
+            sweepTargetId: sweepTargetId,
+          ) ??
+          sweepTargetId;
       period = created;
     }
 
@@ -206,13 +220,32 @@ class BudgetCycleService {
   /// of `envelopes`, so the next boundary computes `−Σ(spending allocations)` -
   /// negative, and the negative rule keeps it out. "Once per catch-up" falls
   /// out of the arithmetic rather than being tracked.
-  Future<void> _closeCycle({
+  ///
+  /// ## The nomination follows its envelope
+  ///
+  /// Returns the id the nominated savings envelope now has, or null if no
+  /// target was resolved, and persists it to
+  /// [UserPreferences.sweepTargetEnvelopeId] on the way out.
+  ///
+  /// Envelopes are period-scoped, so [_clone] gives the carried envelope a new
+  /// [EnvelopeId]; [_resolveSweepTarget] matches on the stored id; and nothing
+  /// used to update that id. The sweep therefore worked at the first boundary
+  /// after the user nominated a target and was silently dead from the second
+  /// on - not only for the pool but for the per-envelope leftovers that were
+  /// here before it. Nobody would see it: a close with no target skips quietly,
+  /// which is the correct behaviour when the user really has not chosen one.
+  ///
+  /// Only a *resolved* target is written. A null target is left exactly as
+  /// stored - not cleared, not replaced with a guess - because null already
+  /// means "the user has not chosen, so skip", and a close that could not find
+  /// the envelope this time is not evidence about what they want.
+  Future<String?> _closeCycle({
     required BudgetPeriod from,
     required BudgetPeriod to,
     required String? sweepTargetId,
   }) async {
     final envelopes = await _envelopeRepository.getByBudgetPeriod(from.id);
-    if (envelopes.isEmpty) return;
+    if (envelopes.isEmpty) return null;
 
     final currency = envelopes.first.allocatedAmount.currency;
     var sweptMinor = 0;
@@ -236,13 +269,14 @@ class BudgetCycleService {
     final swept = Money.fromMinor(sweptMinor, currency);
     final target = _resolveSweepTarget(envelopes, sweepTargetId);
 
+    String? movedTargetId;
     for (final envelope in envelopes) {
       final isTarget = target != null && envelope.id == target.id;
       final carriedBalance = envelope.isSavings
           ? envelope.savedAmount
           : Money.zero(currency);
 
-      await _envelopeRepository.create(
+      final created = await _envelopeRepository.create(
         _clone(
           envelope,
           periodId: to.id,
@@ -252,20 +286,39 @@ class BudgetCycleService {
           rollover: isTarget ? carriedBalance + swept : carriedBalance,
         ),
       );
+      // The id the repository stored, not the one handed to it, so that an
+      // implementation which assigns its own key cannot leave the preference
+      // pointing at a row that does not exist.
+      if (isTarget) movedTargetId = created.id.value;
     }
+
+    if (movedTargetId != null) await _repointSweepTarget(movedTargetId);
+    return movedTargetId;
   }
 
   /// Carries envelopes into [to] unchanged, balances and spending included.
   ///
   /// Used when the cycle day changed rather than the cycle ending: the same
   /// month's money, described by different boundaries.
+  ///
+  /// Nothing is swept - the month has not finished - but the clones still get
+  /// new ids, so the nomination has to be carried across here too. Otherwise
+  /// changing the cycle day, which is a setting the user is invited to change,
+  /// would silently kill every sweep from that day on.
+  ///
+  /// Matched on the stored id alone, with none of [_resolveSweepTarget]'s
+  /// checks. This is not a sweep deciding where to put money; it is a pointer
+  /// being kept aimed at the row it was already aimed at. Whether that row is a
+  /// suitable target is still decided at the next close, exactly as before.
   Future<void> _moveEnvelopes({
     required BudgetPeriod from,
     required BudgetPeriod to,
+    required String? sweepTargetId,
   }) async {
     final envelopes = await _envelopeRepository.getByBudgetPeriod(from.id);
+    String? movedTargetId;
     for (final envelope in envelopes) {
-      await _envelopeRepository.create(
+      final created = await _envelopeRepository.create(
         _clone(
           envelope,
           periodId: to.id,
@@ -273,7 +326,31 @@ class BudgetCycleService {
           spent: envelope.spentAmount,
         ),
       );
+      if (sweepTargetId != null && envelope.id.value == sweepTargetId) {
+        movedTargetId = created.id.value;
+      }
     }
+
+    if (movedTargetId != null) await _repointSweepTarget(movedTargetId);
+  }
+
+  /// Stores [newId] as the nominated sweep target.
+  ///
+  /// Re-reads before writing. [UserPreferencesRepository.update] writes the
+  /// whole row from an entity, and the snapshot [ensureCurrentPeriod] took at
+  /// the top is many repository round-trips old by the time a close finishes -
+  /// long enough for a settings screen to have changed something else. Reading
+  /// again narrows the window to this one call; there is no single-column
+  /// write on the interface to close it entirely.
+  ///
+  /// A no-op when the id is already stored, so the ordinary case of a period
+  /// that has nothing to move does not churn `updated_at`.
+  Future<void> _repointSweepTarget(String newId) async {
+    final current = await _preferencesRepository.get();
+    if (current.sweepTargetEnvelopeId == newId) return;
+    await _preferencesRepository.update(
+      current.copyWith(sweepTargetEnvelopeId: newId),
+    );
   }
 
   /// The nominated savings envelope in [envelopes], or null.

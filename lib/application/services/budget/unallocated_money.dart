@@ -105,6 +105,16 @@ import '../../../domain/value_objects/money.dart';
 /// multi-currency budget needs rates and a chosen display currency, and is not
 /// in scope here.
 ///
+/// The two sides are filtered asymmetrically, and deliberately so. Accounts are
+/// checked; envelopes are not - their minor units are subtracted raw, on the
+/// strength of that "EGP by construction". Adding a currency check to the
+/// envelope loop would silently drop a foreign envelope's balance out of the
+/// subtraction and report it as spare, which is worse than the arithmetic being
+/// wrong in a way a caller can see. So the result is only meaningful for an
+/// all-EGP period, and it is the caller's job to know that:
+/// `BudgetCycleService._closeCycle` skips the pool entirely when the period it
+/// is closing is not in EGP, rather than trusting the filter here to cope.
+///
 /// ## Null rather than zero with no accounts
 ///
 /// An empty [activeAccounts] answers null, and that is load-bearing: a user who
