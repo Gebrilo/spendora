@@ -73,6 +73,10 @@ dev_dependencies:
 
   # Testing
   mocktail: ^1.0.3
+  # Plain SQLite for the test runner. The app opens through SQLCipher, which
+  # has no FFI build, so schema-level tests open an unencrypted in-memory
+  # database and run the same DDL against it.
+  sqflite_common_ffi: ^2.3.3
 
   # App Icon Generation
   flutter_launcher_icons: ^0.14.4

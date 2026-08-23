@@ -224,34 +224,72 @@ void main() {
     });
 
     test('the scan-lookback column is the one _onCreate uses', () {
-      // Two halves, and the first alone does not prove the claim. That the
-      // migration ends with the constant says nothing about what `_onCreate`
-      // does; retyping the definition there as a literal - even a drifted one
-      // reading DEFAULT 7 - leaves this whole suite green while a fresh
-      // install scans a week and an upgraded one scans 90 days.
-      //
-      // So the second half reads the DDL and requires the *interpolation*
-      // rather than any particular text. That is the only form in which the
-      // two cannot describe the column differently, and it is checkable from
-      // Dart because `_onCreate` is a SQL string rather than code.
+      // Three halves now, and the first alone does not prove the claim. That
+      // the migration ends with the constant says nothing about what
+      // `_onCreate` does; retyping the definition in the DDL as a literal -
+      // even a drifted one reading DEFAULT 7 - would leave this whole suite
+      // green while a fresh install scans a week and an upgraded one scans 90
+      // days.
       expect(migrationStatements(from: 6, to: 7).single,
           endsWith(scanLookbackColumn));
 
-      final ddl =
-          File('lib/data/datasources/database_provider.dart').readAsStringSync();
+      // The second half checks the assembled value, which is the assertion
+      // that actually catches drift the moment it happens: change
+      // scanLookbackColumn while the DDL holds a retyped literal and this
+      // fails.
+      expect(
+        userPreferencesTable,
+        contains(scanLookbackColumn),
+        reason: 'The fresh-install DDL must describe the column exactly as '
+            'the migration does.',
+      );
+
+      // The third reads the source and requires the *interpolation*, which is
+      // the only form in which the two cannot be made to disagree at all.
+      //
+      // Line-anchored, and that matters: a bare
+      // `contains(r'$scanLookbackColumn')` was satisfied by the token merely
+      // appearing in the SQL comment above a retyped column, which kept all
+      // 27 tests here green against a DDL reading DEFAULT 7. The anchor
+      // requires the token to *be* the line - i.e. to be the column.
+      final source =
+          File('lib/data/datasources/migrations.dart').readAsStringSync();
 
       expect(
-        ddl,
-        contains(r'$scanLookbackColumn'),
+        source,
+        matches(RegExp(r'^\s*\$scanLookbackColumn\s*$', multiLine: true)),
         reason: 'The user_preferences CREATE TABLE must interpolate '
-            'scanLookbackColumn, not retype its definition.',
+            'scanLookbackColumn as a column, not retype its definition and '
+            'name the constant in a comment.',
+      );
+    });
+
+    test('_onCreate executes the lifted DDL rather than its own copy', () {
+      // The DDL moved to migrations.dart so a test could run it (see
+      // user_preferences_round_trip_test.dart). That buys nothing if
+      // `_onCreate` quietly keeps a second CREATE TABLE of its own, so this
+      // pins the one thing the round-trip test cannot see from inside SQLite.
+      final provider =
+          File('lib/data/datasources/database_provider.dart').readAsStringSync();
+
+      expect(provider, contains('db.execute(userPreferencesTable)'));
+      expect(provider, contains('db.execute(insertDefaultUserPreferences)'));
+      expect(
+        provider,
+        isNot(contains('CREATE TABLE user_preferences')),
+        reason: 'A second copy of the DDL here is exactly the drift lifting '
+            'it was meant to prevent.',
       );
     });
 
     test('the window is NOT NULL and defaults to the 90 days the app already '
         'scanned', () {
-      // There is no "unset" state to represent: every install scans some
-      // window. A NULL would have to be read as 90 at every use anyway.
+      // Unlike the v6 column above, an unset state here *is* describable:
+      // NULL meaning "no limit, read the whole inbox". It is rejected on cost
+      // rather than on meaning - a repair runs once, a scan runs on every
+      // sweep over an inbox that only grows - and rejected at the schema so
+      // that no reader has to invent a finite number of days for a NULL. See
+      // scanLookbackColumn's own doc comment.
       expect(scanLookbackColumn, contains('NOT NULL'));
       expect(scanLookbackColumn, contains('DEFAULT 90'));
     });

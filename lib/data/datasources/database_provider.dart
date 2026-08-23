@@ -314,34 +314,11 @@ class DatabaseProvider {
       )
     ''');
 
-    await db.execute('''
-      CREATE TABLE user_preferences (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        preferred_currency TEXT NOT NULL DEFAULT 'EGP',
-        locale TEXT NOT NULL DEFAULT 'en_EG',
-        first_day_of_budget_month INTEGER NOT NULL DEFAULT 1,
-        $sweepTargetColumn,
-        biometric_lock_enabled INTEGER NOT NULL DEFAULT 0,
-        require_auth_on_open INTEGER NOT NULL DEFAULT 1,
-        hide_amounts_in_app_switcher INTEGER NOT NULL DEFAULT 1,
-        generic_notifications INTEGER NOT NULL DEFAULT 0,
-        onboarding_completed INTEGER NOT NULL DEFAULT 0,
-        theme_mode TEXT NOT NULL DEFAULT 'system',
-        updated_at TEXT NOT NULL,
-        -- v2: mirrors the ALTERs in migrations.dart. Keep in sync.
-        display_name TEXT,
-        notify_envelope_threshold INTEGER NOT NULL DEFAULT 1,
-        notify_salary INTEGER NOT NULL DEFAULT 1,
-        notify_summary INTEGER NOT NULL DEFAULT 1,
-        notify_needs_review INTEGER NOT NULL DEFAULT 1,
-        envelope_warn_percent INTEGER NOT NULL DEFAULT 80,
-        -- v7: the same definition the ALTER in migrations.dart uses, shared as
-        -- a constant so this DDL cannot drift from the migration. Last of the
-        -- columns because ALTER TABLE ADD COLUMN appends, so an upgraded
-        -- database and a fresh one agree on ordinal position too.
-        $scanLookbackColumn
-      )
-    ''');
+    // Held in migrations.dart, not inline here, so a test can execute the very
+    // string a fresh install runs. Nothing else in the repo ever calls
+    // `_onCreate`, so a typo in this DDL is invisible to the whole suite and
+    // surfaces only as a failed open on a first launch.
+    await db.execute(userPreferencesTable);
 
     // Create indexes for common queries
     await db.execute('CREATE INDEX idx_transactions_account ON transactions(account_id)');
@@ -352,11 +329,9 @@ class DatabaseProvider {
     await db.execute('CREATE INDEX idx_envelopes_period ON envelopes(budget_period_id)');
     await db.execute('CREATE INDEX idx_merchant_rules_pattern ON merchant_rules(merchant_pattern)');
 
-    // Insert default preferences
-    await db.execute('''
-      INSERT INTO user_preferences (id, updated_at)
-      VALUES (1, datetime('now'))
-    ''');
+    // Insert default preferences. Shared with `deleteAllData`, which restores
+    // the row by running exactly this statement again.
+    await db.execute(insertDefaultUserPreferences);
 
     debugPrint('Database created with version $version');
   }

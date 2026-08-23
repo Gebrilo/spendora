@@ -140,6 +140,66 @@ const _v7 = <String>[
   'ALTER TABLE user_preferences ADD COLUMN $scanLookbackColumn',
 ];
 
+/// The `user_preferences` CREATE TABLE, executed verbatim by
+/// `DatabaseProvider._onCreate`.
+///
+/// Lifted out of that private method for the reason this library exists: a
+/// fresh install runs this DDL and nothing else, so until it lived here no
+/// test could execute it. A missing comma is not a lint and not a failing
+/// unit test — it is a `SQLiteException` thrown inside `onCreate`, which
+/// aborts the open and lands every first launch on `DatabaseErrorScreen` with
+/// no database at all. `test/unit/data/user_preferences_round_trip_test.dart`
+/// now runs this string against real SQLite, so that class of typo fails a
+/// test instead of a release.
+///
+/// The other six tables are still inline in `_onCreate`. They are not lifted
+/// here because nothing yet drives them from a test; move one when something
+/// does, not before.
+///
+/// Interpolates [sweepTargetColumn] and [scanLookbackColumn] rather than
+/// restating them, so the fresh-install schema and the ALTER that upgrades an
+/// existing database cannot describe the same column differently.
+const userPreferencesTable = '''
+      CREATE TABLE user_preferences (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        preferred_currency TEXT NOT NULL DEFAULT 'EGP',
+        locale TEXT NOT NULL DEFAULT 'en_EG',
+        first_day_of_budget_month INTEGER NOT NULL DEFAULT 1,
+        $sweepTargetColumn,
+        biometric_lock_enabled INTEGER NOT NULL DEFAULT 0,
+        require_auth_on_open INTEGER NOT NULL DEFAULT 1,
+        hide_amounts_in_app_switcher INTEGER NOT NULL DEFAULT 1,
+        generic_notifications INTEGER NOT NULL DEFAULT 0,
+        onboarding_completed INTEGER NOT NULL DEFAULT 0,
+        theme_mode TEXT NOT NULL DEFAULT 'system',
+        updated_at TEXT NOT NULL,
+        -- v2: mirrors the ALTERs above. Keep in sync.
+        display_name TEXT,
+        notify_envelope_threshold INTEGER NOT NULL DEFAULT 1,
+        notify_salary INTEGER NOT NULL DEFAULT 1,
+        notify_summary INTEGER NOT NULL DEFAULT 1,
+        notify_needs_review INTEGER NOT NULL DEFAULT 1,
+        envelope_warn_percent INTEGER NOT NULL DEFAULT 80,
+        -- v7: the same definition the ALTER above uses, shared as a constant
+        -- so this DDL cannot drift from the migration. Last of the columns
+        -- because ALTER TABLE ADD COLUMN appends, so an upgraded database and
+        -- a fresh one agree on ordinal position too.
+        $scanLookbackColumn
+      )
+''';
+
+/// Seeds the singleton preferences row, relying on the DDL for every value.
+///
+/// Every column in [userPreferencesTable] except `id` and `updated_at` carries
+/// a `DEFAULT`, so this one statement restores the whole row to
+/// `UserPreferences.defaults()` — which is why `DatabaseProvider.deleteAllData`
+/// runs a DELETE and this INSERT rather than a sixteen-column UPDATE that had
+/// to restate each default by hand.
+const insertDefaultUserPreferences = '''
+      INSERT INTO user_preferences (id, updated_at)
+      VALUES (1, datetime('now'))
+''';
+
 /// The statements needed to move a database from [from] to [to].
 ///
 /// Returns them in the order they must run. An empty list means no work.
