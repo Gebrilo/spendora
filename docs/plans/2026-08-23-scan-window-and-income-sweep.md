@@ -1,0 +1,1232 @@
+# Scan Window & Income Sweep Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** Make the SMS scan window a user setting instead of a hardcoded 90 days, and make money that arrives but is never put in an envelope get banked to savings when the budget cycle closes.
+
+**Architecture:** Two independent halves that share no code. Part A (Tasks 1–6) threads a new `UserPreferences.scanLookbackDays` through a schema migration, the repository, `SmsScanConfig`, the two scanning call sites, and the Bank Messages screen. Part B (Tasks 7–9) extracts the `unallocatedMoneyProvider` arithmetic into a pure top-level function so `BudgetCycleService._closeCycle` can bank the same figure Home displays, then stops flagging every salary for review. Tasks 1–6 and 7–9 can be done in either order; within each half the order is fixed.
+
+**Tech Stack:** Flutter / Dart, Riverpod (`Provider`, `FutureProvider`), sqflite with SQLCipher, Equatable domain entities, `flutter_test`.
+
+**Design doc:** `docs/plans/2026-08-23-scan-window-and-income-sweep-design.md`. Read it before starting — it records *why* each rule is what it is, and the reasoning is not repeated here.
+
+---
+
+## Before you start: two corrections to the design doc
+
+The design was written from a survey; two details were wrong and this plan supersedes it. **Task 10 fixes the doc.**
+
+1. **The background call site is `scan_job.dart:86`, not `scan_task.dart:467`.** `runScanJob` calls `ingestion.scanSmsInbox(reader)` with no config at all. `scan_task.dart:467` is `ObservedIngestionService`'s override, which only forwards whatever it is given. Good news: `runBackgroundSweep` (`scan_task.dart:343`) already receives a `UserPreferences preferences` argument, so no new plumbing is needed — see Task 5.
+
+2. **`test/unit/application/unallocated_money_test.dart` already exists**, with 10 tests written against `unallocatedMoneyProvider`. Task 7 is therefore an *extraction* that must keep those 10 green, not a new file.
+
+---
+
+## Conventions this codebase holds you to
+
+Read these once. Violating them is the most likely way a task gets rejected in review.
+
+- **The five-places rule.** `UserPreferences.defaults()` carries a doc comment listing five places every preference default is restated: the domain constructor, the SQL `DEFAULT` in `DatabaseProvider._onCreate`, the `DEFAULT` on the `ALTER TABLE` in `migrations.dart`, the `UPDATE` in `DatabaseProvider.deleteAllData`, and the per-column fallback in `UserPreferencesRepositoryImpl._fromRow`. **Change one, change all five.** Tasks 1–3 walk all five.
+- **A shared column constant beats a remembered comment.** `reportedBalanceColumn`, `sweepTargetColumn` and `openingBalanceColumn` in `migrations.dart` are `const String`s interpolated into *both* the migration and `_onCreate`, so the two cannot drift. Do the same for the new column. Do not copy the `-- v2: mirrors the ALTERs` comment pattern; that one relies on a human remembering.
+- **Null is "not known" and is never coalesced to zero.** `totalAccountBalanceProvider` returns `Money?`. Every caller must decide what to show or do for null. In Task 8 this means: sweep nothing from the pool.
+- **Tests state what they prove and what they do not.** Look at the header comment in `unallocated_money_test.dart` for the house style: a paragraph on what the tests establish, and a paragraph on what they deliberately leave to another file.
+- **Commit messages are sentences about behaviour, in the imperative, with no `feat:`/`fix:` prefix.** Look at `git log --oneline -10`: "Let an account be deleted, and give its balance somewhere to move". Match that. Each task below gives you one.
+
+**Commands** (run from `D:\Spendora`):
+
+```bash
+flutter test test/unit/path/to/file.dart          # one file
+flutter test test/unit/path/to/file.dart --plain-name 'exact test name'
+flutter test                                       # whole suite
+flutter analyze                                    # must end with "No issues found!"
+```
+
+Baseline before you start: **743 tests passing, 0 analyzer issues.** Confirm that first — if the tree is already red, stop and say so rather than building on it.
+
+---
+
+# Part A — the scan window
+
+## Task 1: `scanLookbackDays` on the domain entity
+
+**Files:**
+- Modify: `lib/domain/entities/user_preferences.dart`
+- Test: `test/unit/domain/user_preferences_test.dart`
+
+**Step 1: Write the failing tests**
+
+Append a new group to `test/unit/domain/user_preferences_test.dart`:
+
+```dart
+  group('UserPreferences scan lookback', () {
+    test('defaults to 90 days, which is what the app scanned before it was '
+        'configurable', () {
+      expect(UserPreferences.defaults().scanLookbackDays, 90);
+    });
+
+    test('range constants are the documented 1 to 730', () {
+      expect(UserPreferences.minScanLookbackDays, 1);
+      expect(UserPreferences.maxScanLookbackDays, 730);
+    });
+
+    test('copyWith replaces the window', () {
+      final updated = UserPreferences.defaults().copyWith(scanLookbackDays: 30);
+
+      expect(updated.scanLookbackDays, 30);
+    });
+
+    test('copyWith does not clamp, so a bad stored value stays diagnosable', () {
+      // Same rule envelopeWarnPercent follows: the entity reports what it was
+      // given, and the clamp happens where the value is used.
+      expect(
+        UserPreferences.defaults().copyWith(scanLookbackDays: 5000)
+            .scanLookbackDays,
+        5000,
+      );
+    });
+
+    test('the window takes part in equality', () {
+      final at = DateTime(2026, 8, 23);
+
+      expect(
+        UserPreferences(updatedAt: at, scanLookbackDays: 30),
+        isNot(UserPreferences(updatedAt: at, scanLookbackDays: 60)),
+      );
+    });
+  });
+```
+
+**Step 2: Run them to verify they fail**
+
+```bash
+flutter test test/unit/domain/user_preferences_test.dart
+```
+Expected: FAIL to *compile*, with `The getter 'scanLookbackDays' isn't defined for the class 'UserPreferences'`. A compile failure is a legitimate red here — the field does not exist yet.
+
+**Step 3: Add the field**
+
+In `lib/domain/entities/user_preferences.dart`, five edits:
+
+(a) The field, placed next to `firstDayOfBudgetMonth` since both describe how the app reads the calendar:
+
+```dart
+  /// How many days of SMS history a scan reads.
+  ///
+  /// Was a hardcoded 90 in four places (`SmsScanConfig`, `SmsInboxReader`, and
+  /// the prose on the import screen). 90 remains the default so an existing
+  /// install behaves exactly as it did until the user changes it.
+  ///
+  /// Not clamped here. A row written by an older build, or edited by hand, is
+  /// read back verbatim so the bad value stays diagnosable — the same rule
+  /// [envelopeWarnPercent] follows. [SmsScanConfig.fromPreferences] clamps at
+  /// the point of use, which is also the only place a bad value could do harm.
+  final int scanLookbackDays;
+```
+
+(b) Constructor parameter, `this.scanLookbackDays = 90,` immediately after `this.firstDayOfBudgetMonth = 1,`.
+
+(c) The range constants, beside the existing warn-percent pair:
+
+```dart
+  /// Lowest accepted [scanLookbackDays]. Zero or negative would make
+  /// `DateTime.now().subtract(...)` ask for messages from the future.
+  static const int minScanLookbackDays = 1;
+
+  /// Highest accepted [scanLookbackDays]. Two years, matching the deliberately
+  /// wide window `MisparsedAmountRepair` uses for its one-off pass — there is
+  /// no reason for a routine scan to reach further back than the widest repair.
+  static const int maxScanLookbackDays = 730;
+```
+
+(d) `copyWith`: add `int? scanLookbackDays,` to the parameter list and
+`scanLookbackDays: scanLookbackDays ?? this.scanLookbackDays,` to the returned constructor.
+
+(e) `normalized()`: add `scanLookbackDays: scanLookbackDays,` — pass it through **unchanged**. `normalized()` exists to repair `envelopeWarnPercent` only; the lookback is clamped at the point of use instead, because unlike a warn percent an out-of-range window is harmless until something builds a query from it.
+
+(f) `props`: add `scanLookbackDays,` after `firstDayOfBudgetMonth,`.
+
+**Step 4: Run to verify they pass**
+
+```bash
+flutter test test/unit/domain/user_preferences_test.dart
+```
+Expected: PASS, including the pre-existing `copies every field through unchanged while clamping the percent` test — which asserts field-by-field, so it will catch a missed `normalized()` line.
+
+**Step 5: Commit**
+
+```bash
+git add lib/domain/entities/user_preferences.dart test/unit/domain/user_preferences_test.dart
+git commit -m "Give the scan window a home in preferences"
+```
+
+---
+
+## Task 2: Schema v7
+
+**Files:**
+- Modify: `lib/data/datasources/migrations.dart`
+- Modify: `lib/data/datasources/database_provider.dart:34` (`_databaseVersion`), the `user_preferences` `CREATE TABLE` (~line 308), and the `deleteAllData` `UPDATE` (~line 437)
+- Test: `test/unit/data/migrations_test.dart`
+
+**Step 1: Write the failing tests**
+
+Append to `test/unit/data/migrations_test.dart`, following the shape of the existing v6 group:
+
+```dart
+  group('v7 — the scan lookback window', () {
+    test('upgrading from v6 adds the scan-lookback column', () {
+      final statements = migrationStatements(from: 6, to: 7);
+
+      expect(statements, hasLength(1));
+      expect(statements.single, contains('ALTER TABLE user_preferences'));
+      expect(statements.single, contains('scan_lookback_days'));
+    });
+
+    test('the scan-lookback column is the one _onCreate uses', () {
+      // Shared constant, not a remembered comment: a fresh install and an
+      // upgraded one cannot describe the column differently.
+      expect(migrationStatements(from: 6, to: 7).single,
+          endsWith(scanLookbackColumn));
+    });
+
+    test('the window is NOT NULL and defaults to the 90 days the app already '
+        'scanned', () {
+      // There is no "unset" state to represent: every install scans some
+      // window. A NULL would have to be read as 90 at every use anyway.
+      expect(scanLookbackColumn, contains('NOT NULL'));
+      expect(scanLookbackColumn, contains('DEFAULT 90'));
+    });
+
+    test('stopping at v6 does not apply the v7 column', () {
+      expect(
+        migrationStatements(from: 5, to: 6).join(' '),
+        isNot(contains('scan_lookback_days')),
+      );
+    });
+
+    test('a v1 database is taken all the way to v7 in one pass', () {
+      final statements = migrationStatements(from: 1, to: 7);
+
+      expect(statements.first, contains('display_name'));
+      expect(statements.last, contains('scan_lookback_days'));
+    });
+  });
+```
+
+**Step 2: Run to verify they fail**
+
+```bash
+flutter test test/unit/data/migrations_test.dart
+```
+Expected: FAIL to compile — `Undefined name 'scanLookbackColumn'`.
+
+**Step 3: Write the migration**
+
+In `lib/data/datasources/migrations.dart`, after the v6 block:
+
+```dart
+/// The column introduced in version 7, shared with `_onCreate` as [_v4]'s is.
+///
+/// `NOT NULL DEFAULT 90` on purpose. Unlike the nullable columns above there is
+/// no "unset" state to represent: every install scans *some* window of SMS
+/// history, and 90 days is the window every install scanned before this was
+/// configurable. A NULL would have to be read as 90 at every use anyway.
+///
+/// 90 rather than something shorter so that upgrading changes nothing the user
+/// can see until they choose to change it.
+const scanLookbackColumn = 'scan_lookback_days INTEGER NOT NULL DEFAULT 90';
+
+const _v7 = <String>[
+  'ALTER TABLE user_preferences ADD COLUMN $scanLookbackColumn',
+];
+```
+
+And extend the dispatcher:
+
+```dart
+  if (from < 7 && to >= 7) statements.addAll(_v7);
+```
+
+**Step 4: Mirror it into the three other places**
+
+`lib/data/datasources/database_provider.dart`:
+
+(a) Line 34: `static const int _databaseVersion = 7;`
+
+(b) In the `user_preferences` `CREATE TABLE`, after the `envelope_warn_percent` line — note the comma that must be added to the line above it:
+
+```sql
+        envelope_warn_percent INTEGER NOT NULL DEFAULT 80,
+        -- v7
+        $scanLookbackColumn
+```
+
+(c) In `deleteAllData`'s `UPDATE user_preferences SET`, after `envelope_warn_percent = 80,`:
+
+```sql
+          scan_lookback_days = 90,
+```
+
+That is places 2, 3 and 4 of the five-places rule; Task 1 did place 1 and Task 3 does place 5.
+
+**Step 5: Run to verify they pass**
+
+```bash
+flutter test test/unit/data/migrations_test.dart
+```
+Expected: PASS.
+
+**Step 6: Commit**
+
+```bash
+git add lib/data/datasources/migrations.dart lib/data/datasources/database_provider.dart test/unit/data/migrations_test.dart
+git commit -m "Carry the scan window into the schema"
+```
+
+---
+
+## Task 3: The repository round-trip
+
+**Files:**
+- Modify: `lib/data/repositories/user_preferences_repository_impl.dart`
+- Test: `test/unit/application/preferences_actions_test.dart`
+
+**Step 1: Write the failing tests**
+
+Read `preferences_actions_test.dart` first to match its existing harness. Add:
+
+```dart
+    test('the scan window survives a write and a read', () async {
+      // ... follow the file's own setup for building a repository over a fake
+      // or in-memory store, then:
+      await repository.update(
+        (await repository.get()).copyWith(scanLookbackDays: 30),
+      );
+
+      expect((await repository.get()).scanLookbackDays, 30);
+    });
+
+    test('a NULL column reads back as the 90-day default', () async {
+      // The fallback that stands in for a row written before v7 ran, and the
+      // fifth of the five places this default is restated.
+      expect(
+        repository.rowToPreferences({'scan_lookback_days': null}).scanLookbackDays,
+        90,
+      );
+    });
+```
+
+If `_fromRow` is private and the file has no existing pattern for reaching it, drop the second test and instead assert the default survives `repository.get()` on a store with no row — whichever the file already does. **Do not make `_fromRow` public just to test it.**
+
+**Step 2: Run to verify they fail**
+
+```bash
+flutter test test/unit/application/preferences_actions_test.dart
+```
+Expected: FAIL — the value read back is 90, not 30, because `_toRow` silently drops the field.
+
+**Step 3: Write both halves of the mapping**
+
+In `lib/data/repositories/user_preferences_repository_impl.dart`:
+
+`_toRow`, after `'envelope_warn_percent': ...`:
+
+```dart
+        'scan_lookback_days': preferences.scanLookbackDays,
+```
+
+`_fromRow`, after the `envelopeWarnPercent` line:
+
+```dart
+      scanLookbackDays: (row['scan_lookback_days'] as num?)?.toInt() ?? 90,
+```
+
+`as num?` then `.toInt()`, matching `first_day_of_budget_month` directly above it: sqflite can hand back either an `int` or a `double` depending on the driver, and a bare `as int?` throws on the latter.
+
+**Step 4: Run to verify they pass**
+
+```bash
+flutter test test/unit/application/preferences_actions_test.dart
+```
+Expected: PASS.
+
+**Step 5: Commit**
+
+```bash
+git add lib/data/repositories/user_preferences_repository_impl.dart test/unit/application/preferences_actions_test.dart
+git commit -m "Store and read back how far a scan reaches"
+```
+
+---
+
+## Task 4: `SmsScanConfig.fromPreferences`, with the clamp and the scaled cap
+
+**Files:**
+- Modify: `lib/application/services/message_ingestion/message_source.dart:101-116`
+- Create: `test/unit/application/sms_scan_config_test.dart`
+
+**Step 1: Write the failing test file**
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spendora/application/services/message_ingestion/message_source.dart';
+import 'package:spendora/domain/entities/user_preferences.dart';
+
+/// The window a scan reads, built from what the user chose.
+///
+/// **What these tests prove:** that the preference reaches the scan, that a
+/// value outside the supported range is brought back inside it *here* rather
+/// than being trusted, and that the message cap grows with the window so a
+/// long scan cannot be silently truncated.
+///
+/// **What they do not prove:** that anything actually calls this. Task 5's
+/// changes to `startScan` and `runBackgroundSweep` are what connect it, and
+/// `background_scan_task_test.dart` covers the background side.
+UserPreferences _prefs(int days) => UserPreferences(
+      scanLookbackDays: days,
+      updatedAt: DateTime(2026, 8, 23),
+    );
+
+void main() {
+  group('SmsScanConfig.fromPreferences', () {
+    test('reads the window the user chose', () {
+      expect(
+        SmsScanConfig.fromPreferences(_prefs(30)).lookbackPeriod,
+        const Duration(days: 30),
+      );
+    });
+
+    test('the default preference reproduces the old hardcoded 90 days', () {
+      final config = SmsScanConfig.fromPreferences(UserPreferences.defaults());
+
+      expect(config.lookbackPeriod, const Duration(days: 90));
+      expect(config.maxMessages, 500);
+      expect(config.bankSenders, const SmsScanConfig().bankSenders);
+    });
+
+    test('clamps a value below the minimum up to one day', () {
+      // Zero or negative would make DateTime.subtract ask for messages from
+      // the future. Clamped where it is read, not only where it is entered,
+      // so a hand-edited or restored row cannot produce one.
+      expect(
+        SmsScanConfig.fromPreferences(_prefs(0)).lookbackPeriod,
+        const Duration(days: 1),
+      );
+      expect(
+        SmsScanConfig.fromPreferences(_prefs(-5)).lookbackPeriod,
+        const Duration(days: 1),
+      );
+    });
+
+    test('clamps a value above the maximum down to two years', () {
+      expect(
+        SmsScanConfig.fromPreferences(_prefs(5000)).lookbackPeriod,
+        const Duration(days: 730),
+      );
+    });
+
+    test('the message cap holds at 500 for any window up to about two months',
+        () {
+      expect(SmsScanConfig.fromPreferences(_prefs(1)).maxMessages, 500);
+      expect(SmsScanConfig.fromPreferences(_prefs(60)).maxMessages, 500);
+    });
+
+    test('the message cap grows with a longer window', () {
+      // The cap reaches the reader as a SQL LIMIT and a truncated read is
+      // silent: at 365 days on a fixed 500 the user would simply not have
+      // January, with nothing saying so.
+      expect(SmsScanConfig.fromPreferences(_prefs(365)).maxMessages, 2920);
+      expect(SmsScanConfig.fromPreferences(_prefs(730)).maxMessages, 5840);
+    });
+
+    test('the cap is scaled from the clamped window, not the raw one', () {
+      expect(SmsScanConfig.fromPreferences(_prefs(5000)).maxMessages, 5840);
+    });
+  });
+}
+```
+
+**Step 2: Run to verify it fails**
+
+```bash
+flutter test test/unit/application/sms_scan_config_test.dart
+```
+Expected: FAIL to compile — `The method 'fromPreferences' isn't defined`.
+
+**Step 3: Write the factory**
+
+In `lib/application/services/message_ingestion/message_source.dart`, add to `SmsScanConfig` (leave the existing `const` constructor and its defaults exactly as they are — `MisparsedAmountRepair` builds one by hand and must keep working):
+
+```dart
+  /// The scan window the user chose, with the cap sized to match it.
+  ///
+  /// The clamp lives here rather than only in the settings field because this
+  /// is the last point before the value becomes a `DateTime` and a SQL LIMIT.
+  /// A row written by an older build, restored from a backup, or edited by
+  /// hand reaches this method too, and a window of zero would ask the inbox
+  /// for messages from the future.
+  ///
+  /// [maxMessages] scales rather than being a second setting the user has to
+  /// think about. It reaches `SmsInboxReader` as a SQL `LIMIT`, and a
+  /// truncated read is **silent** — at a year on a fixed 500 the user would
+  /// simply not have January, with nothing anywhere saying so. Eight messages
+  /// a day is generous for bank SMS; the floor of 500 keeps every window
+  /// shorter than two months behaving exactly as it did before.
+  factory SmsScanConfig.fromPreferences(UserPreferences preferences) {
+    final days = preferences.scanLookbackDays.clamp(
+      UserPreferences.minScanLookbackDays,
+      UserPreferences.maxScanLookbackDays,
+    );
+
+    return SmsScanConfig(
+      lookbackPeriod: Duration(days: days),
+      maxMessages: days * 8 < 500 ? 500 : days * 8,
+    );
+  }
+```
+
+Add `import '../../../domain/entities/user_preferences.dart';` at the top of the file.
+
+**Step 4: Run to verify it passes**
+
+```bash
+flutter test test/unit/application/sms_scan_config_test.dart
+```
+Expected: PASS, 7 tests.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/message_ingestion/message_source.dart test/unit/application/sms_scan_config_test.dart
+git commit -m "Size a scan from the window the user picked"
+```
+
+---
+
+## Task 5: Connect the two scanning call sites
+
+**Files:**
+- Modify: `lib/application/providers/message_ingestion_providers.dart:144` (`SmsScanNotifier.startScan`)
+- Modify: `lib/application/services/background/scan_job.dart:86` (`runScanJob`)
+- Modify: `lib/application/services/background/scan_task.dart:343-366` (`runBackgroundSweep`)
+- Modify: `lib/application/services/message_ingestion/sms_inbox_reader.dart:184`
+- Test: `test/unit/application/scan_job_test.dart`, `test/unit/application/background_scan_task_test.dart`
+
+**Step 1: Write the failing test**
+
+In `test/unit/application/scan_job_test.dart`, following its existing fakes:
+
+```dart
+    test('the sweep reads the window the user chose, not a hardcoded 90 days',
+        () async {
+      // The background sweep was the call site that took SmsScanConfig's
+      // default, so it was the one a changed setting would silently not reach.
+      await runScanJob(
+        reader: reader,
+        ingestion: ingestion,
+        config: SmsScanConfig.fromPreferences(
+          UserPreferences(scanLookbackDays: 30, updatedAt: DateTime(2026, 8, 23)),
+        ),
+        notifyNeedsReview: true,
+        genericContent: false,
+        backlogCount: 0,
+      );
+
+      expect(ingestion.lastConfig?.lookbackPeriod, const Duration(days: 30));
+    });
+```
+
+If the fake ingestion in that file does not already record its config, add a `SmsScanConfig? lastConfig;` field to it and assign in its `scanSmsInbox` override.
+
+**Step 2: Run to verify it fails**
+
+```bash
+flutter test test/unit/application/scan_job_test.dart
+```
+Expected: FAIL to compile — `No named parameter with the name 'config'`.
+
+**Step 3: Thread the config through**
+
+(a) `scan_job.dart` — `runScanJob` gains a required parameter, and passes it on:
+
+```dart
+  /// The window and cap this sweep reads with, built from the user's
+  /// preferences by [runBackgroundSweep]. Required rather than defaulted: this
+  /// call site took `SmsScanConfig`'s default 90 days, so a defaulted
+  /// parameter here is exactly how a changed setting would silently fail to
+  /// reach the background sweep.
+  required SmsScanConfig config,
+```
+
+and at line 86:
+
+```dart
+    result = await ingestion.scanSmsInbox(reader, config: config);
+```
+
+Add the `message_source.dart` import if it is not already there.
+
+(b) `scan_task.dart` — `runBackgroundSweep` already holds `preferences`, so this is one line at the `runScanJob` call:
+
+```dart
+  final AppNotification? review = await runScanJob(
+    reader: reader,
+    ingestion: ingestion,
+    config: SmsScanConfig.fromPreferences(preferences),
+    notifyNeedsReview: preferences.notifyNeedsReview,
+    genericContent: preferences.genericNotifications,
+    backlogCount: backlog,
+  );
+```
+
+(c) `message_ingestion_providers.dart` — `startScan`'s default is the manual-import call site:
+
+```dart
+  /// Starts scanning the SMS inbox for bank messages.
+  ///
+  /// [config] defaults to null rather than to `const SmsScanConfig()`: the
+  /// window is the user's to choose, and a const default here would quietly
+  /// ignore it. Read from preferences when not supplied.
+  Future<void> startScan({SmsScanConfig? config}) async {
+    if (state.isScanning) return;
+
+    state = const SmsScanState.scanning(0, 0);
+
+    final effective = config ??
+        SmsScanConfig.fromPreferences(
+          await _ref.read(userPreferencesRepositoryProvider).get(),
+        );
+
+    try {
+      final result = await _ingestionService.scanSmsInbox(
+        _smsReader,
+        config: effective,
+        // ... rest unchanged
+```
+
+Read the preferences **before** the `try`, so a preferences failure surfaces as an error rather than being reported as a scan failure. Add the `preferences_providers.dart` (or `repository_providers.dart` — check which exposes `userPreferencesRepositoryProvider`) import.
+
+(d) `sms_inbox_reader.dart:184` — remove the fourth copy of the 90:
+
+```dart
+  Future<List<SmsMessage>> readBankMessages({
+    List<String> senders = defaultBankSenders,
+    required Duration lookback,
+    int limit = 500,
+  }) async {
+```
+
+Then run `flutter analyze` and fix any call site the change breaks. There should be none in `lib/` — `MessageIngestionService` and `MisparsedAmountRepair` both pass `lookback:` explicitly — but tests may rely on the default.
+
+**Step 4: Run the affected tests**
+
+```bash
+flutter test test/unit/application/scan_job_test.dart test/unit/application/background_scan_task_test.dart test/unit/application/misparsed_amount_repair_test.dart
+flutter analyze
+```
+Expected: PASS, and `No issues found!`.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/providers/message_ingestion_providers.dart lib/application/services/background/scan_job.dart lib/application/services/background/scan_task.dart lib/application/services/message_ingestion/sms_inbox_reader.dart test/
+git commit -m "Let the chosen window reach both kinds of scan"
+```
+
+---
+
+## Task 6: The setting on the Bank Messages screen
+
+**Files:**
+- Modify: `lib/presentation/screens/import/import_messages_screen.dart` (the prose at ~line 290, plus a new section)
+- Test: `test/widget/` — check what exists there for this screen; add a widget test if the directory already has one for it, otherwise skip the test and say so in the commit.
+
+**Step 1: Replace the hardcoded prose**
+
+The screen currently states the figure to the user as a literal:
+
+```dart
+              'Scan your SMS inbox to find and import CIB bank messages from the last 90 days.',
+```
+
+Watch the preferences and interpolate. Inside the `ConsumerWidget`/`Consumer` that builds this card:
+
+```dart
+              'Scan your SMS inbox to find and import CIB bank messages from '
+              'the last ${preferences?.scanLookbackDays ?? 90} days.',
+```
+
+Use whichever preferences provider the screen (or its parents) already watches — `settings_screen.dart` reads one; match it. `?? 90` covers the loading frame only.
+
+**Step 2: Add the picker**
+
+Above the *Start Scan* button, a `ListTile` opening a dialog — reuse the pattern `settings_screen.dart` already uses for **Cycle starts on**, which solves the same problem (a bounded integer chosen from a dialog). Read that code and follow it rather than inventing a second style.
+
+```dart
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.history),
+              title: const Text('Scan the last'),
+              subtitle: Text('${preferences?.scanLookbackDays ?? 90} days'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _pickLookback(context, ref, preferences),
+            ),
+```
+
+The dialog offers 30 / 60 / 90 / 180 / 365 as a `RadioListTile` group plus a **Custom…** entry revealing a `TextField`. On save, clamp to `UserPreferences.minScanLookbackDays`–`maxScanLookbackDays` and write through the same preferences action the cycle-day picker uses.
+
+Clamping here **as well as** in `SmsScanConfig.fromPreferences` is deliberate, not redundant: this one gives the user immediate feedback on a silly number, and that one defends against a value that never came through this field.
+
+**Step 3: Verify by running the app**
+
+```bash
+flutter analyze
+flutter test
+```
+
+Then check it by hand: Settings → Transactions → Bank Messages. Change the window to 30, reopen the screen, confirm the prose says "the last 30 days", and run a scan. Use the `run` skill if you need help launching.
+
+**Step 4: Commit**
+
+```bash
+git add lib/presentation/screens/import/import_messages_screen.dart test/
+git commit -m "Let the user say how far back to read"
+```
+
+---
+
+# Part B — un-allocated money joins the sweep
+
+## Task 7: Extract `deriveUnallocatedMoney`
+
+**Files:**
+- Create: `lib/application/services/budget/unallocated_money.dart`
+- Modify: `lib/application/providers/budget_providers.dart:176-181` (`unallocatedMoneyProvider`)
+- Test: `test/unit/application/unallocated_money_test.dart` (**exists**, 10 tests — they must all stay green)
+
+This is a pure refactor. **No behaviour changes in this task.** The 10 existing provider-level tests are the safety net; if any of them goes red, the extraction is wrong.
+
+**Step 1: Write the failing tests**
+
+Add a *second* group to the existing file, above the current `unallocatedMoneyProvider` group, testing the function directly. Extend the file's header comment to say it now covers both.
+
+```dart
+  group('deriveUnallocatedMoney', () {
+    test('with no account the answer is not known, and is not zero', () {
+      // Load-bearing. The onboarding bank step is skippable, and a user in
+      // that state holds an amount this app has no evidence about. Zero would
+      // put a confident "nothing left to budget" in front of them — and in
+      // Task 8 it would move real money on the strength of it.
+      expect(
+        deriveUnallocatedMoney(activeAccounts: const [], envelopes: const []),
+        isNull,
+      );
+    });
+
+    test('money in no envelope is all unallocated', () {
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 2000000)],
+          envelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('a savings envelope counts as allocated, not as spare', () {
+      // The one budget total that does not exclude savings: the question is
+      // "how much of my money is already in an envelope", and a holiday fund
+      // emphatically is. Excluding it would invite budgeting it twice.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 2000000)],
+          envelopes: [
+            _envelope('holiday', allocatedMinor: 500000, kind: EnvelopeKind.savings),
+          ],
+        ),
+        Money.egp(1500000),
+      );
+    });
+
+    test('a foreign-currency account is skipped, not converted', () {
+      // There is no exchange rate anywhere in this app, and Money's operators
+      // throw on a mismatch.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('cib', 2000000),
+            _account('usd', 10000, currency: Currency.usd),
+          ],
+          envelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('over-allocating gives a negative figure', () {
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 1000000)],
+          envelopes: [_envelope('fuel', allocatedMinor: 1500000)],
+        ),
+        Money.egp(-500000),
+      );
+    });
+  });
+```
+
+The `_account` and `_envelope` helpers already exist at the top of the file. `_account` takes an `isActive` flag — note that the *function* takes already-active accounts (the provider filters), so do not add an active-filtering test here.
+
+**Step 2: Run to verify they fail**
+
+```bash
+flutter test test/unit/application/unallocated_money_test.dart
+```
+Expected: the 5 new tests fail to compile (`Undefined name 'deriveUnallocatedMoney'`); the 10 existing ones are blocked by the same compile error.
+
+**Step 3: Write the function**
+
+`lib/application/services/budget/unallocated_money.dart`:
+
+```dart
+import '../../../domain/entities/account.dart';
+import '../../../domain/entities/envelope.dart';
+import '../../../domain/enums/currency.dart';
+import '../../../domain/value_objects/money.dart';
+
+/// Money the user holds that no envelope has claimed yet, or null when there is
+/// no account to work it out from.
+///
+/// `money in accounts − money in envelopes`. Negative means over-allocated: the
+/// envelopes between them promise more than there is to give.
+///
+/// A **top-level pure function**, for the same reason `deriveAccountBalance`
+/// is one: this is not only a figure on the Home screen. `BudgetCycleService`
+/// banks exactly this amount into savings when a cycle closes, so it decides
+/// how much real money moves, and it must be testable without a database.
+///
+/// It has one implementation on purpose. `unallocatedMoneyProvider` is a
+/// two-line call to it and `_closeCycle` is another, so what Home says is
+/// unbudgeted and what the sweep banks cannot disagree — a drift between two
+/// copies of this sentence would be invisible until money landed in the wrong
+/// place.
+///
+/// [activeAccounts] must already be filtered to active accounts; this does not
+/// filter them. [envelopes] must be a single budget period's, and **includes
+/// savings**: the question is "how much of my money is already in an envelope",
+/// and money set aside for a holiday is in one.
+///
+/// Only [Currency.egp] accounts are counted, and a foreign-currency account is
+/// skipped rather than converted — there is no exchange rate in this app, and
+/// `Money`'s operators throw on a mismatch. Every envelope figure is EGP by
+/// construction.
+///
+/// ## Null is "not known", and is not zero
+///
+/// No active account is an ordinary state: the onboarding bank step is
+/// skippable and the accounts screen starts empty. A user in it holds an amount
+/// this app cannot know, and reporting that as zero would state something it
+/// has no evidence for. Callers must decide what to do with null and must not
+/// coalesce it — for `_closeCycle` that means sweeping nothing from the pool,
+/// because here the false confidence would be expressed by moving money.
+Money? deriveUnallocatedMoney({
+  required List<Account> activeAccounts,
+  required List<Envelope> envelopes,
+}) {
+  if (activeAccounts.isEmpty) return null;
+
+  var minorUnits = 0;
+  for (final account in activeAccounts) {
+    if (account.currency != Currency.egp) continue;
+    minorUnits += account.currentBalance.minorUnits;
+  }
+  for (final envelope in envelopes) {
+    minorUnits -= envelope.availableAmount.minorUnits;
+  }
+
+  return Money.egp(minorUnits);
+}
+```
+
+**Step 4: Re-point the provider**
+
+In `lib/application/providers/budget_providers.dart`, replace the body of `unallocatedMoneyProvider`. **Move the long doc comment onto the function** (it is already reproduced above) and leave a short one here pointing at it — the reasoning should live with the arithmetic, not with the provider:
+
+```dart
+/// Money the user holds that no envelope has claimed yet, or null when there is
+/// no account to work it out from.
+///
+/// The arithmetic, and the reasoning behind it, is in `deriveUnallocatedMoney`.
+/// It lives there rather than here because `BudgetCycleService` banks this same
+/// figure into savings when a cycle closes, and two copies of it would drift.
+final unallocatedMoneyProvider = Provider<Money?>((ref) {
+  final accounts = ref.watch(activeAccountsProvider).valueOrNull;
+  final envelopes = ref.watch(currentEnvelopesProvider).valueOrNull;
+  if (accounts == null) return null;
+
+  return deriveUnallocatedMoney(
+    activeAccounts: accounts,
+    envelopes: envelopes ?? const [],
+  );
+});
+```
+
+Note the two behaviours this must preserve exactly, both covered by the existing 10 tests: an **empty** account list gives null (not zero), and envelopes still loading are treated as none rather than blocking the figure.
+
+`totalAccountBalanceProvider` and `totalEnvelopeBalanceProvider` stay — other screens read them directly.
+
+**Step 5: Run to verify everything passes**
+
+```bash
+flutter test test/unit/application/unallocated_money_test.dart
+flutter test test/unit/application/savings_budget_totals_test.dart test/unit/application/foreign_currency_totals_test.dart
+flutter analyze
+```
+Expected: **15 tests pass** in the first file — the 5 new and all 10 pre-existing.
+
+**Step 6: Commit**
+
+```bash
+git add lib/application/services/budget/unallocated_money.dart lib/application/providers/budget_providers.dart test/unit/application/unallocated_money_test.dart
+git commit -m "Give the unbudgeted figure one home outside the widget tree"
+```
+
+---
+
+## Task 8: The sweep banks the pool
+
+**Files:**
+- Modify: `lib/application/services/budget/budget_cycle_service.dart:23-40` (constructor) and `_closeCycle` (~line 129-165)
+- Modify: `lib/application/providers/budget_providers.dart:13-19` (`budgetCycleServiceProvider`)
+- Test: `test/unit/application/budget_cycle_service_test.dart` (extend; add a `_FakeAccounts`)
+
+**Step 1: Write the failing tests**
+
+Add a `_FakeAccounts implements AccountRepository` beside the three existing fakes, following their style — a settable list, `getActive()` returning it, everything else `noSuchMethod` or `UnimplementedError` as the file already does. Default it to **one EGP account** in `setUp`, and give the tests a helper to set its balance.
+
+Then a new group:
+
+```dart
+  group('the unallocated pool', () {
+    test('money in no envelope is banked alongside the leftovers', () async {
+      // The user's own worked example. 20,000 salary, 8,000 to Fuel and 6,000
+      // to Bills, 6,800 and 5,600 spent. The account holds 7,600; the
+      // envelopes hold 1,600 between them; the other 6,000 was never
+      // allocated. All 7,600 should end up in savings, and nothing should be
+      // left over.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.store(_bank(760000));
+      envelopes.store(_spending(current.id, allocated: 800000, spent: 680000));
+      envelopes.store(_spending(current.id, allocated: 600000, spent: 560000));
+      final savings = _savings(current.id);
+      envelopes.store(savings);
+      preferences.set(sweepTargetEnvelopeId: savings.id.value);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final banked = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(banked.rolloverAmount.minorUnits, 760000);
+    });
+
+    test('an unknown pool banks the leftovers and nothing more', () async {
+      // No account on file: the pool is not known, and null is not zero. The
+      // envelope leftovers are a figure the app does have, so they still go.
+      accounts.clear();
+      // ... same setup as above, leftovers of 1,600
+      expect(banked.rolloverAmount.minorUnits, 160000);
+    });
+
+    test('an over-allocated pool contributes nothing rather than a negative',
+        () async {
+      // Negative means the envelopes already promise more than exists. Taking
+      // money back out of savings to reconcile that is a second behaviour the
+      // user did not ask for — and it mirrors the rule an overspent envelope
+      // already follows.
+      accounts.store(_bank(100000));
+      // ... envelopes allocated well past 1,000
+      expect(banked.rolloverAmount.minorUnits, /* leftovers only */);
+    });
+
+    test('the pool is read before the envelopes reset', () async {
+      // Order is load-bearing. Computed after the reset, the pool would be
+      // accounts minus the full allocations and deeply negative, because a
+      // fresh cycle promises its whole budget before any salary has arrived.
+      // A single spending envelope, fully spent, with money left in the bank:
+      // if the pool were read after the reset this banks 0, not 5,000.
+      accounts.store(_bank(500000));
+      envelopes.store(_spending(current.id, allocated: 300000, spent: 300000));
+      // ...
+      expect(banked.rolloverAmount.minorUnits, 500000);
+    });
+
+    test('three missed cycles bank the pool once, not three times', () async {
+      // Falls out of the arithmetic rather than out of a flag: after the first
+      // close, savings holds the pool, so recomputing at the second boundary
+      // gives minus the spending allocations — negative, so the rule above
+      // makes boundaries two and three sweep leftovers only.
+      // Advance from a July cycle to a date in November and assert the savings
+      // envelope holds the pool exactly once.
+    });
+
+    test('a non-EGP period skips the pool but still sweeps its leftovers',
+        () async {
+      // deriveUnallocatedMoney answers in EGP and Money's operators throw on a
+      // mismatch — a throw here would abort the rollover halfway through.
+    });
+  });
+```
+
+Fill in the elided setup following the existing tests in the file. Assert on **minor units**, as the file already does.
+
+**Step 2: Run to verify they fail**
+
+```bash
+flutter test test/unit/application/budget_cycle_service_test.dart
+```
+Expected: FAIL to compile — `BudgetCycleService` takes no `accountRepository`.
+
+**Step 3: Add the dependency**
+
+```dart
+  final BudgetPeriodRepository _periodRepository;
+  final EnvelopeRepository _envelopeRepository;
+  final UserPreferencesRepository _preferencesRepository;
+
+  /// Read only to work out the unallocated pool at the end of a cycle. The
+  /// service's one dependency that is not about periods or envelopes, and it
+  /// exists because the pool is `accounts − envelopes` and one side of that
+  /// subtraction lives here.
+  final AccountRepository _accountRepository;
+
+  BudgetCycleService({
+    required BudgetPeriodRepository periodRepository,
+    required EnvelopeRepository envelopeRepository,
+    required UserPreferencesRepository preferencesRepository,
+    required AccountRepository accountRepository,
+  })  : _periodRepository = periodRepository,
+        _envelopeRepository = envelopeRepository,
+        _preferencesRepository = preferencesRepository,
+        _accountRepository = accountRepository;
+```
+
+**Required, not optional-with-a-default.** A service that silently swept nothing because a construction site forgot to pass a repository is precisely the class of bug this codebase keeps finding.
+
+Update `budgetCycleServiceProvider`:
+
+```dart
+    accountRepository: ref.watch(accountRepositoryProvider),
+```
+
+**Step 4: Add the pool term to `_closeCycle`**
+
+```dart
+    final currency = envelopes.first.allocatedAmount.currency;
+    var sweptMinor = 0;
+
+    for (final envelope in envelopes) {
+      if (envelope.isSavings) continue;
+      final leftover = envelope.availableAmount;
+      if (leftover.isPositive) sweptMinor += leftover.minorUnits;
+    }
+
+    // Money that was never put in an envelope at all, banked alongside the
+    // leftovers so that every pound in the accounts ends a cycle claimed by
+    // something.
+    //
+    // The two terms are disjoint, which is what makes the sum right rather
+    // than doubled: the leftovers are *inside* the envelope total, and the
+    // pool is by definition everything outside it. Together they come to the
+    // whole account balance.
+    //
+    // Read from `envelopes` — the closing period's, before a single clone is
+    // written. Computed after the reset it would be accounts minus the full
+    // allocations, and deeply negative: a fresh cycle promises its whole
+    // budget before any salary has arrived.
+    //
+    // Null sweeps nothing: with no account on file the pool is unknown, and
+    // treating unknown as zero would be harmless on a screen but here would
+    // express false confidence by moving money. Negative sweeps nothing
+    // either: it means over-allocated, and pulling money back *out* of savings
+    // to reconcile that is a second behaviour nobody asked for — the same rule
+    // an overspent envelope already follows above.
+    //
+    // Skipped outright on a non-EGP period. `deriveUnallocatedMoney` answers
+    // in EGP and `Money`'s operators throw on a mismatch; a throw here would
+    // abort a rollover halfway through.
+    if (currency == Currency.egp) {
+      final pool = deriveUnallocatedMoney(
+        activeAccounts: await _accountRepository.getActive(),
+        envelopes: envelopes,
+      );
+      if (pool != null && pool.isPositive) sweptMinor += pool.minorUnits;
+    }
+
+    final swept = Money.fromMinor(sweptMinor, currency);
+```
+
+Add imports for `account_repository.dart`, `currency.dart` and `unallocated_money.dart`.
+
+Note what is *not* changed: `_moveEnvelopes` — the mid-period re-cut path — must keep sweeping nothing. Banking the pool of a month that has not finished would be theft from the user's own budget, the same reason it does not bank the leftovers.
+
+**Step 5: Run to verify they pass**
+
+```bash
+flutter test test/unit/application/budget_cycle_service_test.dart
+flutter analyze
+```
+Expected: the 10 pre-existing tests plus 6 new ones pass. If `advances on the cycle day, resetting spending envelopes` now fails, it is because the default `_FakeAccounts` has a balance the old assertions did not expect — give that fake a **zero-balance** account by default so existing tests see a pool of zero.
+
+**Step 6: Commit**
+
+```bash
+git add lib/application/services/budget/budget_cycle_service.dart lib/application/providers/budget_providers.dart test/unit/application/budget_cycle_service_test.dart
+git commit -m "Bank the money that was never given a job"
+```
+
+---
+
+## Task 9: Income stops needing review
+
+**Files:**
+- Modify: `lib/application/services/message_ingestion/message_ingestion_service.dart:140` and `:296-305`
+- Test: `test/unit/application/message_ingestion_service_test.dart`
+
+**Step 1: Write the failing tests**
+
+```dart
+    test('a salary is stored confirmed, not queued for review', () async {
+      // A salary message carries no merchant, so categorize('') falls through
+      // every rule to a low confidence and the row was stored needsReview —
+      // and there is no envelope it could be filed under to clear it. The
+      // review queue gained one permanent entry per month, forever.
+      final result = await service.processMessage(_salaryMessage());
+
+      final stored = transactions.created.single;
+      expect(stored.transactionType, TransactionType.income);
+      expect(stored.status, TransactionStatus.confirmed);
+    });
+
+    test('a refund with no envelope still needs review', () async {
+      // Scoped to income alone. A refund *does* want an envelope —
+      // EnvelopeSpendSync subtracts it to give that budget back — so an
+      // uncategorised one is correctly flagged.
+      final result = await service.processMessage(_refundMessage());
+
+      expect(transactions.created.single.status, TransactionStatus.needsReview);
+    });
+
+    test('an uncategorised purchase still needs review', () async {
+      expect(transactions.created.single.status, TransactionStatus.needsReview);
+    });
+```
+
+Follow the file's existing fakes and message builders. If it has no refund fixture, build one from an existing purchase fixture with the type overridden.
+
+**Step 2: Run to verify they fail**
+
+```bash
+flutter test test/unit/application/message_ingestion_service_test.dart
+```
+Expected: the salary test FAILS with `needsReview` where `confirmed` was expected. The other two pass already — they are regression guards for the narrowing.
+
+**Step 3: Widen `_determineStatus` by exactly one type**
+
+```dart
+  /// Determines transaction status from categorization confidence and type.
+  ///
+  /// Income is confirmed regardless of confidence. A salary message carries no
+  /// merchant, so `categorize('')` falls through user rules, learned rules,
+  /// built-in rules, the shipped table and the heuristic to a low confidence —
+  /// and income is not meant to have an envelope, so there is nothing the user
+  /// could do to clear the flag. Left as it was, the review queue gained one
+  /// permanent entry every month.
+  ///
+  /// Scoped to [TransactionType.income] alone, deliberately, and not to every
+  /// inflow. A refund *does* want an envelope — `EnvelopeSpendSync` subtracts
+  /// it to give that budget back — so an uncategorised refund is correctly
+  /// flagged. Transfers and ATM withdrawals are their own question: what
+  /// review means for the cash side of a withdrawal has not been decided.
+  TransactionStatus _determineStatus(double confidence, TransactionType type) {
+    if (type == TransactionType.income) return TransactionStatus.confirmed;
+    if (confidence >= autoConfirmThreshold) return TransactionStatus.confirmed;
+    return TransactionStatus.needsReview;
+  }
+```
+
+Note the two low-confidence branches collapse: they always returned the same value, and the dead `needsReviewThreshold` comparison is worth removing while you are here. Check whether `needsReviewThreshold` has other readers before deleting the constant — `grep -rn needsReviewThreshold lib test`.
+
+At the call site (line 140), pass the parsed type — check what `ParsedTransaction` exposes; it is likely `parsed.transactionType`:
+
+```dart
+    final status = _determineStatus(categorization.confidence, parsed.transactionType);
+```
+
+**Step 4: Run to verify they pass**
+
+```bash
+flutter test test/unit/application/message_ingestion_service_test.dart test/unit/application/sms_categorization_test.dart
+```
+Expected: PASS. Watch `background_scan_task_test.dart` too — `SmsScanResult.needsReview` drives the aggregate notification, and a fixture built from a salary message will now count one fewer.
+
+**Step 5: Commit**
+
+```bash
+git add lib/application/services/message_ingestion/message_ingestion_service.dart test/
+git commit -m "Stop asking the user to review their own salary"
+```
+
+---
+
+## Task 10: Verify the whole thing, and correct the design doc
+
+**Step 1: Run everything**
+
+```bash
+flutter test
+flutter analyze
+```
+Expected: **all tests pass** (743 baseline, plus roughly 25 new) and `No issues found!`. Do not proceed on a red suite, and do not claim it is green without pasting the output — see @superpowers:verification-before-completion.
+
+**Step 2: Check it by hand**
+
+Install on a device with real CIB messages:
+
+1. Settings → Transactions → Bank Messages. Set the window to **30 days**. Confirm the prose updates.
+2. Run a scan. Confirm nothing older than 30 days is imported, and that the salary lands **confirmed** rather than in the review queue.
+3. Home: note *Left to budget*.
+4. Set the cycle day to today in Settings so the next read crosses a boundary, nominate a savings envelope as the sweep target if one is not set, and reopen Home.
+5. Confirm the savings envelope grew by the leftovers **plus** the *Left to budget* figure, and that *Left to budget* is now zero.
+
+Step 5 is the one worth being careful about — it is the whole point of Part B, and it is the only place the arithmetic meets a real database.
+
+**Step 3: Correct the design doc**
+
+Fix the two errors named at the top of this plan in `docs/plans/2026-08-23-scan-window-and-income-sweep-design.md`:
+
+- The caller table under *"The 90 days are hardcoded in three places"* should name `scan_job.dart:86` (`runScanJob`, no config at all) as the background call site, not `scan_task.dart:467`. Add that `runBackgroundSweep` already holds a `UserPreferences`, so the fix was one line.
+- The verification table should say `unallocated_money_test.dart` was **extended**, not created, and that its 10 existing provider tests were the safety net for the extraction.
+
+Also move any *Deliberately left* item that turned out not to be true, and add anything new the implementation revealed.
+
+**Step 4: Commit**
+
+```bash
+git add docs/plans/2026-08-23-scan-window-and-income-sweep-design.md
+git commit -m "Correct the design where the survey was wrong"
+```
+
+**Step 5: Finish the branch**
+
+Use @superpowers:finishing-a-development-branch to decide between merging, opening a PR, or continuing.
+
+---
+
+## What this plan does not do
+
+Carried from the design doc, restated so they do not get quietly picked up:
+
+1. **No audit trail for the sweep.** Money still moves by adjusting a rollover figure. This change makes the swept figure *larger* — the whole unbudgeted balance, not just envelope remnants — so the invisibility matters more than it did, but recording it as transactions would feed those transactions back into the totals the sweep is derived from. Out of scope, and it needs its own design.
+2. **Nobody measures a 365-day background sweep.** Task 4 makes a 2,920-message read possible; nothing establishes what it costs on a real phone re-reading that window every 15 minutes.
+3. **The pool stays EGP-only.** A user with a USD account holds money the sweep cannot see and will not bank.
+4. **No test runs a rollover against a real database.** Task 8's tests go through fakes. Adding `sqflite_common_ffi` as a dev dependency would let an in-memory database run the real statements — the same gap, and the same fix, already recorded twice in earlier plans.
