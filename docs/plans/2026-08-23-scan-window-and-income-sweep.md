@@ -1259,3 +1259,21 @@ Carried from the design doc, restated so they do not get quietly picked up:
 2. **Nobody measures a 365-day background sweep.** Task 4 makes a 2,920-message read possible; nothing establishes what it costs on a real phone re-reading that window every 15 minutes.
 3. **The pool stays EGP-only.** A user with a USD account holds money the sweep cannot see and will not bank.
 4. **No test runs a rollover against a real database.** Task 8's tests go through fakes. Adding `sqflite_common_ffi` as a dev dependency would let an in-memory database run the real statements — the same gap, and the same fix, already recorded twice in earlier plans.
+
+---
+
+## Found along the way, deliberately not fixed here
+
+Recorded during execution. None are defects in this plan's work; all were surfaced by reviewers looking at adjacent code.
+
+1. **A cluster of four dead confidence predicates, all hardcoding 0.90, none with any reader.** `ParsedTransaction.needsReview` (`parsed_transaction.dart:69`), `ParsedTransaction.isHighConfidence` (`:66`), `Transaction.isHighConfidence` (`transaction.dart:259`), `CategorizationEngine`'s `isHighConfidence` (`categorization_engine.dart:40`). Task 9 removed a fifth, `CategorizationResult.needsReview`, because the commit's whole subject was consolidating that decision.
+
+   `ParsedTransaction.needsReview` is the one worth killing: it reads the *parser's* confidence, so `salaryParsed.needsReview` is `false` at 0.95 — precisely the misreading the `onSalaryDetected` test comment exists to warn against. Dead, so a latent trap rather than a live bug. Its own commit.
+
+2. **The v4 and v6 migration tests carry the same false claim Task 2 fixed for v7** — that a shared constant means "a fresh install and an upgraded one cannot describe the column differently." Nothing reads `_onCreate`, so the claim is untrue for those two as well. Task 3 may retire all of them at once by executing the real DDL.
+
+3. **`$sweepTargetColumn` sits mid-table in `_onCreate`** while the other interpolated columns are last. Harmless under named-column access, but it contradicts the "last of the columns because `ALTER TABLE ADD COLUMN` appends, so ordinal position agrees too" rationale its siblings state — and it is why that rationale cannot be hoisted into one shared comment.
+
+4. **Twelve pre-existing analyzer warnings**, mostly `unused_local_variable` and `unused_import`. Four are in `import_messages_screen.dart`, which Task 6 edits. Left alone throughout so each task's diff stayed readable.
+
+5. **One loose test comment** at `message_ingestion_service_test.dart:576-580`: it states the production fall-through confidence of 0.0 while the mock in that file supplies 0.20. Accurate as background, mildly confusing beside the fixture.
