@@ -152,9 +152,11 @@ const _v7 = <String>[
 /// now runs this string against real SQLite, so that class of typo fails a
 /// test instead of a release.
 ///
-/// The other six tables are still inline in `_onCreate`. They are not lifted
-/// here because nothing yet drives them from a test; move one when something
-/// does, not before.
+/// The other seven tables — accounts, budget_periods, envelopes,
+/// transactions, transaction_splits, savings_goals, merchant_rules — are
+/// still inline in `_onCreate`, and so still have no executable coverage.
+/// They are not lifted here because nothing yet drives them from a test; move
+/// one when something does, not before.
 ///
 /// Interpolates [sweepTargetColumn] and [scanLookbackColumn] rather than
 /// restating them, so the fresh-install schema and the ALTER that upgrades an
@@ -214,8 +216,27 @@ const insertDefaultUserPreferences = '''
 /// its NULL default because nothing has to remember to clear it.
 ///
 /// Safe as a DELETE: no foreign key references `user_preferences`, and
-/// `CHECK (id = 1)` is satisfied by the INSERT that follows. Both run inside
-/// the caller's transaction.
+/// `CHECK (id = 1)` is satisfied by the INSERT that follows.
+///
+/// **Must run inside a transaction.** This is a precondition, not a
+/// description of the one caller. `UserPreferencesRepositoryImpl.get`
+/// re-inserts the singleton row when it finds the table empty, and `update`
+/// invokes `get` through `_notify` *without awaiting it* — so a write can
+/// still be in flight when these statements run. Bare, the DELETE and that
+/// defensive INSERT collide:
+///
+/// ```
+/// SqliteException(1555): UNIQUE constraint failed: user_preferences.id
+/// ```
+///
+/// `DatabaseProvider.deleteAllData` already holds a transaction, which
+/// serialises the stray read behind the commit. Measured: with the
+/// transaction removed, the erase tests in
+/// `test/unit/data/user_preferences_round_trip_test.dart` fail 5 runs out of
+/// 5 — and always the same one, the only one that calls `update` and then
+/// erases with nothing awaited in between. So the trigger is structural
+/// rather than a flake to retry: it fires exactly when a preceding `update`
+/// has left an un-drained `_notify` behind.
 const resetUserPreferences = <String>[
   'DELETE FROM user_preferences',
   insertDefaultUserPreferences,

@@ -36,8 +36,15 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
   ///
   /// Deliberately the narrowest widening available. It adds no public type, no
   /// method, and no production call site; the only thing it grants a caller is
-  /// the choice of database, and `@visibleForTesting` makes reaching for it
-  /// from `lib/` an analyzer error.
+  /// the choice of database.
+  ///
+  /// `@visibleForTesting` reports a call from `lib/` as
+  /// `invalid_use_of_visible_for_testing_member`. Measured, because the
+  /// distinction matters: that is a **warning**, not an error, and
+  /// `analysis_options.yaml` has no `errors:` section promoting it. It does
+  /// still take `flutter analyze` to exit 1, so a check that gates on the exit
+  /// code catches it — but nothing here makes the code fail to compile, and a
+  /// reader skimming warnings can miss it.
   @visibleForTesting
   UserPreferencesRepositoryImpl.withDatabase(Database database)
       : _openDatabase = (() async => database);
@@ -51,6 +58,13 @@ class UserPreferencesRepositoryImpl implements UserPreferencesRepository {
 
     if (rows.isEmpty) {
       // Defensive: recreate the singleton row rather than failing a read.
+      //
+      // Note this makes `get` a *write* on the empty-table path, and `_notify`
+      // calls `get` without awaiting it — so a write can still be in flight
+      // after `update` has returned. Anything that empties this table has to
+      // hold a transaction or it races this INSERT and collides on
+      // `user_preferences.id`; see `resetUserPreferences` in
+      // `data/datasources/migrations.dart`.
       final defaults = UserPreferences.defaults();
       await db.insert(_table, {'id': 1, ..._toRow(defaults)});
       return defaults;

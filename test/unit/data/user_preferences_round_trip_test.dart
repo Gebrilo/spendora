@@ -13,6 +13,19 @@
 /// `DatabaseProvider._onCreate` runs — the constant, not a retyped copy. That
 /// is also the only thing in the repo that executes that DDL, so a missing
 /// comma in it now fails here instead of on a user's first launch.
+///
+/// What this does *not* cover, so nobody reads it as more than it is:
+///
+///  * `user_preferences` only. The other seven tables — accounts,
+///    budget_periods, envelopes, transactions, transaction_splits,
+///    savings_goals, merchant_rules — are still inline in `_onCreate` and
+///    still have no executable coverage at all; a missing comma in any of
+///    them fails on a device, as this one used to.
+///  * `_onCreate` itself is still never run. What runs here is the constant
+///    lifted out of it. `migrations_test.dart` pins that `_onCreate` executes
+///    that constant and holds no second copy, which is what carries the claim
+///    across the gap — the indexes, the pragmas in `_onOpen` and the ordering
+///    of the whole method are still unexercised.
 library;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -50,8 +63,15 @@ UserPreferences allFieldsChanged() => UserPreferences(
 
 /// A database carrying only the table under test.
 ///
-/// The other six tables are irrelevant here, and no foreign key crosses
+/// The other seven tables are irrelevant here, and no foreign key crosses
 /// between them and this one.
+///
+/// `singleInstance: false` is load-bearing, not boilerplate. sqflite keys its
+/// instance cache on the path, and every caller here passes the same
+/// `inMemoryDatabasePath` — so with the default `true` every test in this
+/// file, and both databases inside a single test, are handed *one* database.
+/// Measured: flipping it fails with `table user_preferences already exists`
+/// on the second `setUp`. Leave it.
 Future<Database> openBareDatabase() => databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(singleInstance: false),

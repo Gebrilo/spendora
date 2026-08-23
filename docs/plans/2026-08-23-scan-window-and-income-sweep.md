@@ -1263,6 +1263,30 @@ Fix the two errors named at the top of this plan in `docs/plans/2026-08-23-scan-
 
 Also move any *Deliberately left* item that turned out not to be true, and add anything new the implementation revealed.
 
+**The list grew a great deal during execution. All of these are wrong in `…-design.md` and must be fixed:**
+
+| # | Where | What is wrong |
+|---|---|---|
+| 1 | caller table | names `scan_task.dart:467`; the real background call site is `scan_job.dart:86`, which passed **no config at all**. `runBackgroundSweep` already held a `UserPreferences`, so the fix was one line |
+| 2 | verification table | says `unallocated_money_test.dart` is new; it existed with 10 tests that became the extraction's safety net |
+| 3 | *Deliberately left* item 2 | says the background sweep runs every **15 minutes**. It runs **hourly** — `scanFrequency = Duration(hours: 1)`. 15 minutes is WorkManager's floor and `scanInitialDelay`. This overstated the cost of a wide window by four times |
+| 4 | Part A | says the cap scales to give "2,920 at a year", true, but never says the **default 90-day window's cap also moves, 500 → 720**. The floor stops binding at 62.5 days, so the default is already in scaling territory |
+| 5 | Part B, function signature | shows `envelopes:`; the parameter is `periodEnvelopes:`, renamed because "active" was wrong for one of the two callers |
+| 6 | Part B | says the pool is `accounts − Σ availableAmount`. It is `accounts − Σ max(0, availableAmount)` — an overspent envelope contributes zero. Without the clamp the sweep banks money the account does not hold |
+| 7 | Part B, the three rules | complete but missing the fourth, discovered late: **both terms must come from the same envelope list**. Archived envelopes keep their balances, and the leftover loop is archive-inclusive |
+| 8 | Part B | says `deriveUnallocatedMoney` is called with the closing period's envelopes — right, but must say **why** the archive-inclusive list specifically |
+| 9 | "Income stops needing review" | says the salary path is `categorize('')`. The parser hardcodes `merchantRaw: 'Salary'`, so it is `categorize('Salary')` falling through all five levels to confidence **0.0 with a null envelope** |
+| 10 | "Income stops needing review" | says transfers are untouched. `_parseIncomingTransfer` returns `TransactionType.income`, so incoming transfers **do** auto-confirm — a decision the user took, not an accident |
+| 11 | *Deliberately left* item 4 | says no test runs a rollover against a real database and names `sqflite_common_ffi` as the fix. It is now a dev dependency and the first real-SQL test exists — but only for `user_preferences`; the rollover SQL is still unexercised. Rewrite, do not delete |
+| 12 | throughout | `totalAccountBalanceProvider` and `totalEnvelopeBalanceProvider` are named as live (`:42`, `:179`). Both were deleted once the extraction orphaned them |
+
+**And add these, none of which the design anticipated:**
+
+- **The sweep target was lost at every rollover.** `_clone` generates a fresh `EnvelopeId` while `sweepTargetEnvelopeId` still named the old one, so `_resolveSweepTarget` returned null from cycle 2 onward and **nothing was banked, ever again**. Pre-existing, affecting the shipped leftover sweep as much as the new pool. Fixed in Task 8 by re-pointing the preference after cloning.
+- **`_toRow` never wrote `scan_lookback_days` and `_fromRow` never read it** — the exact silent failure the round-trip test was commissioned to catch, caught on its first run.
+- **`deleteAllData` never reset `sweep_target_envelope_id`**, so a nominated target survived "Erase All Data". Fixed by construction when the 17-assignment `UPDATE` became `DELETE` + `INSERT`.
+- **Nothing had ever executed `_onCreate`.** A missing comma in that CREATE TABLE passed 645 unit tests and broke every fresh install. Closed for `user_preferences`; the other seven tables still have no executable coverage.
+
 **Step 4: Commit**
 
 ```bash
