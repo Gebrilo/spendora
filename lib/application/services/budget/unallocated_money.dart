@@ -53,7 +53,7 @@ import '../../../domain/value_objects/money.dart';
 ///
 /// ## Savings envelopes count as allocated
 ///
-/// Every envelope in [activeEnvelopes] is subtracted, savings included — the one
+/// Every envelope in [periodEnvelopes] is subtracted, savings included — the one
 /// budget total that does not exclude them. The spendable totals answer "how
 /// much have I got left to spend?", where a holiday fund is deliberately not
 /// available. This answers "how much of my money is already in an envelope?",
@@ -84,7 +84,7 @@ import '../../../domain/value_objects/money.dart';
 /// would tell the cycle sweep there was nothing to bank. Callers must show
 /// nothing, or say the figure is unknown; never fall back to zero.
 ///
-/// ## What both lists must already be filtered to
+/// ## What the caller must pass
 ///
 /// Neither list is filtered here, so a caller that hands in the wrong rows gets
 /// a wrong answer silently. Both preconditions are on the caller.
@@ -94,17 +94,42 @@ import '../../../domain/value_objects/money.dart';
 /// An account the user has switched off is not money they are budgeting with,
 /// matching every other budget figure on Home.
 ///
-/// [activeEnvelopes] must be the current period's envelopes already filtered to
-/// unarchived ones - `EnvelopeRepository.getActiveByBudgetPeriod`, which is what
-/// `currentEnvelopesProvider` calls. Note that
-/// `EnvelopeRepository.getByBudgetPeriod` is *not* the same list: it applies no
-/// archive filter, and a caller that reaches for it because it already has that
-/// list in scope would subtract archived envelopes, making the pool smaller than
-/// Home has ever shown it - silently, and only for the users who archive
-/// envelopes.
+/// [periodEnvelopes] must be **every envelope whose balance is already inside
+/// the account total being summed**, for the period in question. That is the
+/// invariant. A particular repository method is not, which is why the parameter
+/// is named for the period it covers rather than for a filter applied to it -
+/// the correct list differs by caller:
+///
+/// * `unallocatedMoneyProvider` passes `getActiveByBudgetPeriod`, matching what
+///   the rest of Home counts.
+/// * A caller that *also* sums envelope balances separately must pass the same
+///   list it summed them from, or the two terms stop being disjoint and the
+///   same money is counted in both.
+///
+/// Archiving is the trap, because `EnvelopeRepository.archive` sets a flag and
+/// does nothing else: an archived envelope keeps its allocation, rollover and
+/// spend, so its balance is still sitting in the account balance. The cycle
+/// sweep in `BudgetCycleService._closeCycle` banks each envelope's leftover
+/// over the archive-inclusive `getByBudgetPeriod`, so it must subtract over
+/// that same list here. With 10,000 in the account, an active envelope holding
+/// 2,000 and an archived one holding 1,000, all 10,000 should reach savings:
+///
+/// | envelopes subtracted here | pool | leftovers swept | banked |
+/// |---|---|---|---|
+/// | `getByBudgetPeriod` — the list it swept | 7,000 | 3,000 | **10,000** |
+/// | `getActiveByBudgetPeriod` | 8,000 | 3,000 | **11,000** |
+///
+/// The second banks a thousand more than the account holds, because the
+/// archived envelope is counted once as a leftover and once inside a pool that
+/// never subtracted it, and it opens the next cycle a thousand short.
+///
+/// Home, reading the active list, does therefore report an archived envelope's
+/// balance as spare. That is a real inconsistency rather than a rule this
+/// function is written around; it is out of scope here, and no caller should
+/// treat Home's figure as the definition.
 Money? deriveUnallocatedMoney({
   required List<Account> activeAccounts,
-  required List<Envelope> activeEnvelopes,
+  required List<Envelope> periodEnvelopes,
 }) {
   if (activeAccounts.isEmpty) return null;
 
@@ -113,7 +138,7 @@ Money? deriveUnallocatedMoney({
     if (account.currency != Currency.egp) continue;
     minorUnits += account.currentBalance.minorUnits;
   }
-  for (final envelope in activeEnvelopes) {
+  for (final envelope in periodEnvelopes) {
     minorUnits -= envelope.availableAmount.minorUnits;
   }
   return Money.egp(minorUnits);

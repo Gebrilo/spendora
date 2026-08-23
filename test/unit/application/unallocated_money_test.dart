@@ -124,7 +124,10 @@ void main() {
       // difference between "nothing" and "no evidence" is the difference
       // between moving no money and moving money nobody can account for.
       expect(
-        deriveUnallocatedMoney(activeAccounts: const [], activeEnvelopes: const []),
+        deriveUnallocatedMoney(
+          activeAccounts: const [],
+          periodEnvelopes: const [],
+        ),
         isNull,
       );
     });
@@ -135,7 +138,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 2000000)],
-          activeEnvelopes: const [],
+          periodEnvelopes: const [],
         ),
         Money.egp(2000000),
       );
@@ -148,7 +151,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 2000000)],
-          activeEnvelopes: [
+          periodEnvelopes: [
             _envelope(
               'holiday',
               allocatedMinor: 500000,
@@ -171,7 +174,7 @@ void main() {
             _account('cib', 2000000),
             _account('usd', 10000, currency: Currency.usd),
           ],
-          activeEnvelopes: const [],
+          periodEnvelopes: const [],
         ),
         Money.egp(2000000),
       );
@@ -184,7 +187,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 1000000)],
-          activeEnvelopes: [_envelope('fuel', allocatedMinor: 1500000)],
+          periodEnvelopes: [_envelope('fuel', allocatedMinor: 1500000)],
         ),
         Money.egp(-500000),
       );

@@ -127,6 +127,11 @@ final totalSavedProvider = Provider<Money>((ref) {
 /// from: `BudgetCycleService` is a plain class with no `Ref`, so it will bank
 /// the same figure at the end of a cycle without going through this provider.
 ///
+/// `currentEnvelopesProvider` supplies the period's unarchived envelopes, which
+/// is the right list *for this caller* - it matches what the rest of Home
+/// counts. It is not the right list for every caller; see the function on why
+/// the cycle sweep must pass the archive-inclusive one instead.
+///
 /// ## What the two loading frames answer
 ///
 /// They are not treated alike, and the asymmetry is inherited unchanged from
@@ -144,7 +149,7 @@ final totalSavedProvider = Provider<Money>((ref) {
 final unallocatedMoneyProvider = Provider<Money?>((ref) {
   return deriveUnallocatedMoney(
     activeAccounts: ref.watch(activeAccountsProvider).valueOrNull ?? const [],
-    activeEnvelopes:
+    periodEnvelopes:
         ref.watch(currentEnvelopesProvider).valueOrNull ?? const [],
   );
 });
