@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import '../../../domain/entities/raw_financial_message.dart';
+import '../../../domain/entities/user_preferences.dart';
 
 /// Result of a message ingestion operation.
 sealed class IngestionResult {
@@ -114,6 +117,35 @@ class SmsScanConfig {
     this.maxMessages = 500,
     this.bankSenders = const ['CIB', 'CIBBank', 'CIB Bank'],
   });
+
+  /// The scan window the user chose, with the cap sized to match it.
+  ///
+  /// The clamp lives here rather than only in the settings field because this
+  /// is the last point before the value becomes a `DateTime` and a SQL LIMIT.
+  /// A row written by an older build, restored from a backup, or edited by
+  /// hand reaches this method too, and a window under a day cannot contain a
+  /// message: `SmsInboxReader.readBankMessages` asks for messages sent after
+  /// `DateTime.now().subtract(lookback)`, so 0 is a zero-width window ending
+  /// at now and a negative one reaches forward. Both come back empty, and an
+  /// empty scan reads as a broken reader rather than as a bad setting.
+  ///
+  /// [maxMessages] scales rather than being a second setting the user has to
+  /// think about. It reaches `SmsInboxReader` as a SQL `LIMIT`, and a
+  /// truncated read is **silent** — at a year on a fixed 500 the user would
+  /// simply not have January, with nothing anywhere saying so. Eight messages
+  /// a day is generous for bank SMS; the floor of 500 keeps every window
+  /// shorter than two months behaving exactly as it did before.
+  factory SmsScanConfig.fromPreferences(UserPreferences preferences) {
+    final days = preferences.scanLookbackDays.clamp(
+      UserPreferences.minScanLookbackDays,
+      UserPreferences.maxScanLookbackDays,
+    );
+
+    return SmsScanConfig(
+      lookbackPeriod: Duration(days: days),
+      maxMessages: math.max(500, days * 8),
+    );
+  }
 }
 
 /// Result of an SMS scan operation.
