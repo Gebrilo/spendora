@@ -127,19 +127,30 @@ class UserPreferences extends Equatable {
 
   /// Creates default preferences.
   ///
-  /// These values are restated in four other places that must stay in
+  /// These values are restated in three other places that must stay in
   /// agreement:
   ///
-  ///  1. the SQL `DEFAULT` clauses in `DatabaseProvider._onCreate`;
-  ///  2. the `DEFAULT` clauses on the `ALTER TABLE` statements in
-  ///     `data/datasources/migrations.dart`;
-  ///  3. the `UPDATE user_preferences ... SET` statement in
-  ///     `DatabaseProvider.deleteAllData` (assignments, not defaults);
-  ///  4. the per-column fallbacks in
+  ///  1. the SQL `DEFAULT` clauses on the `user_preferences` CREATE TABLE in
+  ///     `data/datasources/migrations.dart`, which `DatabaseProvider._onCreate`
+  ///     executes;
+  ///  2. the `DEFAULT` clauses on the `ALTER TABLE` statements in the same
+  ///     file;
+  ///  3. the per-column fallbacks in
   ///     `UserPreferencesRepositoryImpl._fromRow`, which stand in when a
   ///     column reads back NULL.
   ///
-  /// Change one, change all five.
+  /// Change one, change all four.
+  ///
+  /// There was a fifth: a sixteen-column `UPDATE` in
+  /// `DatabaseProvider.deleteAllData` that assigned each default by hand.
+  /// Every assignment restated its column's own `DEFAULT`, so it is now a
+  /// DELETE and the seeding INSERT, which restates nothing. That is also what
+  /// fixed `sweep_target_envelope_id` surviving "Erase All Data" — the UPDATE
+  /// had simply never mentioned it.
+  ///
+  /// `test/unit/data/user_preferences_round_trip_test.dart` holds (1) against
+  /// this factory on a real database, so those two can no longer drift in
+  /// silence.
   factory UserPreferences.defaults() {
     return UserPreferences(
       updatedAt: DateTime.now(),

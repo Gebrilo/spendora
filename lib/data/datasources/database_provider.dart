@@ -412,38 +412,26 @@ class DatabaseProvider {
       await txn.delete('budget_periods');
       await txn.delete('accounts');
 
-      // Reset preferences but keep the row.
+      // Reset preferences by re-seeding the row rather than assigning to it.
       //
-      // These assignments duplicate the defaults declared in
-      // `UserPreferences.defaults()` (domain), the SQL DEFAULT clauses in
-      // `_onCreate` above and in `data/datasources/migrations.dart`, and the
-      // per-column fallbacks in `UserPreferencesRepositoryImpl._fromRow` —
-      // five copies in total; see `UserPreferences.defaults()` for the list.
-      // Delegating to `UserPreferencesRepositoryImpl.reset()` would invert the
-      // dependency (that repository is built on top of this datasource) and
-      // could not join the transaction open here, so they are kept in sync by
-      // hand. Change one, change all five.
-      await txn.execute('''
-        UPDATE user_preferences SET
-          preferred_currency = 'EGP',
-          locale = 'en_EG',
-          first_day_of_budget_month = 1,
-          biometric_lock_enabled = 0,
-          require_auth_on_open = 1,
-          hide_amounts_in_app_switcher = 1,
-          generic_notifications = 0,
-          onboarding_completed = 0,
-          theme_mode = 'system',
-          display_name = NULL,
-          notify_envelope_threshold = 1,
-          notify_salary = 1,
-          notify_summary = 1,
-          notify_needs_review = 1,
-          envelope_warn_percent = 80,
-          scan_lookback_days = 90,
-          updated_at = datetime('now')
-        WHERE id = 1
-      ''');
+      // This was a sixteen-column UPDATE, and every one of those assignments
+      // restated that column's own SQL DEFAULT - so deleting the row and
+      // running the same INSERT `_onCreate` runs reaches an identical result
+      // while restating nothing. That removes one of the copies
+      // `UserPreferences.defaults()` warns about, taking the count from five
+      // to four.
+      //
+      // It also fixes a bug that the UPDATE had no way of not having:
+      // `sweep_target_envelope_id` was missing from it, so a nominated sweep
+      // target survived "Erase All Data" and went on naming an envelope that
+      // had just been deleted. Nothing here has to remember the column now.
+      //
+      // Delegating to `UserPreferencesRepositoryImpl.reset()` instead would
+      // invert the dependency - that repository is built on this datasource -
+      // and could not join the transaction open here.
+      for (final statement in resetUserPreferences) {
+        await txn.execute(statement);
+      }
     });
   }
 

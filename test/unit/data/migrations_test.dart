@@ -282,6 +282,24 @@ void main() {
       );
     });
 
+    test('deleteAllData resets preferences through the shared statements', () {
+      // The round-trip test asserts what `resetUserPreferences` does to a real
+      // row - that it clears `sweep_target_envelope_id`, among the rest. That
+      // is only a statement about "Erase All Data" for as long as
+      // `deleteAllData` is what runs it, which is what this pins.
+      final provider =
+          File('lib/data/datasources/database_provider.dart').readAsStringSync();
+
+      expect(provider, contains('resetUserPreferences'));
+      expect(
+        provider,
+        isNot(contains('UPDATE user_preferences SET')),
+        reason: 'Assigning each default by hand is the copy the DELETE and '
+            'INSERT replaced, and is how sweep_target_envelope_id came to '
+            'survive an erase.',
+      );
+    });
+
     test('the window is NOT NULL and defaults to the 90 days the app already '
         'scanned', () {
       // Unlike the v6 column above, an unset state here *is* describable:
