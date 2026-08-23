@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/providers/account_providers.dart';
 import 'package:spendora/application/providers/budget_providers.dart';
+import 'package:spendora/application/services/budget/unallocated_money.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/enums/account_type.dart';
@@ -23,6 +24,13 @@ import 'package:spendora/domain/value_objects/money.dart';
 /// **What they do not prove:** anything about how the balances got there.
 /// `account_balance_sync_test.dart` covers that; here the accounts are handed
 /// in with the balances already on them.
+///
+/// Both homes of the figure are covered. [deriveUnallocatedMoney] is the
+/// arithmetic itself, called with plain lists, and it is the one
+/// `BudgetCycleService` will bank at the end of a cycle without a widget tree
+/// anywhere near it. [unallocatedMoneyProvider] is the same figure fed from the
+/// two async providers Home reads, and its tests exist to prove the wiring -
+/// which accounts are handed in, and what a loading frame answers.
 final _now = DateTime(2026, 8, 26);
 
 Account _account(String id, int balanceMinor, {
@@ -92,6 +100,79 @@ Future<Money?> _unallocated(ProviderContainer container) async {
 }
 
 void main() {
+  group('deriveUnallocatedMoney', () {
+    test('with no account the answer is not known, and is not zero', () {
+      // The sweep at the end of a cycle will bank whatever this returns, so the
+      // difference between "nothing" and "no evidence" is the difference
+      // between moving no money and moving money nobody can account for.
+      expect(
+        deriveUnallocatedMoney(activeAccounts: const [], envelopes: const []),
+        isNull,
+      );
+    });
+
+    test('money in no envelope is all unallocated', () {
+      // The base case the whole figure rests on: with nothing claimed, every
+      // pound the user holds is still theirs to budget.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 2000000)],
+          envelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('a savings envelope counts as allocated, not as spare', () {
+      // The one budget total that must not exclude savings. A holiday fund left
+      // out here reads as spare money, and the user is invited to budget it a
+      // second time.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 2000000)],
+          envelopes: [
+            _envelope(
+              'holiday',
+              allocatedMinor: 500000,
+              kind: EnvelopeKind.savings,
+            ),
+          ],
+        ),
+        Money.egp(1500000),
+      );
+    });
+
+    test('a foreign-currency account is skipped, not converted', () {
+      // There is no exchange rate anywhere in this app and `Money`'s operators
+      // throw across currencies, so the alternative to skipping is a crash on
+      // the screen the user opens first. Understating the pool is the safer
+      // half of that trade: it never invites over-budgeting.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('cib', 2000000),
+            _account('usd', 10000, currency: Currency.usd),
+          ],
+          envelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('over-allocating gives a negative figure', () {
+      // Not clamped to zero. The envelopes promise 15,000 against 10,000 held,
+      // and hiding that would leave the user to discover the shortfall when a
+      // payment fails.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 1000000)],
+          envelopes: [_envelope('fuel', allocatedMinor: 1500000)],
+        ),
+        Money.egp(-500000),
+      );
+    });
+  });
+
   group('unallocatedMoneyProvider', () {
     test('a salary that no envelope has claimed is all unallocated', () async {
       final container = _container(

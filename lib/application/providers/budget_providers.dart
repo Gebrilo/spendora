@@ -5,6 +5,7 @@ import '../../domain/entities/envelope.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
 import '../services/budget/budget_cycle_service.dart';
+import '../services/budget/unallocated_money.dart';
 import 'account_providers.dart';
 import 'preferences_providers.dart';
 import 'repository_providers.dart';
@@ -136,45 +137,21 @@ final totalEnvelopeBalanceProvider = Provider<Money>((ref) {
   return Money.egp(minorUnits);
 });
 
-/// Money the user holds that no envelope has claimed yet, or null when there is
-/// no account to work it out from.
+/// Money the user holds that no envelope has claimed yet, or null when there
+/// is no account to work it out from - Home's *Left to budget*.
 ///
-/// `money in accounts − money in envelopes`. Negative means over-allocated: the
-/// envelopes between them promise more than there is to give.
+/// Thin on purpose. The arithmetic and the whole of the reasoning behind it -
+/// why it is `accounts - envelopes`, why savings count as allocated, why
+/// foreign currency is skipped, and why an empty answer is null rather than
+/// zero - live on [deriveUnallocatedMoney], because `BudgetCycleService` banks
+/// the same figure at the end of a cycle and cannot reach a provider.
 ///
-/// ## Why this arithmetic and not "income − allocations"
-///
-/// Because the account balance and the envelope balances move together, so the
-/// difference between them stays right without any bookkeeping of its own. Walk
-/// a salary through it, on an account opened at zero:
-///
-/// | event | accounts | envelopes | unallocated |
-/// |---|---|---|---|
-/// | salary of 20,000 arrives | 20,000 | 0 | **20,000** |
-/// | allocate 10,000 to Fuel | 20,000 | 10,000 | **10,000** |
-/// | allocate 10,000 to Bills | 20,000 | 20,000 | **0** |
-/// | spend 3,000 of Fuel | 17,000 | 17,000 | **0** |
-/// | a third envelope is opened | 17,000 | 17,000 | **0** — nothing to fund it |
-///
-/// Spending moves both sides by the same amount and so leaves this figure
-/// alone, which is what makes it mean "unbudgeted" rather than "unspent". An
-/// uncategorised purchase reduces the account balance without touching any
-/// envelope, so it comes out of here — correctly: money gone from the account
-/// and claimed by no envelope is no longer available to budget.
-///
-/// Deriving it from income instead would need a running total of every salary
-/// ever received, would ignore money the user already had when they installed
-/// the app, and would drift the first time a message was missed.
-///
-/// ## Null rather than zero with no accounts
-///
-/// Inherited from [totalAccountBalanceProvider], and load-bearing: a user who
-/// skipped the bank step holds an unknown amount, not nothing. Reporting zero
-/// would put a "nothing left to budget" warning in front of every envelope they
-/// created, on the strength of a figure this app has no evidence for. Callers
-/// must show nothing, or say the figure is unknown - never fall back to zero.
+/// A loading frame answers null on the accounts side and "no envelopes" on the
+/// other, which is the same answer the empty case gives and for the same
+/// reason: not known is not nothing.
 final unallocatedMoneyProvider = Provider<Money?>((ref) {
-  final held = ref.watch(totalAccountBalanceProvider);
-  if (held == null) return null;
-  return held - ref.watch(totalEnvelopeBalanceProvider);
+  return deriveUnallocatedMoney(
+    activeAccounts: ref.watch(activeAccountsProvider).valueOrNull ?? const [],
+    envelopes: ref.watch(currentEnvelopesProvider).valueOrNull ?? const [],
+  );
 });
