@@ -18,14 +18,16 @@ class UserPreferences extends Equatable {
   ///
   /// Was a hardcoded 90 in three places: `SmsScanConfig.lookbackPeriod`
   /// (`message_source.dart`), `SmsInboxReader.readBankMessages`, and the prose
-  /// on the import screen. 90 remains the default so an existing install
-  /// behaves exactly as it did until the user changes it.
+  /// on the import screen. 90 remains the default, so an existing install
+  /// reads the same window it always has. The message cap derived from it
+  /// does change — see `SmsScanConfig.fromPreferences`.
   ///
-  /// A fourth set of mentions is prose only. `scan_task.dart` describes the
+  /// A fourth set of mentions was prose only: `scan_task.dart` described the
   /// sweep as re-reading "the same 90-day window" in the comments on
   /// `scanFrequency`, on the first-sweep delay, and on the alert-suppression
-  /// rule. None of those read this field, so nothing fails when the default
-  /// stops being what a scan uses — they have to be corrected by hand.
+  /// rule. None of those read this field, so nothing failed when the default
+  /// stopped being what a scan uses; they were corrected by hand when the
+  /// setting was wired up, and any future one has to be too.
   ///
   /// Not clamped here. A row written by an older build, or edited by hand, is
   /// read back verbatim so the bad value stays diagnosable — the same rule

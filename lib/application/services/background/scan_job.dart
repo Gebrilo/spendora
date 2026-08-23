@@ -53,7 +53,9 @@ import '../notifications/app_notification.dart';
 ///
 /// [reader] and [ingestion] arrive as parameters rather than being resolved
 /// from a provider so that a test can pass mocks; see the note on the library
-/// above.
+/// above. [config] arrives the same way, and for the further reason given on
+/// the parameter itself: the window is the user's to choose, so this function
+/// must not be able to fall back to a built-in one.
 ///
 /// [notifyNeedsReview] is the user's notification preference for this
 /// category. [genericContent] is the `genericNotifications` privacy
@@ -62,6 +64,13 @@ import '../notifications/app_notification.dart';
 Future<AppNotification?> runScanJob({
   required SmsInboxReader reader,
   required MessageIngestionService ingestion,
+
+  /// The window and cap this sweep reads with, built from the user's
+  /// preferences by [runBackgroundSweep]. Required rather than defaulted: this
+  /// call site took `SmsScanConfig`'s const default 90 days, so a defaulted
+  /// parameter here is exactly how a changed setting would silently fail to
+  /// reach the background sweep.
+  required SmsScanConfig config,
   required bool notifyNeedsReview,
   required bool genericContent,
   required int backlogCount,
@@ -83,7 +92,7 @@ Future<AppNotification?> runScanJob({
 
   final SmsScanResult result;
   try {
-    result = await ingestion.scanSmsInbox(reader);
+    result = await ingestion.scanSmsInbox(reader, config: config);
   } on SmsReadException {
     // Permission revoked between scheduling and running, or the platform
     // channel refused the query. Swallowed rather than rethrown: a background

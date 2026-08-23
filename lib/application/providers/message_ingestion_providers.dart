@@ -9,6 +9,7 @@ import '../services/categorization/categorization_engine.dart';
 import '../services/message_ingestion/message_ingestion.dart';
 import '../services/parsing/message_parser_registry.dart';
 import 'notification_providers.dart';
+import 'preferences_providers.dart';
 import 'repository_providers.dart';
 
 /// Provider for the message parser registry.
@@ -141,15 +142,30 @@ class SmsScanNotifier extends StateNotifier<SmsScanState> {
         super(const SmsScanState.idle());
 
   /// Starts scanning SMS inbox for bank messages.
-  Future<void> startScan({SmsScanConfig config = const SmsScanConfig()}) async {
+  ///
+  /// [config] defaults to null rather than to `const SmsScanConfig()`: the
+  /// window is the user's to choose, and a const default here would quietly
+  /// ignore it. Read from preferences when not supplied. Both production
+  /// callers - the import screen's button and Home's first-run scan - pass
+  /// nothing, so this default *is* the manual scan's window.
+  Future<void> startScan({SmsScanConfig? config}) async {
     if (state.isScanning) return;
+
+    // Before the try, and before the scanning state, on purpose. A preferences
+    // read that fails has not scanned anything, and reporting it through
+    // `SmsScanState.error` would present a storage fault as a failed scan and
+    // let the screen offer "retry scan" for something a retry cannot fix.
+    final SmsScanConfig effectiveConfig = config ??
+        SmsScanConfig.fromPreferences(
+          await _ref.read(userPreferencesProvider.future),
+        );
 
     state = const SmsScanState.scanning(0, 0);
 
     try {
       final result = await _ingestionService.scanSmsInbox(
         _smsReader,
-        config: config,
+        config: effectiveConfig,
         onProgress: (processed, total) {
           state = SmsScanState.scanning(processed, total);
         },

@@ -179,9 +179,16 @@ class SmsInboxReader implements MessageSource {
   /// Reads bank SMS messages using default filters.
   ///
   /// Filters by known bank senders and within the lookback period.
+  ///
+  /// [lookback] is required. It used to default to 90 days, which was a fourth
+  /// copy of a number the user now chooses: callers build it from
+  /// `SmsScanConfig`, which builds it from `UserPreferences.scanLookbackDays`.
+  /// A default here could only ever be reached by a caller that forgot to pass
+  /// the setting, and it would read a window the user did not ask for without
+  /// saying so.
   Future<List<SmsMessage>> readBankMessages({
+    required Duration lookback,
     List<String> senders = defaultBankSenders,
-    Duration lookback = const Duration(days: 90),
     int limit = 500,
   }) async {
     final query = SmsQuery(

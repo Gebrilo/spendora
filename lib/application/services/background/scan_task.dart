@@ -95,17 +95,22 @@ const String scanTaskName = 'sms-scan';
 /// How often the sweep runs.
 ///
 /// An hour is the shortest interval worth having: WorkManager's floor is 15
-/// minutes, but each sweep re-reads the same 90-day window (see
-/// [SmsScanConfig]) and every message in it goes through a hash lookup, so a
-/// quarter-hourly sweep would spend four times the battery to find the same
-/// nothing. A bank SMS that arrives while the app is closed is worth hearing
+/// minutes, but each sweep re-reads the user's whole chosen window
+/// (`UserPreferences.scanLookbackDays`, reaching the sweep through
+/// [SmsScanConfig.fromPreferences]) and every message in it goes through a
+/// hash lookup, so a quarter-hourly sweep would spend four times the battery
+/// to find the same nothing. That cost is now the user's to set, and it scales
+/// with the window: a two-year window is the same sweep over eight times the
+/// messages. A bank SMS that arrives while the app is closed is worth hearing
 /// about within the hour, not within the quarter hour.
 const Duration scanFrequency = Duration(hours: 1);
 
 /// Delay before the first sweep of a freshly registered schedule.
 ///
-/// The first sweep is the expensive one — 90 days and up to 500 messages — and
-/// it would otherwise start seconds after launch, while the user is still in
+/// The first sweep is the expensive one — the whole window the user chose, and
+/// nothing in it deduplicated yet: three months and up to 720 messages on the
+/// default setting, two years and up to 5,840 at the maximum. It would
+/// otherwise start seconds after launch, while the user is still in
 /// onboarding. The foreground marker would skip it anyway; this just avoids
 /// burning the slot.
 const Duration scanInitialDelay = Duration(minutes: 15);
@@ -361,6 +366,7 @@ Future<bool> runBackgroundSweep({
   final AppNotification? review = await runScanJob(
     reader: reader,
     ingestion: ingestion,
+    config: SmsScanConfig.fromPreferences(preferences),
     notifyNeedsReview: preferences.notifyNeedsReview,
     genericContent: preferences.genericNotifications,
     backlogCount: backlog,
@@ -401,18 +407,21 @@ Future<bool> runBackgroundSweep({
 /// sweep means backfill, and backfill suppresses envelope threshold alerts.
 ///
 /// The number that matters is `processed` — transactions actually created —
-/// and not the number of messages read. Every sweep re-reads the same window
-/// (`SmsScanConfig` defaults to 90 days and 500 messages) and discards almost
-/// all of it at the duplicate check, so "how many messages did we look at" is
-/// large and roughly constant, and a rule built on it would suppress envelope
-/// alerts forever. `processed` is the delta: on a settled install an hour of
+/// and not the number of messages read. Every sweep re-reads the same window —
+/// whatever the user set, 90 days by default, via
+/// [SmsScanConfig.fromPreferences] — and discards almost all of it at the
+/// duplicate check, so "how many messages did we look at" is large and roughly
+/// constant, and a rule built on it would suppress envelope alerts forever.
+/// Widening the setting only makes that figure larger, which is the other
+/// reason the rule cannot be built on it. `processed` is the delta: on a settled install an hour of
 /// spending is nought to two transactions, so three is a generous ceiling for
 /// "keeping up".
 ///
-/// What it buys: the first sweep after install ingests three months of history,
-/// and six envelopes crossing 80% and then 100% along the way is up to twelve
-/// notifications posted at once, from a background isolate, about spending the
-/// user did weeks ago and cannot act on. None of that is news. The same is true
+/// What it buys: the first sweep after install ingests the whole chosen window
+/// of history — three months by default, up to two years if the user asks for
+/// it — and six envelopes crossing 80% and then 100% along the way is up to
+/// twelve notifications posted at once, from a background isolate, about
+/// spending the user did weeks ago and cannot act on. None of that is news. The same is true
 /// of the smaller catch-up after a phone has been off for a day.
 ///
 /// What it costs: a genuine burst — four bank SMS inside one hour, the last of

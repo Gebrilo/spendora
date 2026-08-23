@@ -9,9 +9,9 @@ import 'package:spendora/domain/entities/user_preferences.dart';
 /// than being trusted, and that the message cap grows with the window so a
 /// long scan cannot be silently truncated.
 ///
-/// **What they do not prove:** that anything actually calls this. Task 5 wires
-/// `startScan` and `runBackgroundSweep`; `background_scan_task_test.dart`
-/// covers the background side.
+/// **What they do not prove:** that anything actually calls this. The two call
+/// sites are covered where they live: `background_scan_task_test.dart` for the
+/// hourly sweep and `sms_scan_notifier_test.dart` for the manual import.
 UserPreferences _prefs(int days) => UserPreferences(
       scanLookbackDays: days,
       updatedAt: DateTime(2026, 8, 23),
@@ -69,9 +69,10 @@ void main() {
 
     test('the message cap holds at 500 for any window up to about two months',
         () {
-      // The floor is what makes this change invisible to an install that never
-      // touches the setting: every window shorter than the old default keeps
-      // the cap it has always had, so nothing about a short scan moves.
+      // Eight a day is a rate, not a promise: on a one-day window it would
+      // cap the read at 8, and a day carrying a statement plus three charges
+      // would truncate. The floor holds any window up to about two months at
+      // the 500 it has always had, so a short scan keeps its old headroom.
       expect(SmsScanConfig.fromPreferences(_prefs(1)).maxMessages, 500);
       expect(SmsScanConfig.fromPreferences(_prefs(60)).maxMessages, 500);
     });

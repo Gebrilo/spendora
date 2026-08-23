@@ -27,8 +27,10 @@ class _MockMessageIngestionService extends Mock
 /// would explain a field failure are actually printed.
 void main() {
   setUpAll(() {
-    // scanSmsInbox takes a non-nullable reader positionally.
+    // scanSmsInbox takes a non-nullable reader positionally and a non-nullable
+    // config by name.
     registerFallbackValue(_MockSmsInboxReader());
+    registerFallbackValue(const SmsScanConfig());
   });
 
   final DateTime fixedDate = DateTime(2026, 8, 19);
@@ -36,10 +38,12 @@ void main() {
   UserPreferences preferences({
     bool notifyNeedsReview = true,
     bool genericNotifications = false,
+    int scanLookbackDays = 90,
   }) =>
       UserPreferences(
         notifyNeedsReview: notifyNeedsReview,
         genericNotifications: genericNotifications,
+        scanLookbackDays: scanLookbackDays,
         updatedAt: fixedDate,
       );
 
@@ -197,7 +201,7 @@ void main() {
       log = <String>[];
 
       when(() => reader.isEnabled).thenAnswer((_) async => true);
-      when(() => ingestion.scanSmsInbox(any()))
+      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
           .thenAnswer((_) async => scanResult());
 
       // debugPrint is a mutable global, which is what makes the sweep's only
@@ -213,11 +217,11 @@ void main() {
 
       expect(shown, isEmpty);
       expect(envelopeAlerts, isEmpty);
-      verify(() => ingestion.scanSmsInbox(any())).called(1);
+      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
     });
 
     test('new review items produce one aggregate alert', () async {
-      when(() => ingestion.scanSmsInbox(any()))
+      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
           .thenAnswer((_) async => scanResult(processed: 1, needsReview: 1));
 
       await sweep(result: scanResult(processed: 1, needsReview: 1), backlog: 13);
@@ -259,7 +263,7 @@ void main() {
     });
 
     test('a backfill sweep still announces the review queue', () async {
-      when(() => ingestion.scanSmsInbox(any()))
+      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
           .thenAnswer((_) async => scanResult(processed: 137, needsReview: 40));
 
       await sweep(
@@ -276,7 +280,7 @@ void main() {
       // The two preferences are independent: `notifyNeedsReview` silences the
       // aggregate alert only, and the sweep still ingests either way.
       await alerts.add(envelope('env-1'), BudgetAlertLevel.overspent);
-      when(() => ingestion.scanSmsInbox(any()))
+      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
           .thenAnswer((_) async => scanResult(processed: 1, needsReview: 1));
 
       await sweep(
@@ -287,7 +291,28 @@ void main() {
 
       expect(shown, isEmpty);
       expect(envelopeAlerts, hasLength(1));
-      verify(() => ingestion.scanSmsInbox(any())).called(1);
+      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
+    });
+
+    test('the sweep scans the window the user chose, not a built-in one',
+        () async {
+      // `runScanJob` takes its config as a required parameter, so it cannot
+      // invent a window; this function is the only place that knows the
+      // preferences, which makes it the only place the setting can be dropped
+      // on the way to the inbox read.
+      await sweep(
+        result: scanResult(),
+        prefs: preferences(scanLookbackDays: 14),
+      );
+
+      final SmsScanConfig used = verify(
+        () => ingestion.scanSmsInbox(
+          any(),
+          config: captureAny(named: 'config'),
+        ),
+      ).captured.single as SmsScanConfig;
+
+      expect(used.lookbackPeriod, const Duration(days: 14));
     });
 
     test('the scan counters are logged on every sweep', () async {
