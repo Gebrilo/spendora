@@ -75,6 +75,12 @@ void main() {
       // the 500 it has always had, so a short scan keeps its old headroom.
       expect(SmsScanConfig.fromPreferences(_prefs(1)).maxMessages, 500);
       expect(SmsScanConfig.fromPreferences(_prefs(60)).maxMessages, 500);
+
+      // The crossover itself, since two files now cite it in prose: 500 / 8
+      // is 62.5, so day 62 is the last one the floor decides and day 63 the
+      // first the rate does.
+      expect(SmsScanConfig.fromPreferences(_prefs(62)).maxMessages, 500);
+      expect(SmsScanConfig.fromPreferences(_prefs(63)).maxMessages, 504);
     });
 
     test('the message cap grows with a longer window', () {

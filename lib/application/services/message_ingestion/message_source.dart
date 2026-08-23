@@ -134,7 +134,9 @@ class SmsScanConfig {
   /// truncated read is **silent** — at a year on a fixed 500 the user would
   /// simply not have January, with nothing anywhere saying so. Eight messages
   /// a day is generous for bank SMS; the floor of 500 keeps every window
-  /// shorter than two months behaving exactly as it did before.
+  /// shorter than two months behaving exactly as it did before. The default
+  /// 90-day window is not one of them — its cap moves 500 → 720 on upgrade,
+  /// which is the safe direction.
   factory SmsScanConfig.fromPreferences(UserPreferences preferences) {
     final days = preferences.scanLookbackDays.clamp(
       UserPreferences.minScanLookbackDays,
