@@ -1319,3 +1319,11 @@ What happened: Task 4 had prose fixes sitting uncommitted in `user_preferences.d
 
 1. **The coordinator must not run two implementers against the same file.** This was the real error. File-disjointness was checked for the *planned* scope of each task, but Task 5 reached into `user_preferences.dart` to fix stale prose that had been assigned to it — a legitimate edit outside its listed files, and one nobody had scheduled against Task 4's.
 2. **When a shared file cannot be avoided, stage hunks and not paths.** Build a one-hunk patch and `git apply --cached` it, rather than `git add <path>`. Task 4 did exactly this for the first file and it worked; the loss came from the second file, where it used `git add`.
+
+6. **`UserPreferencesRepositoryImpl.get()` performs a write as a side effect, and `update()` calls it unawaited.** Found by Task 3 while building the round-trip harness. `update()` fires an unawaited `_notify()` → `get()`, and `get()` re-inserts the singleton row if it finds none. Run the reset statements outside a transaction and that stray read races the DELETE:
+
+   ```
+   UNIQUE constraint failed: user_preferences.id (code 1555)
+   ```
+
+   Production is masked because `deleteAllData` holds a transaction, which serialises the read behind the commit — and the round-trip test now matches production by doing the same. But the hazard outlives this plan: any future caller running those statements outside a transaction hits it, and a getter that writes as a side effect of a notification is surprising on its own terms. Its own task.
