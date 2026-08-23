@@ -1,10 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/services/budget/budget_cycle_service.dart';
+import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/budget_period.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/user_preferences.dart';
+import 'package:spendora/domain/enums/account_type.dart';
+import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/enums/envelope_kind.dart';
 import 'package:spendora/domain/enums/rollover_mode.dart';
+import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/budget_period_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
@@ -15,6 +19,7 @@ void main() {
   late _FakePeriods periods;
   late _FakeEnvelopes envelopes;
   late _FakePreferences preferences;
+  late _FakeAccounts accounts;
   late BudgetCycleService service;
 
   /// A cycle running 26 July - 25 August, which is the shape this exists for.
@@ -30,10 +35,18 @@ void main() {
     preferences = _FakePreferences(
       UserPreferences(firstDayOfBudgetMonth: 26, updatedAt: DateTime(2026, 7, 26)),
     );
+    // One EGP account holding nothing, so every test that says nothing about
+    // accounts sees a pool of `0 - envelopes`, which is zero or negative and
+    // therefore banks nothing. The tests below that care about the pool set
+    // their own balance. An *empty* list would be wrong as a default: that is
+    // the "no accounts on file" case, which means the pool is unknown, and it
+    // has a test of its own.
+    accounts = _FakeAccounts([_account(0)]);
     service = BudgetCycleService(
       periodRepository: periods,
       envelopeRepository: envelopes,
       preferencesRepository: preferences,
+      accountRepository: accounts,
     );
   });
 
@@ -217,36 +230,379 @@ void main() {
           reason: 'no sweep for a month that is still running');
     });
   });
+
+  /// The other half of the sweep: money that was never put in an envelope at
+  /// all.
+  ///
+  /// The leftover loop above banks what each envelope did not spend. This banks
+  /// `accounts - envelopes` - the pool Home calls *Left to budget* - so that
+  /// after a close every pound in the accounts is claimed by something.
+  ///
+  /// The figure comes from `deriveUnallocatedMoney`, the same function Home
+  /// reads, and it is computed over the *archive-inclusive* list the leftover
+  /// loop iterates. Passing the active list instead double-counts every
+  /// archived envelope, which is what the last two tests here are for.
+  group('the unallocated pool', () {
+    test('is banked alongside the leftovers', () async {
+      // The user's own example. A salary of 20,000 arrives, 8,000 goes to fuel
+      // and 6,000 to bills, leaving 6,000 that was never given a job. They
+      // spend 6,800 of fuel and 5,600 of bills, so the bank holds
+      // 20,000 - 12,400 = 7,600 when the cycle ends.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(7600)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 8000, spent: 6800));
+      envelopes.store(_spending(current.id, allocated: 6000, spent: 5600));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      // 1,200 + 400 of leftovers, plus the 6,000 nobody budgeted. The total is
+      // the whole account balance, which is the point: every pound the user
+      // holds ends the cycle claimed by something.
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.minorUnits, 7600);
+    });
+
+    test('an unknown pool banks the leftovers and nothing more', () async {
+      // No account on file, so `accounts - envelopes` has no left-hand side.
+      // That is "not known", not "nothing", and it is never coalesced to zero -
+      // but it is also not a reason to invent a figure, so the leftovers go on
+      // being swept by themselves.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = const [];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 8000, spent: 6800));
+      envelopes.store(_spending(current.id, allocated: 6000, spent: 5600));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.minorUnits, 1200 + 400);
+    });
+
+    test('an over-allocated pool contributes nothing', () async {
+      // The envelopes promise 3,000 against 1,000 in the bank, so the pool is
+      // -1,500. Sweeping a negative would pull money back *out* of savings,
+      // which is a second behaviour nobody asked for; the leftover half of the
+      // sweep already refuses to net a negative off, and so does this.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(1000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 3000, spent: 500));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.minorUnits, 2500,
+          reason: 'the 2,500 leftover only - the pool is negative');
+    });
+
+    test('an overspent envelope does not inflate the pool either', () async {
+      // The pool's half of the same rule the leftover loop follows. Fuel is 200
+      // in the red, so `availableAmount` is -200, and subtracting a negative
+      // would *add* to `accounts - envelopes`: an unclamped pool of 1,000 on
+      // top of the 200 leftover banks 1,200 out of a 1,000 account, and the
+      // next cycle opens 200 short. `deriveUnallocatedMoney` clamps each
+      // envelope's contribution at zero, so the pool is 800 and the total is
+      // exactly what the bank holds.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(1000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 500, spent: 700));
+      envelopes.store(
+          _spending(current.id, allocated: 300, spent: 100, name: 'Bills'));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.minorUnits,
+          accounts.accounts.single.currentBalance.minorUnits,
+          reason: 'an overspend must not conjure money into savings');
+    });
+
+    test('is read from the closing cycle, before the envelopes reset',
+        () async {
+      // Groceries spent its whole 1,000 allocation, so it has no leftover, and
+      // 1,000 is still in the bank because the salary was larger than the
+      // budget. The pool is that 1,000.
+      //
+      // Order is the whole test. Read after the reset, the clone shows
+      // allocated 1,000 / spent 0 / available 1,000, and `accounts -
+      // envelopes` collapses to zero: a fresh cycle promises its entire budget
+      // before any salary has arrived, so the pool computed there is
+      // meaningless and usually deeply negative.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(1000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 1000, spent: 1000));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.minorUnits, 1000,
+          reason: 'read after the reset this would bank 0');
+    });
+
+    test('is banked once across three cycles, not once per boundary', () async {
+      // Three cycles lived through one at a time, re-nominating the target each
+      // time (see the catch-up test below for why that is necessary).
+      //
+      // Nothing marks the pool as spent. It does not need to: once the first
+      // close has put it in savings, the savings envelope's own balance is part
+      // of `envelopes`, so the second boundary computes a *negative* pool and
+      // the negative rule keeps it out. The "once" falls out of the arithmetic
+      // rather than out of a flag.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+      envelopes.store(_spending(current.id, allocated: 1000, spent: 0));
+      envelopes.store(savings);
+
+      final banked = <int>[];
+      for (final day in [
+        DateTime(2026, 8, 26),
+        DateTime(2026, 9, 26),
+        DateTime(2026, 10, 26),
+      ]) {
+        await service.ensureCurrentPeriod(now: day);
+        final newSavings = envelopes.created.lastWhere((e) => e.isSavings);
+        banked.add(newSavings.rolloverAmount.minorUnits);
+        preferences.set(preferences.value
+            .copyWith(sweepTargetEnvelopeId: newSavings.id.value));
+      }
+
+      // 9,000 of pool plus a 1,000 leftover at the first boundary; a 1,000
+      // leftover and nothing else at each of the next two.
+      expect(banked, [10000, 11000, 12000]);
+    });
+
+    test('three missed cycles bank the pool once, not three times', () async {
+      // The same money, reached through the catch-up loop instead of three
+      // launches. Only the first boundary sweeps at all: `_clone` gives every
+      // carried envelope a fresh id, so from the second boundary on the
+      // nominated target id names an envelope that no longer exists and
+      // `_resolveSweepTarget` returns null. That is pre-existing and out of
+      // scope here, but it is why the later figures are flat rather than
+      // climbing by a leftover each time.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+      envelopes.store(_spending(current.id, allocated: 1000, spent: 0));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 11, 3));
+
+      expect(periods.created.length, 3);
+      final banked = envelopes.created
+          .where((e) => e.isSavings)
+          .map((e) => e.rolloverAmount.minorUnits)
+          .toList();
+      // 9,000 of pool and a 1,000 leftover, banked at the first boundary and
+      // then carried, never banked again.
+      expect(banked, [10000, 10000, 10000]);
+    });
+
+    test('a non-EGP period skips the pool but still sweeps its leftovers',
+        () async {
+      // `deriveUnallocatedMoney` answers in EGP by construction - it sums EGP
+      // accounts only - while this period's money is USD. Adding the two would
+      // either throw out of `Money`'s operators, aborting a rollover halfway
+      // through, or silently add piastres to cents. The pool term is skipped
+      // instead; the leftovers, which are already in the period's own currency,
+      // are swept as usual.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(5000)];
+      final savings = _savings(current.id, saved: 0, currency: Currency.usd);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id,
+          allocated: 3000, spent: 1000, currency: Currency.usd));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      expect(newSavings.rolloverAmount.currency, Currency.usd);
+      expect(newSavings.rolloverAmount.minorUnits, 2000,
+          reason: 'the USD leftover only; the EGP account is not added in');
+    });
+
+    test('an archived spending envelope is subtracted, not counted twice',
+        () async {
+      // `EnvelopeRepository.archive` sets a flag and nothing else, so an
+      // archived envelope keeps its allocation, rollover and spend, and that
+      // balance is still inside the account balance. The leftover loop sweeps
+      // it - it iterates the archive-inclusive list - so the pool must subtract
+      // it from the same list. Computed over `getActiveByBudgetPeriod` the pool
+      // would be 8,000 rather than 7,000, and the archived 1,000 would be
+      // banked twice.
+      //
+      // The active envelope is here on purpose: with only an archived one, an
+      // implementation that passed the archived-only list would reach the same
+      // total and pass without deserving to.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: savings.id.value));
+
+      envelopes.store(_spending(current.id, allocated: 2000, spent: 0));
+      envelopes.store(_spending(current.id,
+          allocated: 1000, spent: 0, archived: true, name: 'Old hobby'));
+      envelopes.store(savings);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newSavings = envelopes.created.firstWhere((e) => e.isSavings);
+      // 3,000 of leftovers plus a 7,000 pool. Equal to the account balance:
+      // every pound in the accounts ends the cycle claimed by something, and
+      // no pound is claimed twice.
+      expect(newSavings.rolloverAmount.minorUnits,
+          accounts.accounts.single.currentBalance.minorUnits);
+
+      // The total above proves the sum; this proves the money is not also
+      // sitting somewhere else. Both spending clones start the new cycle empty,
+      // the archived one included.
+      for (final spending in envelopes.created.where((e) => !e.isSavings)) {
+        expect(spending.rolloverAmount.minorUnits, 0,
+            reason: '${spending.name} should carry nothing forward');
+      }
+    });
+
+    test('an archived savings envelope is subtracted, not counted twice',
+        () async {
+      // A different mechanism reaching the same bug, and nothing in the test
+      // above touches it. The leftover loop skips savings envelopes entirely,
+      // and `_resolveSweepTarget` refuses an archived target - so an archived
+      // savings envelope is swept by neither half, while quietly carrying its
+      // own 4,000 into the next cycle.
+      //
+      // Over the archive-inclusive list the pool is 10,000 - 4,000 = 6,000, and
+      // 6,000 banked plus 4,000 carried is the 10,000 the account holds. Over
+      // the active list the pool is the whole 10,000, which is banked *and*
+      // carried: 14,000 out of a 10,000 account.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final target = _savings(current.id, saved: 0);
+      preferences.set(preferences.value
+          .copyWith(sweepTargetEnvelopeId: target.id.value));
+
+      envelopes.store(_savings(current.id,
+          saved: 4000, archived: true, name: 'Closed holiday fund'));
+      envelopes.store(target);
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      final newTarget =
+          envelopes.created.firstWhere((e) => !e.isArchived && e.isSavings);
+      final newArchived = envelopes.created.firstWhere((e) => e.isArchived);
+
+      expect(newArchived.rolloverAmount.minorUnits, 4000,
+          reason: 'archiving does not empty an envelope');
+      expect(newTarget.rolloverAmount.minorUnits, 6000,
+          reason: 'the pool is what the account holds beyond the archived 4,000');
+      expect(
+        newTarget.rolloverAmount.minorUnits +
+            newArchived.rolloverAmount.minorUnits,
+        accounts.accounts.single.currentBalance.minorUnits,
+        reason: 'the next cycle must open holding exactly what the bank holds',
+      );
+    });
+  });
 }
 
-Envelope _spending(BudgetPeriodId periodId,
-        {required int allocated, required int spent}) =>
+Envelope _spending(
+  BudgetPeriodId periodId, {
+  required int allocated,
+  required int spent,
+  bool archived = false,
+  Currency currency = Currency.egp,
+  String name = 'Groceries',
+}) =>
     Envelope(
       id: EnvelopeId.generate(),
-      name: 'Groceries',
+      name: name,
       icon: 'shopping_cart',
       kind: EnvelopeKind.spending,
       budgetPeriodId: periodId,
-      allocatedAmount: Money.egp(allocated),
-      spentAmount: Money.egp(spent),
+      allocatedAmount: Money.fromMinor(allocated, currency),
+      spentAmount: Money.fromMinor(spent, currency),
       rolloverMode: RolloverMode.none,
-      rolloverAmount: Money.egp(0),
+      rolloverAmount: Money.fromMinor(0, currency),
+      isArchived: archived,
       createdAt: DateTime(2026, 7, 26),
       updatedAt: DateTime(2026, 7, 26),
     );
 
-Envelope _savings(BudgetPeriodId periodId,
-        {required int saved, int allocated = 0}) =>
+Envelope _savings(
+  BudgetPeriodId periodId, {
+  required int saved,
+  int allocated = 0,
+  bool archived = false,
+  Currency currency = Currency.egp,
+  String name = 'Emergency fund',
+}) =>
     Envelope(
       id: EnvelopeId.generate(),
-      name: 'Emergency fund',
+      name: name,
       icon: 'savings',
       kind: EnvelopeKind.savings,
       budgetPeriodId: periodId,
-      allocatedAmount: Money.egp(allocated),
-      spentAmount: Money.egp(0),
+      allocatedAmount: Money.fromMinor(allocated, currency),
+      spentAmount: Money.fromMinor(0, currency),
       rolloverMode: RolloverMode.none,
-      rolloverAmount: Money.egp(saved),
+      rolloverAmount: Money.fromMinor(saved, currency),
+      isArchived: archived,
+      createdAt: DateTime(2026, 7, 26),
+      updatedAt: DateTime(2026, 7, 26),
+    );
+
+/// An active account holding [balanceMinor], which is what the pool is summed
+/// from.
+Account _account(int balanceMinor, {Currency currency = Currency.egp}) =>
+    Account(
+      id: AccountId('cib-$balanceMinor-${currency.code}'),
+      name: 'CIB',
+      type: AccountType.bank,
+      currentBalance: Money.fromMinor(balanceMinor, currency),
+      openingBalance: Money.fromMinor(0, currency),
+      currency: currency,
+      isActive: true,
       createdAt: DateTime(2026, 7, 26),
       updatedAt: DateTime(2026, 7, 26),
     );
@@ -309,12 +665,37 @@ class _FakeEnvelopes implements EnvelopeRepository {
   Future<List<Envelope>> getByBudgetPeriod(BudgetPeriodId periodId) async =>
       all.where((e) => e.budgetPeriodId == periodId).toList();
 
+  /// Implemented although the service must never use it for the sweep, so that
+  /// swapping the pool over to it fails on an amount rather than on a
+  /// `noSuchMethod` throw. The archived-envelope tests exist to catch exactly
+  /// that swap, and they should catch it by reporting the wrong money.
+  @override
+  Future<List<Envelope>> getActiveByBudgetPeriod(
+    BudgetPeriodId periodId,
+  ) async =>
+      all
+          .where((e) => e.budgetPeriodId == periodId && !e.isArchived)
+          .toList();
+
   @override
   Future<Envelope> create(Envelope envelope) async {
     created.add(envelope);
     all.add(envelope);
     return envelope;
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName} not used by this test');
+}
+
+class _FakeAccounts implements AccountRepository {
+  List<Account> accounts;
+
+  _FakeAccounts(this.accounts);
+
+  @override
+  Future<List<Account>> getActive() async => accounts;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

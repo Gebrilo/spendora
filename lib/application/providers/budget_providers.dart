@@ -16,6 +16,7 @@ final budgetCycleServiceProvider = Provider<BudgetCycleService>((ref) {
     periodRepository: ref.watch(budgetPeriodRepositoryProvider),
     envelopeRepository: ref.watch(envelopeRepositoryProvider),
     preferencesRepository: ref.watch(userPreferencesRepositoryProvider),
+    accountRepository: ref.watch(accountRepositoryProvider),
   );
 });
 
@@ -124,8 +125,8 @@ final totalSavedProvider = Provider<Money>((ref) {
 /// why it is `accounts - envelopes`, why savings count as allocated, why
 /// foreign currency is skipped, and why an empty answer is null rather than
 /// zero - live on [deriveUnallocatedMoney], which is where both callers get it
-/// from: `BudgetCycleService` is a plain class with no `Ref`, so it will bank
-/// the same figure at the end of a cycle without going through this provider.
+/// from: `BudgetCycleService` is a plain class with no `Ref`, so it banks the
+/// same figure at the end of a cycle without going through this provider.
 ///
 /// `currentEnvelopesProvider` supplies the period's unarchived envelopes, which
 /// is the right list *for this caller* - it matches what the rest of Home

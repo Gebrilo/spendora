@@ -11,10 +11,9 @@ import '../../../domain/value_objects/money.dart';
 ///
 /// A top-level function taking plain values, so the arithmetic can be tested
 /// without a database, a repository or a widget tree. That matters more here
-/// than for most figures: when the cycle sweep is built, `BudgetCycleService`
-/// will bank exactly this amount at the close of a cycle, so this function will
-/// decide how much real money moves. (Today it does not - the sweep banks
-/// per-envelope leftovers only, and does not call this.)
+/// than for most figures: `BudgetCycleService._closeCycle` banks exactly this
+/// amount at the close of a cycle, on top of the per-envelope leftovers, so
+/// this function decides how much real money moves.
 ///
 /// `BudgetCycleService` cannot read the figure from `unallocatedMoneyProvider`,
 /// because it is a plain class constructed with repositories and no `Ref`;

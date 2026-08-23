@@ -1,10 +1,13 @@
 import '../../../domain/entities/budget_period.dart';
 import '../../../domain/entities/envelope.dart';
+import '../../../domain/enums/currency.dart';
+import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/budget_period_repository.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/repositories/user_preferences_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
+import 'unallocated_money.dart';
 
 /// Keeps the budget on the user's own cycle, and closes each cycle when it ends.
 ///
@@ -25,19 +28,32 @@ class BudgetCycleService {
   final EnvelopeRepository _envelopeRepository;
   final UserPreferencesRepository _preferencesRepository;
 
+  /// Read only to work out the unallocated pool at a cycle close.
+  ///
+  /// Required, with no default. A service that had been handed no accounts
+  /// would compute a null pool and silently sweep the leftovers alone - the
+  /// close would look like it worked and would quietly leave the user's spare
+  /// money unbanked, cycle after cycle. An optional parameter turns "somebody
+  /// forgot an argument at one construction site" into that. A compile error
+  /// is the cheaper failure.
+  final AccountRepository _accountRepository;
+
   /// Guards against an unbounded catch-up. A database left untouched for years
   /// should still open: 120 periods is ten years of monthly cycles, past which
   /// the intermediate periods are of no interest and the sweep would be
   /// inventing history.
   static const _maxCatchUpPeriods = 120;
 
+  /// Private field formals, so the callsite names stay `periodRepository` and
+  /// friends while `prefer_initializing_formals` is satisfied - adding a fourth
+  /// hand-assigned field would otherwise have added a fourth copy of that
+  /// lint.
   BudgetCycleService({
-    required BudgetPeriodRepository periodRepository,
-    required EnvelopeRepository envelopeRepository,
-    required UserPreferencesRepository preferencesRepository,
-  })  : _periodRepository = periodRepository,
-        _envelopeRepository = envelopeRepository,
-        _preferencesRepository = preferencesRepository;
+    required this._periodRepository,
+    required this._envelopeRepository,
+    required this._preferencesRepository,
+    required this._accountRepository,
+  });
 
   /// The budget period that contains [now], bringing the budget up to date first.
   ///
@@ -126,6 +142,70 @@ class BudgetCycleService {
   /// as `availableAmount`, so carrying the old balance in as rollover and
   /// re-applying the monthly allocation is what makes a savings envelope
   /// accumulate rather than reset.
+  ///
+  /// ## The unallocated pool is banked too
+  ///
+  /// Leftovers are only half of it. Money that was never put in an envelope at
+  /// all - `accounts − envelopes`, what Home shows as *Left to budget* - is
+  /// banked in the same movement, so that after a close every pound in the
+  /// accounts is claimed by something. Without it, a user who budgets less than
+  /// they earn watches the surplus sit in the current account forever while the
+  /// app reports it as spare month after month.
+  ///
+  /// The figure comes from [deriveUnallocatedMoney], which is also what
+  /// `unallocatedMoneyProvider` calls: the amount banked and the amount Home
+  /// promised are the same number, computed once.
+  ///
+  /// ### It must be the same list the leftover loop used
+  ///
+  /// [EnvelopeRepository.archive] sets `is_archived` and nothing else, so an
+  /// archived envelope keeps its allocation, rollover and spend, and that
+  /// balance is still inside the account balance. The loop above iterates the
+  /// archive-inclusive `getByBudgetPeriod`, and so already sweeps archived
+  /// envelopes' leftovers. The pool has to subtract over that same list or the
+  /// two terms stop being disjoint:
+  ///
+  /// | pool computed from | pool | leftovers | banked |
+  /// |---|---|---|---|
+  /// | `getByBudgetPeriod` | 7,000 | 3,000 | **10,000** |
+  /// | `getActiveByBudgetPeriod` | 8,000 | 3,000 | **11,000** |
+  ///
+  /// (10,000 in the account, an active envelope holding 2,000, an archived one
+  /// holding 1,000.) The second banks a thousand the account does not have and
+  /// opens the next cycle a thousand short. Home reads the active list and does
+  /// report an archived balance as spare; that is a known inconsistency over
+  /// there, and not the reference for what is banked here.
+  ///
+  /// ### Before the reset, not after
+  ///
+  /// The pool is read from the *closing* period's envelopes, above the clone
+  /// loop. Computed afterwards it would be `accounts − Σ(full allocations)`,
+  /// because a fresh cycle promises its whole budget before the next salary has
+  /// arrived - deeply negative, and nothing to do with what the user has spare.
+  ///
+  /// ### Three refusals
+  ///
+  /// **Null banks nothing.** With no account on file the pool is *unknown*, not
+  /// zero, and it is never coalesced. The leftovers are swept alone.
+  ///
+  /// **Negative banks nothing.** A negative pool means the envelopes already
+  /// promise more than exists; moving money back out of savings to settle that
+  /// is a second behaviour nobody asked for. It mirrors the leftover loop,
+  /// which banks positive leftovers only.
+  ///
+  /// **A non-EGP period banks nothing.** [deriveUnallocatedMoney] answers in
+  /// EGP by construction. `Money`'s operators throw across currencies, and a
+  /// throw in here would abort a rollover halfway through, leaving some
+  /// envelopes carried and some not. The pool term is skipped for such a
+  /// period; its leftovers, already in its own currency, are swept as usual.
+  ///
+  /// ### Catch-up needs no flag
+  ///
+  /// The pool is recomputed at every boundary and still lands once. After the
+  /// first close it is sitting in the savings envelope, whose balance is part
+  /// of `envelopes`, so the next boundary computes `−Σ(spending allocations)` -
+  /// negative, and the negative rule keeps it out. "Once per catch-up" falls
+  /// out of the arithmetic rather than being tracked.
   Future<void> _closeCycle({
     required BudgetPeriod from,
     required BudgetPeriod to,
@@ -141,6 +221,16 @@ class BudgetCycleService {
       if (envelope.isSavings) continue;
       final leftover = envelope.availableAmount;
       if (leftover.isPositive) sweptMinor += leftover.minorUnits;
+    }
+
+    if (currency == Currency.egp) {
+      final pool = deriveUnallocatedMoney(
+        activeAccounts: await _accountRepository.getActive(),
+        // The same list the loop above swept, archived envelopes included -
+        // see the doc comment.
+        periodEnvelopes: envelopes,
+      );
+      if (pool != null && pool.isPositive) sweptMinor += pool.minorUnits;
     }
 
     final swept = Money.fromMinor(sweptMinor, currency);
