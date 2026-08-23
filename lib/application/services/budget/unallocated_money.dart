@@ -65,6 +65,37 @@ import '../../../domain/value_objects/money.dart';
 /// carried over from last cycle counts too; it is real money sitting in the
 /// envelope.
 ///
+/// ## An overspent envelope contributes zero, not a negative
+///
+/// [Envelope.availableAmount] goes negative when an envelope is overspent, and
+/// subtracting a negative *adds* to the pool. Each envelope's contribution is
+/// therefore clamped at zero: `max(0, availableAmount)`.
+///
+/// | | accounts | Fuel: allocated 500, spent 700 | pool |
+/// |---|---|---|---|
+/// | unclamped | 1,000 | available −200 | **1,200** — money that is not there |
+/// | clamped | 1,000 | contributes 0 | **1,000** |
+///
+/// The overspend has already left the account balance, so the account side is
+/// down by it once. Subtracting a negative envelope balance credits it back a
+/// second time, and the pool reports more than the user holds by exactly the
+/// overspend.
+///
+/// On Home that was an over-report on a screen. For `BudgetCycleService`, which
+/// banks this figure, it would be a transfer of money that does not exist into
+/// a savings envelope, opening the next cycle short. It is clamped here rather
+/// than at the sweep so that the two agree - Home's *Left to budget* and the
+/// amount banked are meant to be the same number.
+///
+/// The clamp is also the rule the other half of the sweep already follows:
+/// `_closeCycle`'s leftover loop banks positive leftovers only, so that one
+/// envelope's overspend does not eat another's underspend. Applying it per
+/// envelope rather than to the total keeps the two halves consistent.
+///
+/// The *total* is still allowed to go negative, as the summary above says:
+/// over-allocation is a real state the user needs shown. A negative balance on
+/// one envelope inside an otherwise funded budget is not the same thing.
+///
 /// ## Foreign-currency accounts are skipped, not converted
 ///
 /// Only accounts in [Currency.egp] are summed. `Money`'s operators throw on
@@ -139,7 +170,10 @@ Money? deriveUnallocatedMoney({
     minorUnits += account.currentBalance.minorUnits;
   }
   for (final envelope in periodEnvelopes) {
-    minorUnits -= envelope.availableAmount.minorUnits;
+    // Clamped at zero, one envelope at a time. See "An overspent envelope
+    // contributes zero" above.
+    final available = envelope.availableAmount.minorUnits;
+    if (available > 0) minorUnits -= available;
   }
   return Money.egp(minorUnits);
 }

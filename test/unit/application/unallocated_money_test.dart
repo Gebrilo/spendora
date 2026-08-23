@@ -180,6 +180,40 @@ void main() {
       );
     });
 
+    test('an overspent envelope contributes zero, not a negative', () {
+      // `availableAmount` is allocated + rollover - spent, so an overspent
+      // envelope reports a negative balance, and subtracting a negative *adds*
+      // to the pool. Fuel is 200 in the red against 1,000 in the bank: without
+      // the clamp this answers 1,200, money the user does not have. The cycle
+      // sweep banks this figure, so the overstatement would be paid out of
+      // savings for real.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 100000)],
+          periodEnvelopes: [
+            _envelope('fuel', allocatedMinor: 50000, spentMinor: 70000),
+          ],
+        ),
+        Money.egp(100000),
+      );
+    });
+
+    test('only the overspent envelope is clamped, not the others', () {
+      // The clamp is per envelope, matching the rule the cycle sweep's leftover
+      // loop already follows: one envelope's overspend neither eats nor funds
+      // another's underspend. Bills still holds 400 and is still subtracted.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [_account('cib', 100000)],
+          periodEnvelopes: [
+            _envelope('fuel', allocatedMinor: 50000, spentMinor: 70000),
+            _envelope('bills', allocatedMinor: 60000, spentMinor: 20000),
+          ],
+        ),
+        Money.egp(60000),
+      );
+    });
+
     test('over-allocating gives a negative figure', () {
       // Not clamped to zero. The envelopes promise 15,000 against 10,000 held,
       // and hiding that would leave the user to discover the shortfall when a
@@ -303,6 +337,20 @@ void main() {
       final container = _container(accounts: const [], envelopes: const []);
 
       expect(await _unallocated(container), isNull);
+    });
+
+    test('an overspent envelope does not inflate the Home figure', () async {
+      // The same clamp, seen through the provider Home reads. *Left to budget*
+      // used to grow by exactly the overspend, which read as spare money
+      // appearing the moment the user went over on an envelope.
+      final container = _container(
+        accounts: [_account('cib', 100000)],
+        envelopes: [
+          _envelope('fuel', allocatedMinor: 50000, spentMinor: 70000),
+        ],
+      );
+
+      expect(await _unallocated(container), Money.egp(100000));
     });
 
     test('a foreign-currency account is skipped, not added', () async {
