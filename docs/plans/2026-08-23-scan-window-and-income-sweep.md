@@ -28,7 +28,7 @@ Read these once. Violating them is the most likely way a task gets rejected in r
 
 - **The five-places rule.** `UserPreferences.defaults()` carries a doc comment listing five places every preference default is restated: the domain constructor, the SQL `DEFAULT` in `DatabaseProvider._onCreate`, the `DEFAULT` on the `ALTER TABLE` in `migrations.dart`, the `UPDATE` in `DatabaseProvider.deleteAllData`, and the per-column fallback in `UserPreferencesRepositoryImpl._fromRow`. **Change one, change all five.** Tasks 1–3 walk all five.
 - **A shared column constant beats a remembered comment.** `reportedBalanceColumn`, `sweepTargetColumn` and `openingBalanceColumn` in `migrations.dart` are `const String`s interpolated into *both* the migration and `_onCreate`, so the two cannot drift. Do the same for the new column. Do not copy the `-- v2: mirrors the ALTERs` comment pattern; that one relies on a human remembering.
-- **Null is "not known" and is never coalesced to zero.** `totalAccountBalanceProvider` returns `Money?`. Every caller must decide what to show or do for null. In Task 8 this means: sweep nothing from the pool.
+- **Null is "not known" and is never coalesced to zero.** `deriveUnallocatedMoney` returns `Money?`, null when there is no active account. Every caller must decide what to show or do for null. In Task 8 this means: sweep nothing from the pool. (This rule used to be anchored to `totalAccountBalanceProvider`, which Task 7 deleted once the extraction left it with no readers.)
 - **Tests state what they prove and what they do not.** Look at the header comment in `unallocated_money_test.dart` for the house style: a paragraph on what the tests establish, and a paragraph on what they deliberately leave to another file.
 - **Commit messages are sentences about behaviour, in the imperative, with no `feat:`/`fix:` prefix.** Look at `git log --oneline -10`: "Let an account be deleted, and give its balance somewhere to move". Match that. Each task below gives you one.
 
@@ -902,7 +902,7 @@ final unallocatedMoneyProvider = Provider<Money?>((ref) {
 
 Note the two behaviours this must preserve exactly, both covered by the existing 10 tests: an **empty** account list gives null (not zero), and envelopes still loading are treated as none rather than blocking the figure.
 
-`totalAccountBalanceProvider` and `totalEnvelopeBalanceProvider` stay — other screens read them directly.
+**Superseded during execution.** This originally said the two totals stay because other screens read them directly. They did not: `unallocatedMoneyProvider` was their only reader, so the extraction orphaned both and Task 7 deleted them, repointing six doc references at `deriveUnallocatedMoney`.
 
 **Step 5: Run to verify everything passes**
 
@@ -1083,6 +1083,10 @@ Update `budgetCycleServiceProvider`:
     // Skipped outright on a non-EGP period. `deriveUnallocatedMoney` answers
     // in EGP and `Money`'s operators throw on a mismatch; a throw here would
     // abort a rollover halfway through.
+    //
+    // `envelopes` here is the SAME list the leftover loop above iterates -
+    // `getByBudgetPeriod`, which includes archived envelopes. That is not
+    // incidental, it is what keeps the two terms disjoint. See the note below.
     if (currency == Currency.egp) {
       final pool = deriveUnallocatedMoney(
         activeAccounts: await _accountRepository.getActive(),
@@ -1093,6 +1097,27 @@ Update `budgetCycleServiceProvider`:
 
     final swept = Money.fromMinor(sweptMinor, currency);
 ```
+
+> ### ⚠️ Both terms must come from the same envelope list
+>
+> Found during Task 7's review, after an earlier version of this plan and of `deriveUnallocatedMoney`'s own doc said the opposite. Do not "fix" this by reaching for `getActiveByBudgetPeriod`.
+>
+> `EnvelopeRepositoryImpl.archive` only sets `is_archived = 1` — it does **not** zero allocation, rollover or spend. So an archived envelope keeps a real balance, and that money is still inside the account balance. The leftover loop above already iterates the archive-**inclusive** `getByBudgetPeriod` list, so it already sweeps archived envelopes' leftovers.
+>
+> Feed the pool a different list and the two terms stop being disjoint. Account 10,000; one active envelope with 2,000 available; one archived envelope with 1,000 available:
+>
+> | pool computed from | pool | leftovers | banked |
+> |---|---|---|---|
+> | `getByBudgetPeriod` (same list) | 10,000 − 3,000 = 7,000 | 3,000 | **10,000** ✓ |
+> | `getActiveByBudgetPeriod` | 10,000 − 2,000 = 8,000 | 3,000 | **11,000** ✗ |
+>
+> The second banks 1,000 more than the account holds and opens the next cycle's pool 1,000 negative. The archived envelope's balance is counted twice — once as a leftover, once inside a pool that never subtracted it.
+>
+> The precondition is not "unarchived". It is **every envelope whose balance is inside the account balance for the period in question**. For `unallocatedMoneyProvider` that happens to be `getActiveByBudgetPeriod`; for the sweep it must be whatever list its own leftover loop uses.
+>
+> **Pin this with a test** — an archived envelope with a balance, closed across a boundary, banking exactly the account balance and no more. Nothing else will catch it.
+>
+> Related, and out of scope: Home already excludes archived balances from the pool, so it shows archived money as spare. That is arguably the buggy figure, not the sweep's. Do not treat Home as the reference truth here.
 
 Add imports for `account_repository.dart`, `currency.dart` and `unallocated_money.dart`.
 
