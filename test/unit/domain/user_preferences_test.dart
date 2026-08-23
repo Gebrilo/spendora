@@ -117,6 +117,7 @@ void main() {
         preferredCurrency: Currency.usd, // default egp
         locale: 'ar_EG', // default en_EG
         firstDayOfBudgetMonth: 15, // default 1
+        scanLookbackDays: 180, // default 90
         biometricLockEnabled: true, // default false
         requireAuthOnOpen: false, // default true
         hideAmountsInAppSwitcher: false, // default true
@@ -138,6 +139,7 @@ void main() {
           preferredCurrency: Currency.usd,
           locale: 'ar_EG',
           firstDayOfBudgetMonth: 15,
+          scanLookbackDays: 180,
           biometricLockEnabled: true,
           requireAuthOnOpen: false,
           hideAmountsInAppSwitcher: false,
@@ -179,6 +181,16 @@ void main() {
     });
   });
 
+  // What these tests prove: a scan window set on the entity survives every path
+  // through it — the default, copyWith, and equality — and the range constants
+  // advertise the documented bounds.
+  //
+  // What they do NOT prove: that anything enforces those bounds. The entity
+  // deliberately does not, for the same reason copyWith does not clamp
+  // envelopeWarnPercent — a window written by an older build or edited by hand
+  // has to stay visible to be diagnosable. The clamp belongs at the point of
+  // use and lands in `SmsScanConfig.fromPreferences` in Task 4, which is where
+  // a clamping test will live. Its absence here is the design, not a gap.
   group('UserPreferences scan lookback', () {
     test('defaults to 90 days, which is what the app scanned before it was '
         'configurable', () {
@@ -190,20 +202,28 @@ void main() {
       expect(UserPreferences.maxScanLookbackDays, 730);
     });
 
-    test('copyWith replaces the window', () {
+    test('copyWith replaces the window and leaves its neighbours alone', () {
       final updated = UserPreferences.defaults().copyWith(scanLookbackDays: 30);
 
       expect(updated.scanLookbackDays, 30);
+      expect(updated.firstDayOfBudgetMonth, 1);
+      expect(updated.envelopeWarnPercent, 80);
     });
 
     test('copyWith does not clamp, so a bad stored value stays diagnosable', () {
       // Same rule envelopeWarnPercent follows: the entity reports what it was
-      // given, and the clamp happens where the value is used.
-      expect(
-        UserPreferences.defaults().copyWith(scanLookbackDays: 5000)
-            .scanLookbackDays,
-        5000,
-      );
+      // given, and the clamp happens where the value is used. Both bounds are
+      // exercised because each fails differently at the point of use: too wide
+      // reaches further back than the widest repair pass needs, too narrow is a
+      // window no message can fall inside. Written against the constants so
+      // moving a bound moves the test with it.
+      final tooWide = UserPreferences.defaults()
+          .copyWith(scanLookbackDays: UserPreferences.maxScanLookbackDays + 1);
+      final tooNarrow = UserPreferences.defaults()
+          .copyWith(scanLookbackDays: UserPreferences.minScanLookbackDays - 1);
+
+      expect(tooWide.scanLookbackDays, UserPreferences.maxScanLookbackDays + 1);
+      expect(tooNarrow.scanLookbackDays, UserPreferences.minScanLookbackDays - 1);
     });
 
     test('the window takes part in equality', () {

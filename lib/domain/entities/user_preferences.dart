@@ -16,9 +16,16 @@ class UserPreferences extends Equatable {
 
   /// How many days of SMS history a scan reads.
   ///
-  /// Was a hardcoded 90 in four places (`SmsScanConfig`, `SmsInboxReader`, and
-  /// the prose on the import screen). 90 remains the default so an existing
-  /// install behaves exactly as it did until the user changes it.
+  /// Was a hardcoded 90 in three places: `SmsScanConfig.lookbackPeriod`
+  /// (`message_source.dart`), `SmsInboxReader.readBankMessages`, and the prose
+  /// on the import screen. 90 remains the default so an existing install
+  /// behaves exactly as it did until the user changes it.
+  ///
+  /// A fourth set of mentions is prose only. `scan_task.dart` describes the
+  /// sweep as re-reading "the same 90-day window" in the comments on
+  /// `scanFrequency`, on the first-sweep delay, and on the alert-suppression
+  /// rule. None of those read this field, so nothing fails when the default
+  /// stops being what a scan uses — they have to be corrected by hand.
   ///
   /// Not clamped here. A row written by an older build, or edited by hand, is
   /// read back verbatim so the bad value stays diagnosable — the same rule
@@ -83,8 +90,11 @@ class UserPreferences extends Equatable {
   /// to change course, and 100 would collide with the "exceeded" alert.
   static const int maxEnvelopeWarnPercent = 95;
 
-  /// Lowest accepted [scanLookbackDays]. Zero or negative would make
-  /// `DateTime.now().subtract(...)` ask for messages from the future.
+  /// Lowest accepted [scanLookbackDays]. A window under a day cannot contain a
+  /// message: `SmsInboxReader.readBankMessages` asks for messages sent after
+  /// `DateTime.now().subtract(lookback)`, so 0 is a zero-width window ending at
+  /// now and a negative one reaches forward. Both come back empty, and an empty
+  /// scan reads as a broken reader rather than as a bad setting.
   static const int minScanLookbackDays = 1;
 
   /// Highest accepted [scanLookbackDays]. Two years, matching the deliberately
@@ -218,9 +228,12 @@ class UserPreferences extends Equatable {
   /// database and the entity handed back to the caller are the same thing.
   /// Returns `this` unchanged when nothing needs correcting.
   ///
-  /// It is not a general validator: [firstDayOfBudgetMonth] is documented as
-  /// 1-28 but is enforced nowhere, so widen this deliberately rather than
-  /// assuming it already covers a newly added range.
+  /// It is not a general validator. [firstDayOfBudgetMonth] is documented as
+  /// 1-28 but is enforced nowhere, and [scanLookbackDays] is copied through
+  /// untouched even though [minScanLookbackDays] and [maxScanLookbackDays]
+  /// exist — declaring a range here does not mean this method applies it, and
+  /// that pair is applied at the point of use instead. So widen this
+  /// deliberately rather than assuming it already covers a newly added range.
   ///
   /// Unlike [copyWith] this preserves [updatedAt]: normalising is a repair of
   /// the value being written, not an edit the user made.
