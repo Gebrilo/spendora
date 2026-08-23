@@ -41,7 +41,14 @@ flutter test                                       # whole suite
 flutter analyze                                    # must end with "No issues found!"
 ```
 
-Baseline before you start: **743 tests passing, 0 analyzer issues.** Confirm that first — if the tree is already red, stop and say so rather than building on it.
+**Baseline, measured on `feat/sms-transaction-direction` at commit `2a2ffc9`:**
+
+- **831 tests passing**, 0 failing. (An earlier draft of this plan said 743; that figure came from a design doc written weeks ago and the suite has grown since.)
+- **`flutter analyze` reports 92 info-level issues and zero errors or warnings** — 83 in `lib/`, 9 in `test/`. They are `prefer_initializing_formals` (30), `deprecated_member_use` (25), `unnecessary_underscores` (13), `dangling_library_doc_comments` (11), `unused_local_variable` (10), and 3 unused/unnecessary imports.
+
+**So the analyzer gate is "no *new* issues", not "No issues found!".** Do not clean up pre-existing lint as part of a task — it buries the diff under unrelated churn and makes the review meaningless. If a task's own code trips a lint, fix that one. If you think the backlog is worth clearing, say so at the end and it will be scheduled separately.
+
+Confirm the baseline before Task 1. If the tree is already red, stop and say so rather than building on it.
 
 ---
 
