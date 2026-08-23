@@ -22,7 +22,7 @@ class InsightsService {
   /// The rows every figure on this screen is derived from: those already in the
   /// currency being reported.
   ///
-  /// This app holds no exchange rate - `totalAccountBalanceProvider` documents
+  /// This app holds no exchange rate - `deriveUnallocatedMoney` documents
   /// why, and skips foreign-currency accounts for the same reason - so a charge
   /// in another currency can be neither converted nor added.
   ///

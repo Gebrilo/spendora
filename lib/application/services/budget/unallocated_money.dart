@@ -11,12 +11,21 @@ import '../../../domain/value_objects/money.dart';
 ///
 /// A top-level function taking plain values, so the arithmetic can be tested
 /// without a database, a repository or a widget tree. That matters more here
-/// than for most figures: `BudgetCycleService` banks exactly this amount when a
-/// cycle closes, so this function decides how much real money moves. It is
-/// application-layer and holds repositories, so it cannot watch
-/// `unallocatedMoneyProvider`; a second implementation over there would drift
+/// than for most figures: when the cycle sweep is built, `BudgetCycleService`
+/// will bank exactly this amount at the close of a cycle, so this function will
+/// decide how much real money moves. (Today it does not - the sweep banks
+/// per-envelope leftovers only, and does not call this.)
+///
+/// `BudgetCycleService` cannot read the figure from `unallocatedMoneyProvider`,
+/// because it is a plain class constructed with repositories and no `Ref`;
+/// there is no container to watch a provider through. Hence a function both it
+/// and the provider can call. A second implementation over there would drift
 /// from this one, and the drift would stay invisible until money landed in the
-/// wrong place. One implementation, two callers.
+/// wrong place.
+///
+/// One implementation, and only one: the two providers that used to hold these
+/// halves separately - a total over accounts and a total over envelopes - were
+/// deleted when this took over, rather than left compiled and free to diverge.
 ///
 /// ## Why this arithmetic and not "income − allocations"
 ///
@@ -44,7 +53,7 @@ import '../../../domain/value_objects/money.dart';
 ///
 /// ## Savings envelopes count as allocated
 ///
-/// Every envelope in [envelopes] is subtracted, savings included — the one
+/// Every envelope in [activeEnvelopes] is subtracted, savings included — the one
 /// budget total that does not exclude them. The spendable totals answer "how
 /// much have I got left to spend?", where a holiday fund is deliberately not
 /// available. This answers "how much of my money is already in an envelope?",
@@ -75,13 +84,27 @@ import '../../../domain/value_objects/money.dart';
 /// would tell the cycle sweep there was nothing to bank. Callers must show
 /// nothing, or say the figure is unknown; never fall back to zero.
 ///
-/// [activeAccounts] is expected to be the accounts already filtered to active
-/// ones. An account the user has switched off is not money they are budgeting
-/// with, matching every other budget figure on Home, but that filtering belongs
-/// to whoever fetches the accounts.
+/// ## What both lists must already be filtered to
+///
+/// Neither list is filtered here, so a caller that hands in the wrong rows gets
+/// a wrong answer silently. Both preconditions are on the caller.
+///
+/// [activeAccounts] must be the accounts already filtered to active ones -
+/// `AccountRepository.getActive`, which is what `activeAccountsProvider` calls.
+/// An account the user has switched off is not money they are budgeting with,
+/// matching every other budget figure on Home.
+///
+/// [activeEnvelopes] must be the current period's envelopes already filtered to
+/// unarchived ones - `EnvelopeRepository.getActiveByBudgetPeriod`, which is what
+/// `currentEnvelopesProvider` calls. Note that
+/// `EnvelopeRepository.getByBudgetPeriod` is *not* the same list: it applies no
+/// archive filter, and a caller that reaches for it because it already has that
+/// list in scope would subtract archived envelopes, making the pool smaller than
+/// Home has ever shown it - silently, and only for the users who archive
+/// envelopes.
 Money? deriveUnallocatedMoney({
   required List<Account> activeAccounts,
-  required List<Envelope> envelopes,
+  required List<Envelope> activeEnvelopes,
 }) {
   if (activeAccounts.isEmpty) return null;
 
@@ -90,7 +113,7 @@ Money? deriveUnallocatedMoney({
     if (account.currency != Currency.egp) continue;
     minorUnits += account.currentBalance.minorUnits;
   }
-  for (final envelope in envelopes) {
+  for (final envelope in activeEnvelopes) {
     minorUnits -= envelope.availableAmount.minorUnits;
   }
   return Money.egp(minorUnits);

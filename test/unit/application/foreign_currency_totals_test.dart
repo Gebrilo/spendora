@@ -23,7 +23,7 @@ import 'package:spendora/domain/value_objects/money.dart';
 ///
 /// The rule these pin: **a figure is derived only from the transactions already
 /// in its own currency.** The app holds no exchange rate - see
-/// `totalAccountBalanceProvider`, which skips foreign-currency accounts for the
+/// `deriveUnallocatedMoney`, which skips foreign-currency accounts for the
 /// same reason - so converting is not available, and guessing is worse than
 /// abstaining. An excluded charge is corrected the moment the bank quotes a
 /// balance that accounts for it.

@@ -395,7 +395,7 @@ class _BudgetSummaryCard extends StatelessWidget {
   /// promise more than the accounts hold, and `Money.format` carries the minus.
   ///
   /// Null leaves the figure off the card entirely: see
-  /// `totalAccountBalanceProvider` on why that is not zero.
+  /// `deriveUnallocatedMoney` on why that is not zero.
   final Money? unallocated;
 
   const _BudgetSummaryCard({

@@ -149,7 +149,7 @@ void main() {
       expect(find.byKey(homeAccountPageIndicatorKey), findsNothing);
       // And says nothing at all about what is left to budget. With no account
       // there is no evidence of what the user holds, and a figure of zero would
-      // be a claim rather than a blank - see `totalAccountBalanceProvider`.
+      // be a claim rather than a blank - see `deriveUnallocatedMoney`.
       expect(find.byKey(homeUnallocatedKey), findsNothing);
       expect(find.text('Left to budget'), findsNothing);
     });

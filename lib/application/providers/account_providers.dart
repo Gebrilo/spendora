@@ -1,9 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/account.dart';
-import '../../domain/enums/currency.dart';
 import '../../domain/value_objects/entity_id.dart';
-import '../../domain/value_objects/money.dart';
 import 'repository_providers.dart';
 
 /// Provider for all accounts.
@@ -42,51 +40,6 @@ final activeAccountsProvider = FutureProvider<List<Account>>((ref) async {
 final defaultAccountProvider = FutureProvider<Account?>((ref) async {
   final accounts = await ref.watch(activeAccountsProvider.future);
   return accounts.isEmpty ? null : accounts.first;
-});
-
-/// Every piastre the user actually holds: the sum of the active accounts'
-/// balances, or null when there is no account to answer with.
-///
-/// This is the money side of the budget, as against the envelope side that
-/// `totalAllocatedProvider` and friends report. `unallocatedMoneyProvider`
-/// subtracts one from the other to answer "is there anything left to put in a
-/// new envelope?".
-///
-/// ## Null is "not known", and is not the same as zero
-///
-/// The onboarding bank step is skippable and the accounts screen starts empty,
-/// so "no accounts" is an ordinary state. A user in it holds an amount this app
-/// has no way to find out - and reporting that as a balance of zero would let
-/// every budget figure derived from it state, wrongly and confidently, that
-/// they have nothing. Callers must decide what to show for null; they must not
-/// coalesce it to zero.
-///
-/// Null also covers the frame before the accounts have loaded, which is the same
-/// answer for the same reason.
-///
-/// ## Inactive and foreign-currency accounts
-///
-/// Inactive accounts are left out, matching every other budget figure on Home:
-/// an account the user has switched off is not money they are budgeting with.
-///
-/// Only accounts in [Currency.egp] are counted, and a foreign-currency account
-/// is skipped rather than converted or added. `Money`'s operators throw on
-/// mismatched currencies, so summing blind would crash the Home screen the
-/// moment somebody added a USD account; and there is no exchange rate anywhere
-/// in this app to convert one with. Every envelope figure is EGP by
-/// construction (`Money.zeroEgp` throughout `budget_providers.dart`), so EGP is
-/// the currency the two sides can be compared in. A multi-currency budget needs
-/// rates and a chosen display currency, and is not in scope here.
-final totalAccountBalanceProvider = Provider<Money?>((ref) {
-  final accounts = ref.watch(activeAccountsProvider).valueOrNull;
-  if (accounts == null || accounts.isEmpty) return null;
-
-  var minorUnits = 0;
-  for (final account in accounts) {
-    if (account.currency != Currency.egp) continue;
-    minorUnits += account.currentBalance.minorUnits;
-  }
-  return Money.egp(minorUnits);
 });
 
 /// Provider for the cash account.

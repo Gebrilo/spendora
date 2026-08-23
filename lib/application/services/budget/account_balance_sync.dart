@@ -135,7 +135,7 @@ class AccountBalanceSync {
 ///   left.
 /// * A row in a currency other than the account's is excluded entirely, and so
 ///   is a balance it quotes. There is no exchange rate in this app - see
-///   `totalAccountBalanceProvider` - so a USD 60.00 charge on an EGP account
+///   `deriveUnallocatedMoney` - so a USD 60.00 charge on an EGP account
 ///   can be neither converted nor added, and adding its minor units regardless
 ///   moved the balance by E£ 60.00. Excluding it understates the balance until
 ///   the bank quotes one that accounts for it, which the anchor rule above then

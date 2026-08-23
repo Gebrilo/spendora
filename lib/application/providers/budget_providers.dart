@@ -117,41 +117,34 @@ final totalSavedProvider = Provider<Money>((ref) {
       Money.zeroEgp;
 });
 
-/// Money held in the envelopes: every envelope's balance, savings included.
-///
-/// The one budget total that does *not* exclude savings, and the reason
-/// [_sumOverSpending] is not used for it. The three totals above answer "how
-/// much have I got left to spend?", where a holiday fund is deliberately not
-/// available. This one answers "how much of my money is already in an
-/// envelope?", and money put aside for a holiday is emphatically in one. Leaving
-/// savings out here would report the whole of every savings pot as unallocated
-/// and invite the user to budget it a second time.
-final totalEnvelopeBalanceProvider = Provider<Money>((ref) {
-  final envelopes = ref.watch(currentEnvelopesProvider).valueOrNull;
-  if (envelopes == null || envelopes.isEmpty) return Money.zeroEgp;
-
-  var minorUnits = 0;
-  for (final envelope in envelopes) {
-    minorUnits += envelope.availableAmount.minorUnits;
-  }
-  return Money.egp(minorUnits);
-});
-
 /// Money the user holds that no envelope has claimed yet, or null when there
 /// is no account to work it out from - Home's *Left to budget*.
 ///
 /// Thin on purpose. The arithmetic and the whole of the reasoning behind it -
 /// why it is `accounts - envelopes`, why savings count as allocated, why
 /// foreign currency is skipped, and why an empty answer is null rather than
-/// zero - live on [deriveUnallocatedMoney], because `BudgetCycleService` banks
-/// the same figure at the end of a cycle and cannot reach a provider.
+/// zero - live on [deriveUnallocatedMoney], which is where both callers get it
+/// from: `BudgetCycleService` is a plain class with no `Ref`, so it will bank
+/// the same figure at the end of a cycle without going through this provider.
 ///
-/// A loading frame answers null on the accounts side and "no envelopes" on the
-/// other, which is the same answer the empty case gives and for the same
-/// reason: not known is not nothing.
+/// ## What the two loading frames answer
+///
+/// They are not treated alike, and the asymmetry is inherited unchanged from
+/// the two totals this replaced.
+///
+/// Accounts still loading answer null, the same as no accounts at all, for the
+/// same reason: not known is not nothing.
+///
+/// Envelopes still loading are treated as *no envelopes*, so nothing is
+/// subtracted and the whole account balance is briefly reported as spare. For
+/// one frame the pool is overstated. That is the behaviour of the envelope
+/// total this replaced, carried over deliberately rather than fixed inside a
+/// refactor - but it is a real overstatement, and not an application of the
+/// rule above.
 final unallocatedMoneyProvider = Provider<Money?>((ref) {
   return deriveUnallocatedMoney(
     activeAccounts: ref.watch(activeAccountsProvider).valueOrNull ?? const [],
-    envelopes: ref.watch(currentEnvelopesProvider).valueOrNull ?? const [],
+    activeEnvelopes:
+        ref.watch(currentEnvelopesProvider).valueOrNull ?? const [],
   );
 });

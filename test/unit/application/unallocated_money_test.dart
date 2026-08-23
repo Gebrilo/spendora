@@ -30,19 +30,37 @@ import 'package:spendora/domain/value_objects/money.dart';
 /// `BudgetCycleService` will bank at the end of a cycle without a widget tree
 /// anywhere near it. [unallocatedMoneyProvider] is the same figure fed from the
 /// two async providers Home reads, and its tests exist to prove the wiring -
-/// which accounts are handed in, and what a loading frame answers.
+/// that the right two lists are handed in, and that the answer survives the
+/// trip through them.
+///
+/// **Also not proven: what a loading frame answers.** Every provider test here
+/// awaits both futures first, so all of them read a settled container. The
+/// provider's own doc records the asymmetry - accounts still loading answer
+/// null, envelopes still loading are counted as none and briefly overstate the
+/// pool - and nothing below pins either half.
 final _now = DateTime(2026, 8, 26);
 
+/// [balanceMinor] is the balance the account holds *now*.
+///
+/// The opening balance defaults to zero rather than to [balanceMinor], so the
+/// two are never accidentally interchangeable. The pool must be computed from
+/// `currentBalance`: the whole of `AccountBalanceSync` exists to move that
+/// figure away from the opening balance as transactions arrive, and
+/// `deriveAccountBalance` falls back to `openingBalance` only when no bank
+/// message has ever quoted one. A pool computed from opening balances would
+/// ignore every transaction the user had ever made, and with the two fixtures
+/// equal no test here would notice.
 Account _account(String id, int balanceMinor, {
   Currency currency = Currency.egp,
   bool isActive = true,
+  int openingMinor = 0,
 }) {
   return Account(
     id: AccountId(id),
     name: id,
     type: AccountType.bank,
     currentBalance: Money.fromMinor(balanceMinor, currency),
-    openingBalance: Money.fromMinor(balanceMinor, currency),
+    openingBalance: Money.fromMinor(openingMinor, currency),
     currency: currency,
     isActive: isActive,
     createdAt: _now,
@@ -106,7 +124,7 @@ void main() {
       // difference between "nothing" and "no evidence" is the difference
       // between moving no money and moving money nobody can account for.
       expect(
-        deriveUnallocatedMoney(activeAccounts: const [], envelopes: const []),
+        deriveUnallocatedMoney(activeAccounts: const [], activeEnvelopes: const []),
         isNull,
       );
     });
@@ -117,7 +135,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 2000000)],
-          envelopes: const [],
+          activeEnvelopes: const [],
         ),
         Money.egp(2000000),
       );
@@ -130,7 +148,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 2000000)],
-          envelopes: [
+          activeEnvelopes: [
             _envelope(
               'holiday',
               allocatedMinor: 500000,
@@ -153,7 +171,7 @@ void main() {
             _account('cib', 2000000),
             _account('usd', 10000, currency: Currency.usd),
           ],
-          envelopes: const [],
+          activeEnvelopes: const [],
         ),
         Money.egp(2000000),
       );
@@ -166,7 +184,7 @@ void main() {
       expect(
         deriveUnallocatedMoney(
           activeAccounts: [_account('cib', 1000000)],
-          envelopes: [_envelope('fuel', allocatedMinor: 1500000)],
+          activeEnvelopes: [_envelope('fuel', allocatedMinor: 1500000)],
         ),
         Money.egp(-500000),
       );
