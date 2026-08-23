@@ -292,11 +292,29 @@ git commit -m "Carry the scan window into the schema"
 
 ---
 
-## Task 3: The repository round-trip
+## Task 3: The repository round-trip, against a real database
+
+> **Rewritten mid-execution.** The original Task 3 told the implementer to write a round-trip test *and* not to make `_fromRow` public. Both are impossible together, and measurement showed why: `preferences_actions_test.dart` uses a fake repository and never touches `_toRow`/`_fromRow`, so **the column mapping for all 17 preference columns is untested anywhere**, and both methods are private. Two reviewers independently said the round-trip is the only thing that would notice a dropped column.
+>
+> The user chose to resolve it by adding **`sqflite_common_ffi`** — an in-memory SQLite that runs the real SQL. This has been named as the right fix in three separate design records (`2026-08-22-budget-cycle-and-sweep.md` item 4, the reconciliation note in the parsing plan, and the header of `migrations.dart` itself) and deferred each time. It is being paid down here.
+>
+> The user also chose to fix, in this task, a pre-existing bug the Task 2 implementer spotted: **`deleteAllData` does not reset `sweep_target_envelope_id`**, so a nominated sweep target survives "Erase All Data". Confirmed by grep — the v5 column is absent from that `UPDATE`. Same silent-omission class the five-places rule exists to prevent.
 
 **Files:**
-- Modify: `lib/data/repositories/user_preferences_repository_impl.dart`
-- Test: `test/unit/application/preferences_actions_test.dart`
+- Modify: `pubspec.yaml` — add `sqflite_common_ffi` to `dev_dependencies`
+- Modify: `lib/data/repositories/user_preferences_repository_impl.dart` — `_toRow` and `_fromRow`
+- Modify: `lib/data/datasources/database_provider.dart` — the `deleteAllData` `UPDATE`
+- Create: `test/unit/data/user_preferences_round_trip_test.dart`
+
+**The obstacle to solve first.** `DatabaseProvider` opens through SQLCipher, which has no `sqflite_common_ffi` build — that is precisely why `migrations.dart` exists as plain testable SQL, and its library comment says so. So the test cannot call `DatabaseProvider.database`. It must stand up its own in-memory database, create the `user_preferences` table, and drive `UserPreferencesRepositoryImpl` against it. Whether that needs a seam in the repository (a injectable `Database`) is the implementer's call to investigate and propose — **do not widen the repository's API without saying why**.
+
+**What the round-trip must prove**, at minimum:
+- a non-default `scanLookbackDays` survives `update()` then `get()` — the test both reviewers said nothing else would notice
+- the same for at least two other columns, so the harness is demonstrably general and not a one-field special case
+- a row written before v7 (column absent, then added by `migrationStatements`) reads back as 90
+- `deleteAllData` resets `scan_lookback_days` **and** `sweep_target_envelope_id`
+
+**On the `deleteAllData` fix:** add `sweep_target_envelope_id = NULL,` to the `UPDATE`. NULL, not a string — the column is nullable precisely so "no target chosen" is representable, and that is the correct post-erase state.
 
 **Step 1: Write the failing tests**
 
