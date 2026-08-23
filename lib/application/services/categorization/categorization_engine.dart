@@ -38,9 +38,6 @@ class CategorizationResult {
 
   /// Whether this is a high-confidence match.
   bool get isHighConfidence => confidence >= 0.90;
-
-  /// Whether this needs user review.
-  bool get needsReview => confidence < 0.90 || envelopeId == null;
 }
 
 /// Source of a categorization decision.

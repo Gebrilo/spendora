@@ -77,7 +77,13 @@ class MessageIngestionService {
   /// saving a transaction, never a reason to fail one.
   final Future<void> Function(ParsedTransaction parsed)? onSalaryDetected;
 
-  /// Minimum confidence required for auto-confirmation.
+  /// Minimum confidence required to auto-confirm on the strength of
+  /// categorization alone.
+  ///
+  /// Not the only thing that confirms: [_determineStatus] confirms income
+  /// outright, whatever this says. Cross-referenced from
+  /// `CategorizationEngine._defaultRuleConfidence`, which sits deliberately
+  /// under it, so keep the two readings in step.
   static const autoConfirmThreshold = 0.90;
 
   MessageIngestionService({
@@ -134,8 +140,7 @@ class MessageIngestionService {
       currentPeriod.id,
     );
 
-    // Step 4: Determine status from confidence, and from type - income needs
-    // no envelope, so it is never a review item.
+    // Step 4: Determine status
     final status = _determineStatus(categorization.confidence, parsed.type);
 
     // Step 5: Create and store the transaction
@@ -294,18 +299,42 @@ class MessageIngestionService {
 
   /// Determines transaction status from categorization confidence and type.
   ///
-  /// Income is confirmed regardless of confidence. A salary message carries no
-  /// merchant, so `categorize('')` falls through user rules, learned rules,
-  /// built-in rules, the shipped table and the heuristic to a low confidence -
-  /// and income is not meant to have an envelope, so there is nothing the user
-  /// could do to clear the flag. Left as it was, the review queue gained one
-  /// permanent entry every month.
+  /// Income is confirmed regardless of confidence. `CibMessageParser`
+  /// hardcodes `merchantRaw: 'Salary'`, so the engine is called with a real
+  /// name rather than an empty one - and `categorize('Salary')` still matches
+  /// nothing at any of its five levels (user rules, learned rules, built-in
+  /// rules, the shipped merchant table, the heuristic) and falls through to
+  /// confidence 0.0 with no envelope. There is no envelope a salary *should*
+  /// match, so that is the right answer from the engine and the wrong one to
+  /// act on here.
   ///
-  /// Scoped to [TransactionType.income] alone, deliberately, and not to every
-  /// inflow. A refund *does* want an envelope - `EnvelopeSpendSync` subtracts
-  /// it to give that budget back - so an uncategorised refund is correctly
-  /// flagged. Transfers and ATM withdrawals are their own question: what
-  /// review means for the cash side of a withdrawal has not been decided.
+  /// And the flag could not be cleared. The review inbox offers exactly two
+  /// actions, "Categorize" and "Ignore"; for income both are wrong, and the
+  /// second is actively harmful - `deriveAccountBalance` skips ignored rows,
+  /// so ignoring a salary to silence it silently drops it out of the account
+  /// balance. Left as it was, the review queue gained one permanent entry
+  /// every month that the user was invited to clear destructively.
+  ///
+  /// This also settles a disagreement between the two income paths:
+  /// `TransactionActions.addIncome` has always hardcoded
+  /// [TransactionStatus.confirmed], so SMS was the only income path producing
+  /// review items at all.
+  ///
+  /// Money arriving as an incoming transfer is confirmed too, and by the same
+  /// rule rather than by accident: `CibMessageParser._parseIncomingTransfer`
+  /// also returns [TransactionType.income]. That was put to the user and
+  /// decided, not inherited - it raises the bank balance, needs no envelope,
+  /// and flows to savings while unallocated, exactly as a salary does. One
+  /// rule for all money arriving.
+  ///
+  /// Not every inflow, though. A refund *does* want an envelope -
+  /// `EnvelopeSpendSync` subtracts it to give that budget back - so an
+  /// uncategorised refund is correctly flagged, and [TransactionType.refund]
+  /// is deliberately not matched here even though its direction is inflow.
+  /// ATM withdrawals and *outgoing* transfers keep their own types and are
+  /// untouched: what review means for the cash side of a withdrawal has not
+  /// been decided, and deciding it by widening this predicate would be
+  /// deciding it by accident.
   TransactionStatus _determineStatus(double confidence, TransactionType type) {
     if (type == TransactionType.income) return TransactionStatus.confirmed;
     if (confidence >= autoConfirmThreshold) return TransactionStatus.confirmed;

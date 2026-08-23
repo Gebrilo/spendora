@@ -143,6 +143,11 @@ void main() {
   // *immediately after* salary, so this is the neighbour salary must not be
   // confused with - unlike a purchase, which classify() resolves first and so
   // never reaches the salary check at all.
+  //
+  // Its *type*, though, is TransactionType.income, same as a salary:
+  // `_parseIncomingTransfer` returns income and only outgoing transfers keep
+  // TransactionType.transfer. So it is also the fixture that pins how the
+  // review-status group treats money arriving from another person.
   final plainCreditSms = cibSms(
     'CIB: EGP 5,000.00 has been credited to your account. '
     'Balance: EGP 12,000.00',
@@ -518,12 +523,31 @@ void main() {
     });
   });
 
+  /// Which imported rows land in the review queue, and which do not.
+  ///
+  /// **What these tests prove:** that money arriving - a salary, or a transfer
+  /// from another person, both of which `CibMessageParser` types as
+  /// [TransactionType.income] - is confirmed however little the categorization
+  /// engine could make of it; that a refund is *not*, despite also being an
+  /// inflow, because it does want an envelope; that an uncategorised purchase
+  /// is not; and that [MessageIngestionService.autoConfirmThreshold] is
+  /// inclusive at its boundary.
+  ///
+  /// **What they do not prove:** anything about ATM withdrawals or *outgoing*
+  /// transfers, which keep their own transaction types and are deliberately
+  /// untouched here - what review means for the cash side of a withdrawal has
+  /// not been decided. Nor what the review queue then *does* with a row: the
+  /// inbox's two actions live in `review_inbox_screen.dart`, and the fact that
+  /// Ignoring income would drop it out of the derived account balance is
+  /// `account_balance_sync_test.dart`'s to hold, not this file's.
   group('MessageIngestionService review status', () {
     test('a salary is stored confirmed, not queued for review', () async {
-      // A salary message carries no merchant, so categorize('') falls through
-      // every rule to a low confidence and the row was stored needsReview -
-      // and there is no envelope it could be filed under to clear it. The
-      // review queue gained one permanent entry per month, forever.
+      // Not because the merchant is missing - the parser hardcodes 'Salary' -
+      // but because `categorize('Salary')` matches nothing at any of the five
+      // levels and falls through to confidence 0.0 with no envelope. There is
+      // no envelope a salary *should* match, so the row was stored needsReview
+      // with no honest way to clear it, and the review queue gained one
+      // permanent entry per month, forever.
       await buildService().processMessage(salarySms);
 
       final created = stored.values.single;
@@ -543,6 +567,42 @@ void main() {
     });
 
     test('an uncategorised purchase still needs review', () async {
+      await buildService().processMessage(carrefourSms);
+
+      expect(stored.values.single.status, TransactionStatus.needsReview);
+    });
+
+    // Decided rather than inherited: money from another person raises the bank
+    // balance, needs no envelope and flows to savings while unallocated,
+    // exactly as a salary does, so it is confirmed by the same rule. Worth an
+    // assertion of its own because it reaches that rule via a *classification*
+    // this file already had a fixture for and never checked the status of -
+    // `_parseIncomingTransfer` types it income, and only outgoing transfers
+    // keep TransactionType.transfer.
+    test('an incoming transfer is confirmed like a salary', () async {
+      await buildService().processMessage(plainCreditSms);
+
+      final created = stored.values.single;
+      expect(created.transactionType, TransactionType.income);
+      expect(created.status, TransactionStatus.confirmed);
+    });
+
+    // The threshold is inclusive, and nothing fed it its own value before, so
+    // `>=` could have been mutated to `>` with every test still green.
+    // `CategorizationEngine._defaultRuleConfidence` is 0.85 precisely because
+    // it must sit *under* this line, which only means anything if the line
+    // itself is pinned.
+    test('confidence exactly at the threshold confirms', () async {
+      defaultConfidence = MessageIngestionService.autoConfirmThreshold;
+
+      await buildService().processMessage(carrefourSms);
+
+      expect(stored.values.single.status, TransactionStatus.confirmed);
+    });
+
+    test('confidence a hair under the threshold does not', () async {
+      defaultConfidence = MessageIngestionService.autoConfirmThreshold - 0.01;
+
       await buildService().processMessage(carrefourSms);
 
       expect(stored.values.single.status, TransactionStatus.needsReview);
