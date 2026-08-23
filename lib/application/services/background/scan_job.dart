@@ -53,9 +53,14 @@ import '../notifications/app_notification.dart';
 ///
 /// [reader] and [ingestion] arrive as parameters rather than being resolved
 /// from a provider so that a test can pass mocks; see the note on the library
-/// above. [config] arrives the same way, and for the further reason given on
-/// the parameter itself: the window is the user's to choose, so this function
-/// must not be able to fall back to a built-in one.
+/// above.
+///
+/// [config] is the window and cap this sweep reads with, built from the user's
+/// preferences by `runBackgroundSweep`. It is required rather than defaulted,
+/// which is the whole point of this parameter existing: this call site used to
+/// take `SmsScanConfig`'s const default of 90 days, so a default here is
+/// exactly the shape in which a changed setting silently fails to reach the
+/// background sweep. Being required, it cannot rot into one.
 ///
 /// [notifyNeedsReview] is the user's notification preference for this
 /// category. [genericContent] is the `genericNotifications` privacy
@@ -64,12 +69,6 @@ import '../notifications/app_notification.dart';
 Future<AppNotification?> runScanJob({
   required SmsInboxReader reader,
   required MessageIngestionService ingestion,
-
-  /// The window and cap this sweep reads with, built from the user's
-  /// preferences by [runBackgroundSweep]. Required rather than defaulted: this
-  /// call site took `SmsScanConfig`'s const default 90 days, so a defaulted
-  /// parameter here is exactly how a changed setting would silently fail to
-  /// reach the background sweep.
   required SmsScanConfig config,
   required bool notifyNeedsReview,
   required bool genericContent,

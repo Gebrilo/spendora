@@ -41,14 +41,45 @@ void main() {
   late _MockSmsInboxReader reader;
   late _MockMessageIngestionService ingestion;
 
+  /// The one call `runScanJob` makes on the pipeline.
+  ///
+  /// Named once so the stubs and verifications below do not each restate the
+  /// matcher. `config` has to be named in it - mocktail matches on named
+  /// arguments, and the call now passes one - but almost none of these tests
+  /// care what the config was; they are about what the notification says.
+  Future<SmsScanResult> scanCall() =>
+      ingestion.scanSmsInbox(any(), config: any(named: 'config'));
+
+  /// Makes the next sweep return a scan with [needsReview] new review items.
+  void stubScan({int needsReview = 0}) =>
+      when(scanCall).thenAnswer((_) async => _scanResult(
+            needsReview: needsReview,
+          ));
+
+  /// Runs the job over the two mocks, defaulting everything a test is not
+  /// making a point about.
+  Future<AppNotification?> job({
+    SmsScanConfig config = const SmsScanConfig(),
+    bool notifyNeedsReview = true,
+    bool genericContent = false,
+    int backlogCount = 0,
+  }) =>
+      runScanJob(
+        reader: reader,
+        ingestion: ingestion,
+        config: config,
+        notifyNeedsReview: notifyNeedsReview,
+        genericContent: genericContent,
+        backlogCount: backlogCount,
+      );
+
   setUp(() {
     reader = _MockSmsInboxReader();
     ingestion = _MockMessageIngestionService();
     // Unstubbed members of a mock throw rather than returning a zero value, so
     // the happy path is stubbed here and overridden per test.
     when(() => reader.isEnabled).thenAnswer((_) async => true);
-    when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-        .thenAnswer((_) async => _scanResult());
+    stubScan();
   });
 
   group('runScanJob', () {
@@ -56,18 +87,13 @@ void main() {
         () async {
       // The background sweep was the one call site taking SmsScanConfig's const
       // default, so it was the one a changed setting would silently not reach.
-      await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
+      await job(
         config: SmsScanConfig.fromPreferences(
           UserPreferences(
             scanLookbackDays: 30,
             updatedAt: DateTime(2026, 8, 23),
           ),
         ),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 0,
       );
 
       final SmsScanConfig used = verify(
@@ -81,48 +107,26 @@ void main() {
     });
 
     test('returns null when the sweep found nothing needing review', () async {
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 0,
-      );
+      final alert = await job();
 
       expect(alert, isNull);
-      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
+      verify(scanCall).called(1);
     });
 
     test('a sweep that found nothing stays silent even with a backlog',
         () async {
       // The delta is the trigger: a standing queue must not be re-announced
       // every hour when the sweep added nothing to it.
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 13,
-      );
+      final alert = await job(backlogCount: 13);
 
       expect(alert, isNull);
     });
 
     test('three new review items produce exactly one review-channel alert',
         () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-          .thenAnswer((_) async => _scanResult(needsReview: 3));
+      stubScan(needsReview: 3);
 
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 3,
-      );
+      final alert = await job(backlogCount: 3);
 
       expect(alert, isNotNull);
       expect(alert!.channel, NotificationChannelId.review);
@@ -136,17 +140,9 @@ void main() {
         () async {
       // The return type enforces this - there is nowhere to put a second
       // alert - but the count belongs in the body, so assert it lands there.
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-          .thenAnswer((_) async => _scanResult(needsReview: 30));
+      stubScan(needsReview: 30);
 
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 30,
-      );
+      final alert = await job(backlogCount: 30);
 
       expect(alert, isNotNull);
       expect(alert!.id, needsReviewNotificationId);
@@ -154,72 +150,40 @@ void main() {
     });
 
     test('one new review item reads in the singular', () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-          .thenAnswer((_) async => _scanResult(needsReview: 1));
+      stubScan(needsReview: 1);
 
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 1,
-      );
+      final alert = await job(backlogCount: 1);
 
       expect(alert!.body, contains('1 transaction'));
       expect(alert.body, isNot(contains('1 transactions')));
     });
 
     test('three new review items read in the plural', () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-          .thenAnswer((_) async => _scanResult(needsReview: 3));
+      stubScan(needsReview: 3);
 
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: true,
-        genericContent: false,
-        backlogCount: 3,
-      );
+      final alert = await job(backlogCount: 3);
 
       expect(alert!.body, contains('3 transactions'));
     });
 
     test('notifyNeedsReview: false stays silent but still sweeps the inbox',
         () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-          .thenAnswer((_) async => _scanResult(needsReview: 4));
+      stubScan(needsReview: 4);
 
-      final alert = await runScanJob(
-        reader: reader,
-        ingestion: ingestion,
-        config: const SmsScanConfig(),
-        notifyNeedsReview: false,
-        genericContent: false,
-        backlogCount: 4,
-      );
+      final alert = await job(notifyNeedsReview: false, backlogCount: 4);
 
       expect(alert, isNull);
       // The point of the test: ingesting the transactions is valuable whether
       // or not the user wants to be told about them.
-      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
+      verify(scanCall).called(1);
     });
 
     group('backlog versus delta', () {
       test('a delta of 1 against a backlog of 13 conveys both numbers',
           () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 1));
+        stubScan(needsReview: 1);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: false,
-          backlogCount: 13,
-        );
+        final alert = await job(backlogCount: 13);
 
         expect(alert, isNotNull);
         expect(alert!.body, contains('1'));
@@ -228,17 +192,9 @@ void main() {
 
       test('the same delta and backlog is stated once, not as "3 of 3"',
           () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 3));
+        stubScan(needsReview: 3);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: false,
-          backlogCount: 3,
-        );
+        final alert = await job(backlogCount: 3);
 
         final numbers = RegExp(r'\d+')
             .allMatches(alert!.body)
@@ -250,17 +206,9 @@ void main() {
       test('a backlog below the delta cannot claim fewer than just arrived',
           () async {
         // A stale backlog read must never produce "5 new, 2 waiting in total".
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 5));
+        stubScan(needsReview: 5);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: false,
-          backlogCount: 2,
-        );
+        final alert = await job(backlogCount: 2);
 
         expect(alert!.body, isNot(contains('2')));
         expect(alert.body, contains('5'));
@@ -269,17 +217,9 @@ void main() {
 
     group('genericContent', () {
       test('names no amount, no currency and no merchant', () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 1));
+        stubScan(needsReview: 1);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: true,
-          backlogCount: 13,
-        );
+        final alert = await job(genericContent: true, backlogCount: 13);
 
         expect(alert, isNotNull);
         final text = '${alert!.title} ${alert.body}';
@@ -305,17 +245,9 @@ void main() {
       });
 
       test('a generic body still distinguishes singular from plural', () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 1));
+        stubScan(needsReview: 1);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: true,
-          backlogCount: 1,
-        );
+        final alert = await job(genericContent: true, backlogCount: 1);
 
         expect(alert!.body, contains('1 transaction'));
         expect(alert.body, isNot(contains('1 transactions')));
@@ -323,25 +255,10 @@ void main() {
 
       test('generic and detailed differ, and share id, channel and deep link',
           () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenAnswer((_) async => _scanResult(needsReview: 2));
+        stubScan(needsReview: 2);
 
-        final generic = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: true,
-          backlogCount: 7,
-        );
-        final detailed = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: false,
-          backlogCount: 7,
-        );
+        final generic = await job(genericContent: true, backlogCount: 7);
+        final detailed = await job(backlogCount: 7);
 
         expect(generic!.body, isNot(detailed!.body));
         expect(generic.id, detailed.id);
@@ -353,18 +270,10 @@ void main() {
     group('failure and permission paths', () {
       test('an SmsReadException from the sweep returns null without throwing',
           () async {
-        when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
-            .thenThrow(const SmsReadException('permission revoked'));
+        when(scanCall).thenThrow(const SmsReadException('permission revoked'));
 
         await expectLater(
-          runScanJob(
-            reader: reader,
-            ingestion: ingestion,
-            config: const SmsScanConfig(),
-            notifyNeedsReview: true,
-            genericContent: false,
-            backlogCount: 13,
-          ),
+          job(backlogCount: 13),
           completion(isNull),
         );
       });
@@ -375,33 +284,19 @@ void main() {
             .thenThrow(const SmsReadException('channel failed'));
 
         await expectLater(
-          runScanJob(
-            reader: reader,
-            ingestion: ingestion,
-            config: const SmsScanConfig(),
-            notifyNeedsReview: true,
-            genericContent: false,
-            backlogCount: 13,
-          ),
+          job(backlogCount: 13),
           completion(isNull),
         );
-        verifyNever(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')));
+        verifyNever(scanCall);
       });
 
       test('reading not enabled returns null and attempts no sweep', () async {
         when(() => reader.isEnabled).thenAnswer((_) async => false);
 
-        final alert = await runScanJob(
-          reader: reader,
-          ingestion: ingestion,
-          config: const SmsScanConfig(),
-          notifyNeedsReview: true,
-          genericContent: false,
-          backlogCount: 13,
-        );
+        final alert = await job(backlogCount: 13);
 
         expect(alert, isNull);
-        verifyNever(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')));
+        verifyNever(scanCall);
       });
     });
   });

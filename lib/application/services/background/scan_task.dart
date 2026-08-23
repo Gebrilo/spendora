@@ -410,19 +410,20 @@ Future<bool> runBackgroundSweep({
 /// and not the number of messages read. Every sweep re-reads the same window —
 /// whatever the user set, 90 days by default, via
 /// [SmsScanConfig.fromPreferences] — and discards almost all of it at the
-/// duplicate check, so "how many messages did we look at" is large and roughly
-/// constant, and a rule built on it would suppress envelope alerts forever.
-/// Widening the setting only makes that figure larger, which is the other
-/// reason the rule cannot be built on it. `processed` is the delta: on a settled install an hour of
-/// spending is nought to two transactions, so three is a generous ceiling for
-/// "keeping up".
+/// duplicate check, so "how many messages did we look at" is large and, for
+/// any one user, roughly constant — and larger still for a wide window. A
+/// rule built on it would suppress envelope alerts forever, and would suppress
+/// them harder the more history the user asked for. `processed` is the delta:
+/// on a settled install an hour of spending is nought to two transactions, so
+/// three is a generous ceiling for "keeping up".
 ///
 /// What it buys: the first sweep after install ingests the whole chosen window
 /// of history — three months by default, up to two years if the user asks for
 /// it — and six envelopes crossing 80% and then 100% along the way is up to
 /// twelve notifications posted at once, from a background isolate, about
-/// spending the user did weeks ago and cannot act on. None of that is news. The same is true
-/// of the smaller catch-up after a phone has been off for a day.
+/// spending the user did weeks ago and cannot act on. None of that is news.
+/// The same is true of the smaller catch-up after a phone has been off for a
+/// day.
 ///
 /// What it costs: a genuine burst — four bank SMS inside one hour, the last of
 /// which pushes Groceries over budget — is not announced until the *next*

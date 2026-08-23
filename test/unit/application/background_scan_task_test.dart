@@ -172,6 +172,14 @@ void main() {
     late List<String> log;
     late DebugPrintCallback originalPrint;
 
+    /// The one call the sweep makes on the pipeline.
+    ///
+    /// Named once so the stubs below do not each restate the matcher:
+    /// mocktail matches on named arguments, so `config` has to appear in it
+    /// even though only one test here is about which config was used.
+    Future<SmsScanResult> scanCall() =>
+        ingestion.scanSmsInbox(any(), config: any(named: 'config'));
+
     /// Runs the sweep with [result] as the observed scan outcome.
     Future<bool> sweep({
       SmsScanResult? result,
@@ -201,7 +209,7 @@ void main() {
       log = <String>[];
 
       when(() => reader.isEnabled).thenAnswer((_) async => true);
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
+      when(scanCall)
           .thenAnswer((_) async => scanResult());
 
       // debugPrint is a mutable global, which is what makes the sweep's only
@@ -217,11 +225,11 @@ void main() {
 
       expect(shown, isEmpty);
       expect(envelopeAlerts, isEmpty);
-      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
+      verify(scanCall).called(1);
     });
 
     test('new review items produce one aggregate alert', () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
+      when(scanCall)
           .thenAnswer((_) async => scanResult(processed: 1, needsReview: 1));
 
       await sweep(result: scanResult(processed: 1, needsReview: 1), backlog: 13);
@@ -263,7 +271,7 @@ void main() {
     });
 
     test('a backfill sweep still announces the review queue', () async {
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
+      when(scanCall)
           .thenAnswer((_) async => scanResult(processed: 137, needsReview: 40));
 
       await sweep(
@@ -280,7 +288,7 @@ void main() {
       // The two preferences are independent: `notifyNeedsReview` silences the
       // aggregate alert only, and the sweep still ingests either way.
       await alerts.add(envelope('env-1'), BudgetAlertLevel.overspent);
-      when(() => ingestion.scanSmsInbox(any(), config: any(named: 'config')))
+      when(scanCall)
           .thenAnswer((_) async => scanResult(processed: 1, needsReview: 1));
 
       await sweep(
@@ -291,7 +299,7 @@ void main() {
 
       expect(shown, isEmpty);
       expect(envelopeAlerts, hasLength(1));
-      verify(() => ingestion.scanSmsInbox(any(), config: any(named: 'config'))).called(1);
+      verify(scanCall).called(1);
     });
 
     test('the sweep scans the window the user chose, not a built-in one',

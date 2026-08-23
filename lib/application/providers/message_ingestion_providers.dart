@@ -141,6 +141,22 @@ class SmsScanNotifier extends StateNotifier<SmsScanState> {
         _ref = ref,
         super(const SmsScanState.idle());
 
+  /// Whether a scan has been claimed, as opposed to whether one is on screen.
+  ///
+  /// [SmsScanState] cannot answer this any more. Reading preferences puts an
+  /// `await` between the guard and the first `scanning` state, so a second
+  /// caller arriving in that gap would see `isScanning` false and start its
+  /// own scan of the same inbox. Two concurrent scans both miss `findByHash`
+  /// for every message and both insert: `source_reference_hash` carries a
+  /// plain index and no UNIQUE constraint, so the result is duplicate rows in
+  /// the user's ledger with nothing to reject them.
+  ///
+  /// Taken synchronously on the line after the guard, and released in a
+  /// `finally`, so the claim is atomic even though the scan is not. The state
+  /// remains the *display* - what the import screen renders - and this is the
+  /// *claim*.
+  bool _scanInFlight = false;
+
   /// Starts scanning SMS inbox for bank messages.
   ///
   /// [config] defaults to null rather than to `const SmsScanConfig()`: the
@@ -148,39 +164,53 @@ class SmsScanNotifier extends StateNotifier<SmsScanState> {
   /// ignore it. Read from preferences when not supplied. Both production
   /// callers - the import screen's button and Home's first-run scan - pass
   /// nothing, so this default *is* the manual scan's window.
+  ///
+  /// Throws whatever reading preferences throws. See the comment on that read.
   Future<void> startScan({SmsScanConfig? config}) async {
-    if (state.isScanning) return;
-
-    // Before the try, and before the scanning state, on purpose. A preferences
-    // read that fails has not scanned anything, and reporting it through
-    // `SmsScanState.error` would present a storage fault as a failed scan and
-    // let the screen offer "retry scan" for something a retry cannot fix.
-    final SmsScanConfig effectiveConfig = config ??
-        SmsScanConfig.fromPreferences(
-          await _ref.read(userPreferencesProvider.future),
-        );
-
-    state = const SmsScanState.scanning(0, 0);
+    if (_scanInFlight) return;
+    _scanInFlight = true;
 
     try {
-      final result = await _ingestionService.scanSmsInbox(
-        _smsReader,
-        config: effectiveConfig,
-        onProgress: (processed, total) {
-          state = SmsScanState.scanning(processed, total);
-        },
-      );
+      // Before the try that maps failures onto `SmsScanState`, and before the
+      // scanning state, on purpose. A preferences read that fails has not
+      // scanned anything, and reporting it through `SmsScanState.error` would
+      // present a storage fault as a failed scan and let the screen offer
+      // "retry scan" for something a retry cannot fix.
+      //
+      // What happens instead: the exception escapes `startScan` uncaught, and
+      // the state stays idle so the button is live again. The import screen
+      // does not await the call, so there it becomes an unhandled async error
+      // and the button simply looks inert; Home awaits it inside `_refresh`,
+      // so there it surfaces through the `RefreshIndicator`.
+      final SmsScanConfig effectiveConfig = config ??
+          SmsScanConfig.fromPreferences(
+            await _ref.read(userPreferencesProvider.future),
+          );
 
-      state = SmsScanState.completed(result);
-    } catch (e) {
-      state = SmsScanState.error(e.toString());
+      state = const SmsScanState.scanning(0, 0);
+
+      try {
+        final result = await _ingestionService.scanSmsInbox(
+          _smsReader,
+          config: effectiveConfig,
+          onProgress: (processed, total) {
+            state = SmsScanState.scanning(processed, total);
+          },
+        );
+
+        state = SmsScanState.completed(result);
+      } catch (e) {
+        state = SmsScanState.error(e.toString());
+      }
+
+      // Outside the try, and after the state is set, on purpose. A scan that
+      // threw part-way through has still ingested everything it got to, so
+      // those rows must be published too; and the state is what the screen is
+      // waiting for, so it should not sit behind a dozen invalidations.
+      refreshPersistedData(_ref.invalidate);
+    } finally {
+      _scanInFlight = false;
     }
-
-    // Outside the try, and after the state is set, on purpose. A scan that
-    // threw part-way through has still ingested everything it got to, so those
-    // rows must be published too; and the state is what the screen is waiting
-    // for, so it should not sit behind a dozen invalidations.
-    refreshPersistedData(_ref.invalidate);
   }
 
   /// Resets the scan state.

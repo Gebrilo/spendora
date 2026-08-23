@@ -17,7 +17,9 @@ class _MockMessageIngestionService extends Mock
 /// The manual-import half of "the scan window is the user's to choose".
 ///
 /// `SmsScanConfig.fromPreferences` is unit-tested in `sms_scan_config_test.dart`
-/// and the background half in `scan_job_test.dart`. Neither proves that the
+/// and the background half in `background_scan_task_test.dart` - the sweep is
+/// where preferences are read, whereas `scan_job_test.dart` is handed a config
+/// and can only prove pass-through. Neither proves that the
 /// button on the import screen reads the preference — `startScan` is reached
 /// from `import_messages_screen.dart` and Home with no argument at all, so its
 /// *default* is the manual scan's window, and a const default there would
@@ -48,24 +50,35 @@ void main() {
   late _MockSmsInboxReader reader;
   late _MockMessageIngestionService ingestion;
 
-  /// A container whose only real collaborators are the two mocks and a stored
-  /// preference of [scanLookbackDays] days.
-  ProviderContainer containerWith({required int scanLookbackDays}) {
+  /// A container whose only real collaborators are the two mocks and whatever
+  /// [preferences] does when the notifier reads it.
+  ProviderContainer containerReading(
+    UserPreferences Function() preferences,
+  ) {
     final ProviderContainer container = ProviderContainer(
       overrides: <Override>[
         smsInboxReaderProvider.overrideWithValue(reader),
         messageIngestionServiceProvider.overrideWithValue(ingestion),
-        userPreferencesProvider.overrideWith(
-          (Ref ref) => UserPreferences(
-            scanLookbackDays: scanLookbackDays,
-            updatedAt: DateTime(2026, 8, 23),
-          ),
-        ),
+        userPreferencesProvider.overrideWith((Ref ref) => preferences()),
       ],
     );
     addTearDown(container.dispose);
     return container;
   }
+
+  /// A container holding a stored preference of [scanLookbackDays] days.
+  ProviderContainer containerWith({required int scanLookbackDays}) =>
+      containerReading(() => UserPreferences(
+            scanLookbackDays: scanLookbackDays,
+            updatedAt: DateTime(2026, 8, 23),
+          ));
+
+  /// Matches any call to the one method `startScan` reaches the pipeline by.
+  Future<SmsScanResult> anyScan() => ingestion.scanSmsInbox(
+        any(),
+        config: any(named: 'config'),
+        onProgress: any(named: 'onProgress'),
+      );
 
   /// The config `startScan` actually handed the ingestion pipeline.
   SmsScanConfig configUsed() => verify(
@@ -106,6 +119,67 @@ void main() {
           );
 
       expect(configUsed().lookbackPeriod, const Duration(days: 730));
+    });
+
+    test('a second scan cannot start while the first is still claiming one',
+        () async {
+      // The guard used to be `state.isScanning`, which was set in the same
+      // synchronous run as the check. Reading preferences put an await between
+      // them, and `_checkDuplicate` is a `findByHash` followed by an insert
+      // with no UNIQUE constraint behind it - so two scans racing over one
+      // inbox both miss every hash and both write.
+      final ProviderContainer container = containerWith(scanLookbackDays: 30);
+      final SmsScanNotifier notifier =
+          container.read(smsScanNotifierProvider.notifier);
+
+      await Future.wait(<Future<void>>[
+        notifier.startScan(),
+        notifier.startScan(),
+      ]);
+
+      verify(anyScan).called(1);
+    });
+
+    test('a preferences failure is not dressed up as a failed scan', () async {
+      // The read sits outside the try that maps failures onto SmsScanState on
+      // purpose: a storage fault has not scanned anything, and an error state
+      // would offer the user a retry that cannot help. Without this test the
+      // paragraph saying so is prose a tidy-up can delete with a green suite.
+      final ProviderContainer container = containerReading(
+        () => throw StateError('preferences unreadable'),
+      );
+      final SmsScanNotifier notifier =
+          container.read(smsScanNotifierProvider.notifier);
+
+      await expectLater(notifier.startScan(), throwsStateError);
+
+      expect(container.read(smsScanNotifierProvider), isA<SmsScanIdle>());
+      verifyNever(anyScan);
+    });
+
+    test('a failed scan claim is released, so the next attempt can run',
+        () async {
+      // The other half of the in-flight flag: taken synchronously, released in
+      // a finally. A flag left set by the throw above would wedge the import
+      // button for the rest of the session.
+      bool fail = true;
+      final ProviderContainer container = containerReading(() {
+        if (fail) throw StateError('preferences unreadable');
+        return UserPreferences(
+          scanLookbackDays: 30,
+          updatedAt: DateTime(2026, 8, 23),
+        );
+      });
+      final SmsScanNotifier notifier =
+          container.read(smsScanNotifierProvider.notifier);
+
+      await expectLater(notifier.startScan(), throwsStateError);
+      fail = false;
+      container.invalidate(userPreferencesProvider);
+
+      await notifier.startScan();
+
+      expect(configUsed().lookbackPeriod, const Duration(days: 30));
     });
 
     test('the stored default still produces the old 90-day scan', () async {
