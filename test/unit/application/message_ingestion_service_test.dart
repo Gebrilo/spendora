@@ -147,6 +147,12 @@ void main() {
     'CIB: EGP 5,000.00 has been credited to your account. '
     'Balance: EGP 12,000.00',
   );
+  // Classifies as refund, and the parser names it 'Refund' - which matches no
+  // envelope rule, so it categorizes at the default low confidence exactly as
+  // a salary does. The pair is what pins the narrowing below.
+  final refundSms = cibSms(
+    'CIB: Refund of EGP 500.00 has been credited to your card',
+  );
 
   setUpAll(() {
     registerFallbackValue(const BudgetPeriodId('fallback-period'));
@@ -303,10 +309,12 @@ void main() {
       expect(result.needsReview, 1);
     });
 
-    // The salary path lands in review like any other low-confidence message -
-    // 'Salary' matches no envelope rule - and the callback fires from inside a
-    // batch, not just from a direct processMessage call.
-    test('counts a salary that needs review and still announces it', () async {
+    // 'Salary' matches no envelope rule, so the salary categorizes at the same
+    // low confidence as the purchase beside it - and is still not counted,
+    // because income is confirmed on type. Only the purchase is a review item.
+    // The callback fires from inside a batch, not just from a direct
+    // processMessage call.
+    test('leaves a salary out of the count and still announces it', () async {
       final detected = <ParsedTransaction>[];
 
       final result = await buildService(
@@ -314,7 +322,7 @@ void main() {
       ).processBatch([salarySms, carrefourSms]);
 
       expect(result.successful, 2);
-      expect(result.needsReview, 2);
+      expect(result.needsReview, 1);
       expect(detected, hasLength(1));
       expect(detected.single.merchantRaw, 'Salary');
     });
@@ -400,11 +408,11 @@ void main() {
       ).processMessage(salarySms);
 
       expect(result, isA<IngestionSuccess>());
-      // 'Salary' matches no envelope rule, so the transaction it creates is
-      // itself a review item. Asserted because it is easy to assume the salary
-      // path is auto-confirmed by virtue of the parser's own 0.95 confidence;
-      // the status comes from categorization confidence, not from the parse.
-      expect((result as IngestionSuccess).needsReview, isTrue);
+      // 'Salary' matches no envelope rule, so categorization is low-confidence
+      // here - and the transaction is still not a review item, because income
+      // is confirmed on type. Not by virtue of the parser's own 0.95 either:
+      // see the review-status group.
+      expect((result as IngestionSuccess).needsReview, isFalse);
       expect(detected, hasLength(1));
       expect(detected.single.merchantRaw, 'Salary');
       expect(detected.single.amount, Money.egp(3500000));
@@ -507,6 +515,37 @@ void main() {
 
       expect(result, isA<IngestionSuccess>());
       expect(stored, hasLength(1));
+    });
+  });
+
+  group('MessageIngestionService review status', () {
+    test('a salary is stored confirmed, not queued for review', () async {
+      // A salary message carries no merchant, so categorize('') falls through
+      // every rule to a low confidence and the row was stored needsReview -
+      // and there is no envelope it could be filed under to clear it. The
+      // review queue gained one permanent entry per month, forever.
+      await buildService().processMessage(salarySms);
+
+      final created = stored.values.single;
+      expect(created.transactionType, TransactionType.income);
+      expect(created.status, TransactionStatus.confirmed);
+    });
+
+    test('a refund with no envelope still needs review', () async {
+      // Scoped to income alone. A refund *does* want an envelope -
+      // EnvelopeSpendSync subtracts it to give that budget back - so an
+      // uncategorised one is correctly flagged.
+      await buildService().processMessage(refundSms);
+
+      final created = stored.values.single;
+      expect(created.transactionType, TransactionType.refund);
+      expect(created.status, TransactionStatus.needsReview);
+    });
+
+    test('an uncategorised purchase still needs review', () async {
+      await buildService().processMessage(carrefourSms);
+
+      expect(stored.values.single.status, TransactionStatus.needsReview);
     });
   });
 

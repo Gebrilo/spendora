@@ -7,6 +7,7 @@ import '../../../domain/entities/raw_financial_message.dart';
 import '../../../domain/entities/transaction.dart';
 import '../../../domain/enums/account_type.dart';
 import '../../../domain/enums/transaction_status.dart';
+import '../../../domain/enums/transaction_type.dart';
 import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/budget_period_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
@@ -79,9 +80,6 @@ class MessageIngestionService {
   /// Minimum confidence required for auto-confirmation.
   static const autoConfirmThreshold = 0.90;
 
-  /// Confidence threshold below which user must confirm.
-  static const needsReviewThreshold = 0.60;
-
   MessageIngestionService({
     required MessageParserRegistry parserRegistry,
     required CategorizationEngine categorizationEngine,
@@ -136,8 +134,9 @@ class MessageIngestionService {
       currentPeriod.id,
     );
 
-    // Step 4: Determine status based on confidence
-    final status = _determineStatus(categorization.confidence);
+    // Step 4: Determine status from confidence, and from type - income needs
+    // no envelope, so it is never a review item.
+    final status = _determineStatus(categorization.confidence, parsed.type);
 
     // Step 5: Create and store the transaction
     final account = await _resolveAccount(parsed);
@@ -293,15 +292,24 @@ class MessageIngestionService {
     return existing?.id.value;
   }
 
-  /// Determines transaction status based on categorization confidence.
-  TransactionStatus _determineStatus(double confidence) {
-    if (confidence >= autoConfirmThreshold) {
-      return TransactionStatus.confirmed;
-    } else if (confidence >= needsReviewThreshold) {
-      return TransactionStatus.needsReview;
-    } else {
-      return TransactionStatus.needsReview;
-    }
+  /// Determines transaction status from categorization confidence and type.
+  ///
+  /// Income is confirmed regardless of confidence. A salary message carries no
+  /// merchant, so `categorize('')` falls through user rules, learned rules,
+  /// built-in rules, the shipped table and the heuristic to a low confidence -
+  /// and income is not meant to have an envelope, so there is nothing the user
+  /// could do to clear the flag. Left as it was, the review queue gained one
+  /// permanent entry every month.
+  ///
+  /// Scoped to [TransactionType.income] alone, deliberately, and not to every
+  /// inflow. A refund *does* want an envelope - `EnvelopeSpendSync` subtracts
+  /// it to give that budget back - so an uncategorised refund is correctly
+  /// flagged. Transfers and ATM withdrawals are their own question: what
+  /// review means for the cash side of a withdrawal has not been decided.
+  TransactionStatus _determineStatus(double confidence, TransactionType type) {
+    if (type == TransactionType.income) return TransactionStatus.confirmed;
+    if (confidence >= autoConfirmThreshold) return TransactionStatus.confirmed;
+    return TransactionStatus.needsReview;
   }
 
   /// Resolves which account an ingested transaction belongs to.
