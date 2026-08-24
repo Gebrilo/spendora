@@ -204,6 +204,11 @@ const cardsTable = '''
 /// protect. Ambiguity is resolved where it arises - resolution refuses to guess
 /// between two matches and flags the message for review - not by forbidding the
 /// data.
+///
+/// Pinned by `migration_v8_test.dart`'s 'two cards can end in the same four
+/// digits', which stores the state and reads it back. That is the test to
+/// consult before tightening this, and see [transferGroupIndex] for why the
+/// schema-parity comparison cannot answer the question.
 const cardsAccountIndex = 'CREATE INDEX idx_cards_account ON cards(account_id)';
 const cardsLast4Index = 'CREATE INDEX idx_cards_last4 ON cards(last4)';
 
@@ -224,10 +229,19 @@ const cardsLast4Index = 'CREATE INDEX idx_cards_last4 ON cards(last4)';
 /// `migration_v8_test.dart` now checks the same property from the other side,
 /// comparing `sqlite_master`'s indexes across a migrated v7 and a fresh v8 by
 /// `name -> table(columns)` rather than by name alone. Belt and braces, not
-/// redundancy: the constant makes drift impossible to write, the test catches
-/// an index added to one path and not the other - and it pins
-/// [cardsLast4Index]'s non-uniqueness, which is load-bearing for resolution
-/// rather than incidental.
+/// redundancy: the constant makes drift impossible to write, and the test
+/// catches an index added to one path and not the other.
+///
+/// That comparison does **not** pin [cardsLast4Index]'s non-uniqueness, and it
+/// used to be claimed here that it did. It cannot: both of its sides execute
+/// this one constant, so changing it to `CREATE UNIQUE INDEX` moves them
+/// together and the comparison still passes - and the source-level index test
+/// beside it matches `CREATE (?:UNIQUE )?INDEX`, which accepts UNIQUE
+/// explicitly. Non-uniqueness is pinned instead by
+/// `migration_v8_test.dart`'s 'two cards can end in the same four digits',
+/// which stores two rows sharing a `last4` and would fail with
+/// `UNIQUE constraint failed` - plus an assertion in the comparison itself
+/// that `idx_cards_last4` describes as `cards(last4)` with no UNIQUE.
 const transferGroupIndex =
     'CREATE INDEX idx_transactions_transfer_group ON transactions(transfer_group_id)';
 

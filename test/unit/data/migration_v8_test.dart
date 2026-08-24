@@ -103,6 +103,65 @@ void main() {
     expect(await db.query('cards'), isEmpty);
   });
 
+  test('two cards can end in the same four digits', () async {
+    // The non-uniqueness of `idx_cards_last4`, pinned by storing the state a
+    // unique index would forbid.
+    //
+    // Nothing else in this file can see it. The parity comparison below runs
+    // `cardsLast4Index` on *both* of its sides, so changing the constant to
+    // `CREATE UNIQUE INDEX` moves fresh and upgraded together and it still
+    // passes; the follow-up source-level test matches
+    // `CREATE (?:UNIQUE )?INDEX` and so accepts UNIQUE by construction. Four
+    // files defer to this guarantee - `card.dart`, `card_repository.dart`,
+    // `message_ingestion_service.dart` and `account_resolution_test.dart` -
+    // and until this test existed all four deferred to nothing.
+    //
+    // Shared endings are legitimate: one user holding a debit and a credit
+    // card both ending 1234 is a support ticket, not a thought experiment. The
+    // ambiguity is resolved where it arises - resolution refuses to guess
+    // between two matches and sends the message to review - and tightening the
+    // index instead would make the state unrepresentable *and* fail the
+    // upgrade outright on exactly the databases already holding a duplicate.
+    final db = await v7Database();
+    await db.insert('accounts', {
+      'id': 'a', 'name': 'CIB Current', 'type': 'bank',
+      'current_balance_minor': 0, 'opening_balance_minor': 0,
+      'created_at': '2026-01-01', 'updated_at': '2026-01-01',
+    });
+    await db.insert('accounts', {
+      'id': 'b', 'name': 'CIB Credit', 'type': 'creditCard',
+      'current_balance_minor': 0, 'opening_balance_minor': 0,
+      'created_at': '2026-01-01', 'updated_at': '2026-01-01',
+    });
+
+    for (final statement in migrationsV8) {
+      await db.execute(statement);
+    }
+
+    await db.insert('cards', {
+      'id': 'card-debit', 'account_id': 'a', 'nickname': 'CIB debit',
+      'last4': '1234', 'kind': 'debit', 'created_at': '2026-01-01',
+    });
+    // Under `CREATE UNIQUE INDEX idx_cards_last4` this throws
+    // `UNIQUE constraint failed: cards.last4`.
+    await db.insert('cards', {
+      'id': 'card-credit', 'account_id': 'b', 'nickname': 'CIB credit',
+      'last4': '1234', 'kind': 'credit', 'created_at': '2026-01-01',
+    });
+
+    final stored = await db.query('cards', orderBy: 'id');
+    expect(stored, hasLength(2));
+    expect(stored.map((row) => row['last4']), ['1234', '1234']);
+
+    // And on one account, not only across two: a user with two cards on the
+    // same current account is the likelier of the two collisions.
+    await db.insert('cards', {
+      'id': 'card-second-debit', 'account_id': 'a', 'nickname': 'CIB spare',
+      'last4': '1234', 'kind': 'debit', 'created_at': '2026-01-01',
+    });
+    expect(await db.query('cards'), hasLength(3));
+  });
+
   // ---------------------------------------------------------------------
   // Reading the schema a fresh install creates.
   //
@@ -425,6 +484,15 @@ void main() {
           'idx_transactions_transfer_group',
         ]),
       );
+
+      // Described, not merely named. `indexesOf` appends ' UNIQUE' when the
+      // declaration carries it, so this says what the index is on *and* that
+      // it constrains nothing - which the equality above cannot say, because
+      // both sides run the one `cardsLast4Index` constant and would move
+      // together. Behavioural proof is in 'two cards can end in the same four
+      // digits'; this is the cheap half that names the index.
+      expect(freshIndexes['idx_cards_last4'], 'cards(last4)');
+      expect(freshIndexes['idx_cards_account'], 'cards(account_id)');
     });
   });
 
