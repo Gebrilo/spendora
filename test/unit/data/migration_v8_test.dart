@@ -103,6 +103,150 @@ void main() {
     expect(await db.query('cards'), isEmpty);
   });
 
+  // ---------------------------------------------------------------------
+  // Reading the schema a fresh install creates.
+  //
+  // `_onCreate` is private and most of its DDL is inline, so the only way to
+  // execute what a first launch executes is to read it out of the source and
+  // resolve the constants it interpolates. Hoisted out of the group below
+  // because the index comparison needs the whole schema, not one table.
+  // ---------------------------------------------------------------------
+
+  /// Every constant from migrations.dart that `_onCreate` names.
+  ///
+  /// Doubles as the substitution table for a `$column` inside a CREATE TABLE
+  /// and as the lookup for `db.execute(someConstant)`. An identifier missing
+  /// from here throws, rather than rendering as nothing and failing obscurely
+  /// inside SQLite.
+  const constants = <String, String>{
+    'openingBalanceColumn': openingBalanceColumn,
+    'reportedBalanceColumn': reportedBalanceColumn,
+    'accountClassColumn': accountClassColumn,
+    'creditLimitColumn': creditLimitColumn,
+    'openingBalanceDateColumn': openingBalanceDateColumn,
+    'transferGroupColumn': transferGroupColumn,
+    'cardsTable': cardsTable,
+    'userPreferencesTable': userPreferencesTable,
+    'cardsAccountIndex': cardsAccountIndex,
+    'cardsLast4Index': cardsLast4Index,
+    'transferGroupIndex': transferGroupIndex,
+    'insertDefaultUserPreferences': insertDefaultUserPreferences,
+  };
+
+  const v8Columns = [
+    accountClassColumn,
+    creditLimitColumn,
+    openingBalanceDateColumn,
+    transferGroupColumn,
+  ];
+
+  /// What `_onCreate` runs by name that did not exist before v8.
+  ///
+  /// Frozen on purpose, and deliberately not derived from `migrationsV8`:
+  /// deriving it would make "new in v8" mean "named in the migration", so a
+  /// statement added to `_onCreate` and forgotten in the migration would be
+  /// excluded from the synthesised v7 schema as well, and the two sides would
+  /// then agree about a table or an index that a real upgrade never gets. A
+  /// v8 statement missing from this list fails loudly rather than quietly: it
+  /// stays in the v7 schema, and the migration re-running it is an error.
+  const v8Statements = <String>[
+    'cardsTable',
+    'cardsAccountIndex',
+    'cardsLast4Index',
+    'transferGroupIndex',
+  ];
+
+  /// The indexes v7 shipped with, frozen for the same reason.
+  const v7Indexes = <String>[
+    'idx_transactions_account',
+    'idx_transactions_envelope',
+    'idx_transactions_date',
+    'idx_transactions_status',
+    'idx_transactions_hash',
+    'idx_envelopes_period',
+    'idx_merchant_rules_pattern',
+  ];
+
+  /// The provider source, newlines normalised: the file is checked out with
+  /// CRLF on Windows, where a pattern ending in a newline and `)` matches
+  /// nothing.
+  String providerSource() => File('lib/data/datasources/database_provider.dart')
+      .readAsStringSync()
+      .replaceAll('\r\n', '\n');
+
+  String resolve(String text) => text.replaceAllMapped(
+        RegExp(r'\$(\w+)'),
+        (m) =>
+            constants[m[1]] ?? (throw StateError('Unknown constant ${m[1]}')),
+      );
+
+  /// [ddl] as it stood at v7: comments dropped, v8 columns removed.
+  String withoutV8Columns(String ddl) {
+    final kept = ddl
+        .split('\n')
+        .map((line) => line.trimRight())
+        .where((line) {
+          final trimmed = line.trim();
+          if (trimmed.startsWith('--')) return false;
+          final withoutComma = trimmed.endsWith(',')
+              ? trimmed.substring(0, trimmed.length - 1)
+              : trimmed;
+          return !v8Columns.contains(withoutComma);
+        })
+        .join('\n');
+    // Whatever column now ends the list must not keep its separator.
+    //
+    // Matched through any trailing whitespace, not just up to the paren: a
+    // statement lifted whole out of a triple-quoted literal carries the
+    // newline and indent that closed it, and an end-anchored pattern without
+    // that allowance silently declines to strip the comma - which SQLite then
+    // rejects with a bare `near ")": syntax error`.
+    return kept.replaceFirstMapped(
+        RegExp(r',(\s*\)\s*)$'), (match) => match[1]!);
+  }
+
+  /// Every CREATE statement `_onCreate` executes, in order, each paired with
+  /// the constant it came from where it came from one.
+  ///
+  /// Bounded to `_onCreate`'s body: `_onOpen` executes pragmas through the
+  /// same call shape, and a pragma is not schema.
+  List<({String? name, String sql})> onCreateStatements() {
+    final source = providerSource();
+    final from = source.indexOf('Future<void> _onCreate(');
+    final to = source.indexOf('Future<void> _onUpgrade(');
+    expect(from, greaterThan(-1));
+    expect(to, greaterThan(from),
+        reason: '_onCreate/_onUpgrade have moved; this test reads the schema '
+            'out of the source between them.');
+
+    final call = RegExp(
+      r"""db\.execute\(\s*(?:'''([\s\S]*?)'''|'([^']*)'|(\w+))\s*\)""",
+    );
+
+    // Dart line comments dropped first. A commented-out `db.execute` still
+    // matches the call pattern, so without this the synthesised fresh schema
+    // would include a statement no fresh install runs - and would go on
+    // agreeing with the upgraded one about it.
+    final body = source
+        .substring(from, to)
+        .split('\n')
+        .where((line) => !line.trimLeft().startsWith('//'))
+        .join('\n');
+
+    return call
+        .allMatches(body)
+        .map((m) {
+          final name = m.group(3);
+          final sql = name != null
+              ? (constants[name] ??
+                  (throw StateError('Unknown constant $name')))
+              : resolve(m.group(1) ?? m.group(2)!);
+          return (name: name, sql: sql);
+        })
+        .where((s) => s.sql.trimLeft().toUpperCase().startsWith('CREATE'))
+        .toList();
+  }
+
   /// Fresh install versus upgrade, run rather than reasoned about.
   ///
   /// The whole point of declaring each column once and interpolating it into
@@ -126,59 +270,17 @@ void main() {
   /// does not claim. `migrations_test.dart` makes that stronger, source-level
   /// assertion for `user_preferences` if it is ever wanted here.
   group('a fresh v8 database and an upgraded v7 one', () {
-    const constants = <String, String>{
-      'openingBalanceColumn': openingBalanceColumn,
-      'reportedBalanceColumn': reportedBalanceColumn,
-      'accountClassColumn': accountClassColumn,
-      'creditLimitColumn': creditLimitColumn,
-      'openingBalanceDateColumn': openingBalanceDateColumn,
-      'transferGroupColumn': transferGroupColumn,
-    };
-    const v8Columns = [
-      accountClassColumn,
-      creditLimitColumn,
-      openingBalanceDateColumn,
-      transferGroupColumn,
-    ];
-
-    /// The CREATE TABLE `_onCreate` runs for [table], with every `$constant`
-    /// resolved. Throws on a constant this test does not know, rather than
-    /// leaving an unsubstituted token to fail obscurely inside SQLite.
+    /// The CREATE TABLE `_onCreate` runs for [table], constants resolved.
     String freshDdl(String table) {
-      // Newlines normalised first: the file is checked out with CRLF on
-      // Windows, where a pattern ending `\n      )` matches nothing.
-      final source = File('lib/data/datasources/database_provider.dart')
-          .readAsStringSync()
-          .replaceAll('\r\n', '\n');
       final match = RegExp('CREATE TABLE $table \\((?:.|\n)*?\n      \\)')
-          .firstMatch(source);
+          .firstMatch(providerSource());
       expect(match, isNotNull,
           reason: 'The $table CREATE TABLE has moved or been reshaped; this '
               'test reads it out of _onCreate.');
-      return match![0]!.replaceAllMapped(
-        RegExp(r'\$(\w+)'),
-        (m) => constants[m[1]] ??
-            (throw StateError('Unknown column constant ${m[1]}')),
-      );
+      return resolve(match![0]!);
     }
 
-    /// [freshDdl] as it stood at v7: comments dropped, v8 columns removed.
-    String v7Ddl(String table) {
-      final kept = freshDdl(table)
-          .split('\n')
-          .map((line) => line.trimRight())
-          .where((line) {
-            final trimmed = line.trim();
-            if (trimmed.startsWith('--')) return false;
-            final withoutComma = trimmed.endsWith(',')
-                ? trimmed.substring(0, trimmed.length - 1)
-                : trimmed;
-            return !v8Columns.contains(withoutComma);
-          })
-          .join('\n');
-      // Whatever column now ends the list must not keep its separator.
-      return kept.replaceFirst(RegExp(r',(\s*)\)$'), r')');
-    }
+    String v7Ddl(String table) => withoutV8Columns(freshDdl(table));
 
     Future<List<Map<String, Object?>>> columnsOf(
       Database db,
@@ -242,6 +344,113 @@ void main() {
       );
       expect(migrationsV8, contains(cardsTable));
     });
+
+    /// Every index in [db], described by what it actually indexes.
+    ///
+    /// `sqlite_autoindex_*` is filtered out, deliberately. Neither path
+    /// declares those - SQLite creates one per PRIMARY KEY or UNIQUE column -
+    /// so they are a consequence of the column definitions the comparison
+    /// above already covers, and their names are positional
+    /// (`sqlite_autoindex_accounts_1`), which would report a column
+    /// difference a second time under a name that identifies nothing.
+    ///
+    /// The description, rather than the bare name, is what makes a rename the
+    /// least of what this catches: an index quietly moved to another column
+    /// keeps its name and still fails.
+    Future<Map<String, String>> indexesOf(Database db) async {
+      final rows = await db.rawQuery(
+        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' "
+        "AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+      );
+
+      final described = <String, String>{};
+      for (final row in rows) {
+        final name = row['name']! as String;
+        final columns = (await db.rawQuery('PRAGMA index_info($name)'))
+            .map((column) => column['name'])
+            .join(', ');
+        final unique = (row['sql']! as String).contains('CREATE UNIQUE');
+        described[name] =
+            '${row['tbl_name']}($columns)${unique ? ' UNIQUE' : ''}';
+      }
+      return described;
+    }
+
+    test('carry the same indexes, not only the same columns', () async {
+      // Nothing above can see this. `PRAGMA table_info` does not report
+      // indexes, and the seven pre-v8 CREATE INDEX calls are raw inline
+      // literals rather than shared constants - so a drifted index would
+      // leave a fresh install and an upgraded one differently indexed with
+      // the rest of this file green. Same drift, in the dimension the column
+      // comparison does not look at.
+      //
+      // Whole schema this time rather than one table: an index needs the
+      // table it is on, and they span four of them.
+      final statements = onCreateStatements();
+
+      final fresh = await databaseFactory.openDatabase(inMemoryDatabasePath);
+      addTearDown(() async {
+        if (fresh.isOpen) await fresh.close();
+      });
+      for (final statement in statements) {
+        await fresh.execute(statement.sql);
+      }
+      final freshIndexes = await indexesOf(fresh);
+      await fresh.close();
+
+      final upgraded =
+          await databaseFactory.openDatabase(inMemoryDatabasePath);
+      addTearDown(() async {
+        if (upgraded.isOpen) await upgraded.close();
+      });
+      for (final statement in statements) {
+        if (v8Statements.contains(statement.name)) continue;
+        await upgraded.execute(withoutV8Columns(statement.sql));
+      }
+      for (final statement in migrationsV8) {
+        await upgraded.execute(statement);
+      }
+      final upgradedIndexes = await indexesOf(upgraded);
+      await upgraded.close();
+
+      expect(upgradedIndexes, equals(freshIndexes));
+
+      // Not vacuous: two empty maps are equal, and the three indexes v8 adds
+      // are the ones this was written for.
+      expect(
+        freshIndexes.keys,
+        containsAll(<String>[
+          'idx_cards_account',
+          'idx_cards_last4',
+          'idx_transactions_transfer_group',
+        ]),
+      );
+    });
+  });
+
+  test('no index reaches a fresh install without also reaching an upgrade',
+      () {
+    // The executable comparison above synthesises the v7 schema from today's
+    // `_onCreate` minus a frozen list of what v8 added, so an index added to
+    // `_onCreate` alone - never listed there, never added to `migrationsV8` -
+    // would appear on both of its sides and pass. This is the half that
+    // catches that, and it is source-level rather than executed: every index
+    // a fresh install creates is either one v7 already shipped or one the
+    // migration creates too.
+    final declaration = RegExp(r'CREATE (?:UNIQUE )?INDEX (\w+)');
+
+    for (final statement in onCreateStatements()) {
+      final name = declaration.firstMatch(statement.sql)?.group(1);
+      if (name == null || v7Indexes.contains(name)) continue;
+
+      expect(
+        migrationsV8.any((migration) => migration.contains('INDEX $name ')),
+        isTrue,
+        reason: '$name is created on a fresh install but by no migration, so '
+            'an upgraded database never gets it. Add it to migrationsV8 - or '
+            'to this test\'s v7Indexes if it predates v8.',
+      );
+    }
   });
 
   test('the backfill matches the literal an account type is stored as', () {
