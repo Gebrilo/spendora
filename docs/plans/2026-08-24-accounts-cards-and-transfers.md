@@ -1071,6 +1071,18 @@ deliberately deferred rather than dropped.
 | F3 | `outstandingBalance` sits beside `openingBalance`/`currentBalance` with the same suffix but an **inverted sign**. Risk #1 in this plan is sign confusion. Rename deferred (churns committed code); the non-null-iff-liability invariant must be documented instead. Note that Task 7 independently named its aggregate `totalCreditDebt` — "balance" did not survive contact. | deferred |
 | F4 | `AccountActions.update` exposes no `accountClass` parameter, so there is **no production path to correct an account's class** — contradicting the rationale written into `copyWith`'s own doc. | Task 10 |
 | F5 | `dart format` is **unsafe in this repo**: it reformats ~160 lines of pre-existing code because the checked-in style predates the current SDK. Do not run it. | all |
+| F6 | **The opening-balance date must be a timestamp, not a truncated date.** A date picker supplying midnight leaves a one-day hole: a purchase made earlier on the opening day is still applied, even though the balance the user typed that afternoon already includes it — the exact double-count Task 5 exists to kill. Capture `DateTime.now()` at form submission, or accept the residual knowingly. | Task 10 |
+| F7 | **Test-count expectations in task briefs are unreliable while agents share the worktree.** A red run is more often a peer's half-saved file than a real regression; one reviewer's stray probe file caused a phantom failure in a full-suite run. Verify at wave boundaries only, with a clean tree. | all |
+
+### A note on specifying tests
+
+Task 5's brief prescribed four tests and called the filter-before-anchor ordering
+"load-bearing". A reviewer proved by reproduction that **all four pass against the wrong
+ordering** — none combines a pre-opening date with a `reportedBalance`, so the anchor path
+is never exercised on a dropped row. Only the implementer's self-added seventh test pinned it.
+
+The lesson for the remaining tasks: when a brief calls something load-bearing, it must also
+specify the test that fails when it breaks. Naming the property is not protecting it.
 
 ---
 
