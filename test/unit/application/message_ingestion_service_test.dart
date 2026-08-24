@@ -83,6 +83,7 @@ void main() {
     id: const AccountId('acc-1'),
     name: 'CIB Current',
     type: AccountType.bank,
+    accountClass: AccountClass.asset,
     currentBalance: Money.egp(4000000),
     openingBalance: Money.egp(4000000),
     currency: Currency.egp,

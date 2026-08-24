@@ -37,6 +37,7 @@ void main() {
         id: accountId,
         name: 'CIB',
         type: AccountType.bank,
+        accountClass: AccountClass.asset,
         currentBalance: Money.egp(openingMinor),
         openingBalance: Money.egp(openingMinor),
         currency: Currency.egp,

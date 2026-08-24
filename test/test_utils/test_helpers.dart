@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/transaction.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/enums/envelope_kind.dart';
@@ -57,6 +58,7 @@ class TestData {
       id: AccountId(id ?? 'test-account-${DateTime.now().millisecondsSinceEpoch}'),
       name: name,
       type: type,
+      accountClass: AccountClass.defaultFor(type),
       currency: currency,
       currentBalance: Money.fromMinorUnits(balance, currency),
       openingBalance: Money.fromMinorUnits(balance, currency),

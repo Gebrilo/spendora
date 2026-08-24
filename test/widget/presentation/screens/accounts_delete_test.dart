@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/providers/account_actions.dart';
 import 'package:spendora/application/providers/account_providers.dart';
 import 'package:spendora/domain/entities/account.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
@@ -49,6 +50,7 @@ final _account = Account(
   id: const AccountId('acc-1'),
   name: 'CIB Current',
   type: AccountType.bank,
+  accountClass: AccountClass.asset,
   currentBalance: Money.egp(1250000),
   openingBalance: Money.egp(1250000),
   currency: Currency.egp,

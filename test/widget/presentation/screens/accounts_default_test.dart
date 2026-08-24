@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/providers/repository_providers.dart';
 import 'package:spendora/domain/entities/account.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/repositories/account_repository.dart';
@@ -82,6 +83,7 @@ Account _account(String name) {
     id: AccountId('id-$name'),
     name: name,
     type: AccountType.bank,
+    accountClass: AccountClass.asset,
     currentBalance: Money.zeroEgp,
     openingBalance: Money.zeroEgp,
     currency: Currency.egp,

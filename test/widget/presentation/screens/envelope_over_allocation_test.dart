@@ -6,6 +6,7 @@ import 'package:spendora/application/providers/budget_providers.dart';
 import 'package:spendora/application/providers/envelope_actions.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/enums/envelope_kind.dart';
@@ -72,6 +73,7 @@ Account _account(int balanceMinor) => Account(
       id: const AccountId('cib'),
       name: 'CIB Current',
       type: AccountType.bank,
+      accountClass: AccountClass.asset,
       currentBalance: Money.egp(balanceMinor),
       openingBalance: Money.egp(balanceMinor),
       currency: Currency.egp,

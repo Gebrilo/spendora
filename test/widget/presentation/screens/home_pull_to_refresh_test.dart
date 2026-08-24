@@ -12,6 +12,7 @@ import 'package:spendora/application/providers/transaction_providers.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/user_preferences.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/repositories/account_repository.dart';
@@ -109,6 +110,7 @@ Account _account({
     id: AccountId('acc-${name.hashCode}'),
     name: name,
     type: AccountType.bank,
+    accountClass: AccountClass.asset,
     currentBalance: Money.egpMajor(balance),
     openingBalance: Money.egpMajor(balance),
     currency: Currency.egp,

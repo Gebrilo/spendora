@@ -91,7 +91,7 @@ class Account extends Equatable {
     required this.type,
     this.institution,
     required this.currentBalance,
-    this.accountClass = AccountClass.asset,
+    required this.accountClass,
     this.creditLimit,
     required this.openingBalance,
     this.openingBalanceDate,

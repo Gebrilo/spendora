@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/services/budget/account_balance_sync.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/transaction.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/enums/transaction_source.dart';
@@ -44,6 +45,7 @@ Account _account({
     id: id,
     name: id.value,
     type: AccountType.bank,
+    accountClass: AccountClass.asset,
     // Defaults to the opening balance, which is what `Account.create` does for
     // an account nothing has happened to yet.
     currentBalance: Money.fromMinor(currentMinor ?? openingMinor, currency),
