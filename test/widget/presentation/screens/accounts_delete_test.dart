@@ -67,6 +67,14 @@ void main() {
   }) async {
     actions = _RecordingAccountActions(count: transactionCount);
 
+    // A tall surface, matching `accounts_credit_test.dart`. The edit sheet
+    // scrolls in real use and the delete button is deliberately last in it, so
+    // on the default 800x600 the tap lands outside the render tree and the
+    // failure reads as "the button is gone" rather than "the sheet is taller
+    // than the window".
+    await tester.binding.setSurfaceSize(const Size(1000, 2600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [

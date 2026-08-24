@@ -211,13 +211,7 @@ Money deriveAccountBalance({
   //
   // Filtered before the anchor is chosen, so a stale pre-opening quoted balance
   // cannot become the anchor and overwrite the figure the user just typed.
-  final opening = account.openingBalanceDate;
-
-  final live = transactions
-      .where((tx) => tx.status != TransactionStatus.ignored)
-      .where((tx) => tx.amount.currency == account.currency)
-      .where((tx) => opening == null || !tx.transactionDate.isBefore(opening))
-      .toList();
+  final live = _countingTowards(account, transactions);
 
   final anchor = _newestReportedBalance(live, account);
 
@@ -233,6 +227,55 @@ Money deriveAccountBalance({
   }
 
   return Money.fromMinor(minorUnits, account.currency);
+}
+
+/// Whether a bank-quoted balance would supersede [account]'s opening figure.
+///
+/// Exists so a screen can warn before it lets a user restate an opening
+/// balance that will change nothing they can see. On an asset account with
+/// imported bank messages - the ordinary case - [deriveAccountBalance] starts
+/// from the newest quoted balance and the opening figure never enters the sum
+/// at all. A user who restates it, watches the balance sit exactly where it
+/// was, and restates it again with a larger number is the outcome this is here
+/// to prevent; silence is worse than the extra sentence.
+///
+/// Ask it of the account as it *would be* after the restatement, not as it is.
+/// The opening date decides which rows are dropped before the anchor is chosen
+/// - see [deriveAccountBalance] - so moving the date can move the answer, and a
+/// warning computed against the old date can be wrong in either direction.
+///
+/// Always false for a liability, and that is [_newestReportedBalance]'s rule
+/// rather than a second one written here: a card is never anchored, which is
+/// exactly why its opening figure is the whole basis of its debt and why
+/// restating it always bites.
+bool isBalanceAnchored({
+  required Account account,
+  required List<Transaction> transactions,
+}) {
+  return _newestReportedBalance(
+        _countingTowards(account, transactions),
+        account,
+      ) !=
+      null;
+}
+
+/// The rows that count towards [account]'s balance at all.
+///
+/// One function rather than a filter copied into each caller, because the
+/// order matters and is load-bearing: the pre-opening drop happens *before* an
+/// anchor is chosen, so a stale quoted balance from before the user stated
+/// their opening figure cannot become the anchor and overwrite it. See
+/// [deriveAccountBalance], which explains each of the three tests.
+List<Transaction> _countingTowards(
+  Account account,
+  List<Transaction> transactions,
+) {
+  final opening = account.openingBalanceDate;
+  return transactions
+      .where((tx) => tx.status != TransactionStatus.ignored)
+      .where((tx) => tx.amount.currency == account.currency)
+      .where((tx) => opening == null || !tx.transactionDate.isBefore(opening))
+      .toList();
 }
 
 /// The newest transaction on [account] that quoted a balance this account can

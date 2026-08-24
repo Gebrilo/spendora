@@ -59,6 +59,24 @@ class AccountsScreen extends ConsumerWidget {
   static const Key last4Key = ValueKey<String>('account-last4');
   static const Key saveKey = ValueKey<String>('account-save');
 
+  /// The opening-figure correction, and the sheet it opens.
+  ///
+  /// Keyed apart from [saveKey] and from the ordinary fields because it is a
+  /// deliberately separate operation: `AccountActions.update` cannot move the
+  /// opening balance and must not learn how, so a test that could only reach
+  /// this through the edit form would be testing the wrong thing.
+  static const Key restateOpeningKey = ValueKey<String>('account-restate');
+  static const Key restateAmountKey =
+      ValueKey<String>('account-restate-amount');
+  static const Key restateDateKey = ValueKey<String>('account-restate-date');
+  static const Key restateSaveKey = ValueKey<String>('account-restate-save');
+
+  /// The confirmation that names the balance the restatement will produce.
+  /// Distinct from [deleteDialogKey]: this one exists to show a consequence,
+  /// not to warn about a loss.
+  static const Key restateDialogKey =
+      ValueKey<String>('account-restate-confirm');
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accountsAsync = ref.watch(accountsProvider);
@@ -365,6 +383,25 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
                   onPressed: _saving ? null : _setDefault,
                   icon: const Icon(Icons.push_pin_outlined),
                   label: const Text('Make this the default account'),
+                ),
+              ],
+
+              // Its own action, and deliberately not a field above the Save
+              // button. Save goes through `AccountActions.update`, which
+              // cannot move the opening figure and must not learn how: it runs
+              // on every rename and re-type, and an opening balance reachable
+              // from there would move silently, taking every balance derived
+              // since with it. Correcting one is a different act, so it is a
+              // different button leading to a different sheet.
+              if (_isEditing) ...[
+                const SizedBox(height: Spacing.sm),
+                TextButton.icon(
+                  key: AccountsScreen.restateOpeningKey,
+                  onPressed: _saving ? null : _restateOpening,
+                  icon: const Icon(Icons.history_edu_outlined),
+                  label: Text(
+                    restatementActionLabel(widget.account!.accountClass),
+                  ),
                 ),
               ],
 
@@ -676,18 +713,12 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     required String helper,
     required String? Function(String?) validator,
   }) {
-    return TextFormField(
+    return _amountFormField(
       key: key,
       controller: controller,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-      decoration: InputDecoration(
-        labelText: label,
-        prefixText: '${_currency.symbol} ',
-        border: const OutlineInputBorder(),
-        helperText: helper,
-        helperMaxLines: 3,
-      ),
+      currency: _currency,
+      label: label,
+      helper: helper,
       validator: validator,
     );
   }
@@ -698,20 +729,13 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
   /// a balance, a credit card owes one - while the rule behind the day does
   /// not: both go through [openingBalanceInstant].
   Widget _openingDateField({required String label, required String helper}) {
-    final localizations = MaterialLocalizations.of(context);
-
-    return InkWell(
+    return _dayFormField(
+      context: context,
       key: AccountsScreen.openingDateKey,
+      day: _openingDay,
+      label: label,
+      helper: helper,
       onTap: _pickOpeningDay,
-      child: InputDecorator(
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-          helperText: helper,
-          helperMaxLines: 3,
-        ),
-        child: Text(localizations.formatMediumDate(_openingDay)),
-      ),
     );
   }
 
@@ -732,16 +756,7 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
   }
 
   Future<void> _pickOpeningDay() async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _openingDay,
-      firstDate: DateTime(now.year - 10),
-      // No future dates: a balance nobody has read yet is not a fact about the
-      // account, and dating one ahead would suppress every transaction until
-      // that day arrives.
-      lastDate: DateTime(now.year, now.month, now.day),
-    );
+    final picked = await _pickDay(context, _openingDay);
     if (picked != null) setState(() => _openingDay = picked);
   }
 
@@ -749,38 +764,14 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
   // Validation and parsing
   // ---------------------------------------------------------------------------
 
-  static String? _requiredAmount(String? value) {
-    final text = value?.trim() ?? '';
-    if (text.isEmpty) return 'Enter an amount, or 0';
-    return double.tryParse(text) == null ? 'Enter a number' : null;
-  }
-
-  static String? _optionalAmount(String? value) {
-    final text = value?.trim() ?? '';
-    if (text.isEmpty) return null;
-    return double.tryParse(text) == null ? 'Enter a number' : null;
-  }
-
   /// The amount [controller] holds, in [_currency], or null when it is blank.
   ///
   /// Every amount this form stores goes through here, so every one of them is
   /// denominated in the single currency the user picked. That is the whole
   /// defence behind `Account`'s credit-limit assert, which is compiled out of
   /// release builds - see `AccountActions._requireCurrency`.
-  Money? _amount(TextEditingController controller) {
-    final text = controller.text.trim();
-    if (text.isEmpty) return null;
-    final parsed = double.tryParse(text);
-    if (parsed == null) return null;
-    return Money.fromMajor(parsed, _currency);
-  }
-
-  static String _majorText(Money money) {
-    final major = money.majorUnits;
-    return major == major.roundToDouble()
-        ? major.toStringAsFixed(0)
-        : major.toString();
-  }
+  Money? _amount(TextEditingController controller) =>
+      _amountIn(controller, _currency);
 
   // ---------------------------------------------------------------------------
   // Saving
@@ -910,6 +901,28 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     }
   }
 
+  /// Opens the sheet that corrects what this account opened with.
+  ///
+  /// Closes the edit sheet behind it on success, and that is a correctness
+  /// requirement rather than tidiness. `widget.account` is a snapshot taken
+  /// when this sheet opened; pressing Save afterwards would send that stale
+  /// entity through `AccountRepository.update`, which writes the whole row -
+  /// including `opening_balance_minor` - and so would silently undo the
+  /// correction that had just been made.
+  Future<void> _restateOpening() async {
+    final account = widget.account;
+    if (account == null) return;
+
+    final navigator = Navigator.of(context);
+    final restated = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _RestateOpeningSheet(account: account),
+    );
+
+    if (restated == true && mounted) navigator.pop();
+  }
+
   /// Confirms, then deletes the account and everything recorded against it.
   ///
   /// The count is read *before* the dialog is raised rather than after, because
@@ -981,6 +994,317 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
   }
 }
 
+/// Corrects what an account opened with - the one figure the edit sheet cannot
+/// touch.
+///
+/// ## Why this exists at all
+///
+/// An account created through the add sheet is asked for its opening figure and
+/// has it dated at submission. An account that existed **before** the v8
+/// migration was asked nothing: its `opening_balance_minor` is whatever
+/// `current_balance_minor` happened to hold when the backfill ran, and its
+/// `opening_balance_date` is NULL. On a credit card that inherited number is
+/// the entire basis of the reported debt, because a liability is never anchored
+/// by a bank-quoted balance - `deriveAccountBalance` refuses to adopt one - so
+/// nothing later in the sum can correct it. The only route before this was
+/// delete-and-recreate, which takes the account's transactions with it.
+///
+/// ## Why it is a separate sheet
+///
+/// Because the ordinary edit still cannot do this, and must not learn how. The
+/// invariant on `Account.copyWith` and `AccountActions.update` is about the
+/// paths that run on every rename and re-type; weakening those would make the
+/// opening figure movable *silently*. Here it moves loudly: a named action, a
+/// figure typed on purpose, and a confirmation that states the balance the
+/// change will produce before it is written.
+///
+/// ## Offered on every account, and always
+///
+/// Not only on liabilities: a migrated bank account has the identical problem
+/// and only the wording differs. And not only while `openingBalanceDate` is
+/// null - locking after the first statement would strand the user who typos
+/// their correction back into delete-and-recreate, which is the trap this
+/// exists to remove, and it would make the affordance appear and disappear on
+/// a fact, whether a date column is null, that the user can neither see nor
+/// reason about.
+class _RestateOpeningSheet extends ConsumerStatefulWidget {
+  final Account account;
+
+  const _RestateOpeningSheet({required this.account});
+
+  @override
+  ConsumerState<_RestateOpeningSheet> createState() =>
+      _RestateOpeningSheetState();
+}
+
+class _RestateOpeningSheetState extends ConsumerState<_RestateOpeningSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _amountController;
+  late DateTime _asOfDay;
+  bool _saving = false;
+
+  Account get _account => widget.account;
+
+  bool get _isLiability => _account.accountClass.isLiability;
+
+  @override
+  void initState() {
+    super.initState();
+    // Prefilled with the figure on record, stated the way the user states it:
+    // a liability's is stored negative and is read back as what it owes. The
+    // point of the prefill is that the wrong number is the one being corrected,
+    // so it should be on screen rather than recalled from memory.
+    _amountController = TextEditingController(
+      text: _majorText(
+        _isLiability
+            ? _account.openingBalance.negated
+            : _account.openingBalance,
+      ),
+    );
+    // A day, not an instant, exactly as the add sheet holds it. The instant is
+    // decided at submission by [openingBalanceInstant].
+    final date = _account.openingBalanceDate ?? DateTime.now();
+    _asOfDay = DateTime(date.year, date.month, date.day);
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: Spacing.screenPadding,
+        right: Spacing.screenPadding,
+        top: Spacing.lg,
+        bottom: MediaQuery.of(context).viewInsets.bottom + Spacing.lg,
+      ),
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                restatementActionLabel(_account.accountClass),
+                style: theme.textTheme.titleLarge,
+              ),
+              const SizedBox(height: Spacing.md),
+              Text(
+                restatementExplanation(_account.accountClass),
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: Spacing.lg),
+              _amountFormField(
+                key: AccountsScreen.restateAmountKey,
+                controller: _amountController,
+                currency: _account.currency,
+                label: restatementAmountLabel(_account.accountClass),
+                helper: 'Enter 0 if there was nothing on it. This figure is '
+                    'what everything imported since is added on top of.',
+                validator: _requiredAmount,
+              ),
+              const SizedBox(height: Spacing.md),
+              _dayFormField(
+                context: context,
+                key: AccountsScreen.restateDateKey,
+                day: _asOfDay,
+                label: 'As of',
+                helper: 'The day that figure describes. Anything imported from '
+                    'before it is treated as already inside it, so it is not '
+                    'counted again.',
+                onTap: _pickAsOfDay,
+              ),
+              const SizedBox(height: Spacing.lg),
+              FilledButton(
+                key: AccountsScreen.restateSaveKey,
+                onPressed: _saving ? null : _submit,
+                child: const Text('Review the change'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAsOfDay() async {
+    final picked = await _pickDay(context, _asOfDay);
+    if (picked != null) setState(() => _asOfDay = picked);
+  }
+
+  /// Previews, confirms, then writes.
+  ///
+  /// The instant is computed once and used for both halves on purpose. Calling
+  /// [openingBalanceInstant] again after a dialog the user may sit on for a
+  /// minute would preview one instant and store another, so the balance shown
+  /// would not be the balance stored.
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    final stated = _amountIn(_amountController, _account.currency);
+    if (stated == null) return;
+    // Negated for a liability on the way in, the same as the add sheet does.
+    // A balance is signed from the holder's point of view whichever class it
+    // is - see `AccountClass` - so owing E$25,000 is minus 2,500,000. Stored
+    // positive the card reads as a pool of money, `outstandingBalance` clamps
+    // its debt to zero, and the whole limit reports as available.
+    final openingBalance = _isLiability ? stated.negated : stated;
+    final asOf = openingBalanceInstant(_asOfDay, DateTime.now());
+
+    final actions = ref.read(accountActionsProvider);
+    var messenger = ScaffoldMessenger.of(context);
+    setState(() => _saving = true);
+
+    final OpeningRestatement preview;
+    try {
+      preview = await actions.previewOpeningRestatement(
+        _account,
+        openingBalance: openingBalance,
+        asOf: asOf,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not work out the new balance: $error')),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() => _saving = false);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: AccountsScreen.restateDialogKey,
+        title: const Text('Save this correction?'),
+        content: Text(
+          restatementSummary(account: _account, preview: preview),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _saving = true);
+    // Re-read across the await above: the old messenger belongs to a context
+    // the dialog may have outlived.
+    messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    try {
+      await actions.restateOpeningBalance(
+        _account,
+        openingBalance: openingBalance,
+        asOf: asOf,
+      );
+      navigator.pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save the correction: $error')),
+      );
+    }
+  }
+}
+
+/// What the correction is called, for an account of [accountClass].
+///
+/// Named for the figure the user recognises rather than for the column. On a
+/// card the opening figure is a debt, and calling it a "balance" invites the
+/// user to type it negative; on a bank account it is a balance, and calling it
+/// "owed" is simply false.
+///
+/// A top-level function for the reason [deleteWarningFor] is one: the wording
+/// is the point, and it should be assertable without pumping a sheet.
+@visibleForTesting
+String restatementActionLabel(AccountClass accountClass) {
+  return accountClass.isLiability
+      ? 'Correct what this card started owing'
+      : 'Correct what this account started with';
+}
+
+/// Why the figure above the field matters, for an account of [accountClass].
+@visibleForTesting
+String restatementExplanation(AccountClass accountClass) {
+  if (accountClass.isLiability) {
+    return 'This is what the card owed before anything was imported. '
+        'Everything since is added on top of it, so if it is wrong then every '
+        'figure this card reports is wrong by the same amount.';
+  }
+  return 'This is what the account held before anything was imported. '
+      'Everything since is added on top of it, unless your bank has quoted a '
+      'balance more recently - a quoted balance replaces it.';
+}
+
+/// What the amount field asks for, for an account of [accountClass].
+///
+/// Both are stated positive. The sign is the app's business and not the
+/// user's: nobody types their credit card debt as a negative number.
+@visibleForTesting
+String restatementAmountLabel(AccountClass accountClass) {
+  return accountClass.isLiability ? 'Owed on that day' : 'Held on that day';
+}
+
+/// The balance [account] will report if [preview] is committed.
+///
+/// Shown before the write, which is what makes this correction deliberate
+/// rather than silent - and that is the reason an operation moving the opening
+/// figure is allowed to exist beside an [Account.copyWith] that refuses to.
+///
+/// The debt figure is read off the projected account rather than recomputed
+/// here, so the clamp `Account.outstandingBalance` applies - an overpaid card
+/// owes zero, not a negative amount - cannot drift out of step with the one the
+/// card panel shows.
+///
+/// [OpeningRestatement.supersededByBank] gets a sentence of its own because the
+/// alternative is baffling. On an asset account the bank's last quoted balance
+/// replaces the opening figure entirely, so a correct restatement can move
+/// nothing at all; a user told only the unchanged figure reads that as a failed
+/// save and tries again with a larger number.
+@visibleForTesting
+String restatementSummary({
+  required Account account,
+  required OpeningRestatement preview,
+}) {
+  final projected = account.copyWith(currentBalance: preview.balance);
+  final owed = projected.outstandingBalance;
+  final result = owed != null
+      ? '${account.name} will show ${owed.format()} owed.'
+      : '${account.name} will show a balance of ${preview.balance.format()}.';
+
+  if (preview.supersededByBank) {
+    return '$result Correcting the opening figure will not move that number: '
+        'your bank has quoted a balance for this account since, and a quoted '
+        'balance replaces the opening figure entirely.';
+  }
+  if (preview.balance == account.currentBalance) {
+    return '$result That is what it shows already, so nothing on screen '
+        'changes.';
+  }
+  return result;
+}
+
 /// What deleting an account with [transactionCount] transactions will do.
 ///
 /// A top-level function so the wording can be asserted without pumping the
@@ -1050,6 +1374,110 @@ DateTime openingBalanceInstant(DateTime day, DateTime now) {
   final isToday =
       day.year == now.year && day.month == now.month && day.day == now.day;
   return isToday ? now : DateTime(day.year, day.month, day.day);
+}
+
+/// The amount field every form on this screen uses.
+///
+/// Takes the currency rather than reading one, so the two sheets cannot drift:
+/// every amount stored by this screen is built in the single currency its
+/// account holds. That is the whole defence behind `Account`'s credit-limit
+/// assert, which is compiled out of release builds - see
+/// `AccountActions._requireCurrency`.
+Widget _amountFormField({
+  required Key key,
+  required TextEditingController controller,
+  required Currency currency,
+  required String label,
+  required String helper,
+  required String? Function(String?) validator,
+}) {
+  return TextFormField(
+    key: key,
+    controller: controller,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+    decoration: InputDecoration(
+      labelText: label,
+      prefixText: '${currency.symbol} ',
+      border: const OutlineInputBorder(),
+      helperText: helper,
+      helperMaxLines: 3,
+    ),
+    validator: validator,
+  );
+}
+
+/// The "which day does that figure describe" field, shared by the add sheet and
+/// the restatement sheet.
+///
+/// A day, not an instant. [openingBalanceInstant] is what turns it into one at
+/// submission, and there is deliberately only one of those.
+Widget _dayFormField({
+  required BuildContext context,
+  required Key key,
+  required DateTime day,
+  required String label,
+  required String helper,
+  required VoidCallback onTap,
+}) {
+  final localizations = MaterialLocalizations.of(context);
+
+  return InkWell(
+    key: key,
+    onTap: onTap,
+    child: InputDecorator(
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+        helperText: helper,
+        helperMaxLines: 3,
+      ),
+      child: Text(localizations.formatMediumDate(day)),
+    ),
+  );
+}
+
+/// Asks for a day no later than today.
+///
+/// `lastDate` is today for both callers, and not a detail: a balance nobody has
+/// read yet is not a fact about the account, and dating one ahead would
+/// suppress every transaction until that day arrived.
+Future<DateTime?> _pickDay(BuildContext context, DateTime initial) {
+  final now = DateTime.now();
+  return showDatePicker(
+    context: context,
+    initialDate: initial,
+    firstDate: DateTime(now.year - 10),
+    lastDate: DateTime(now.year, now.month, now.day),
+  );
+}
+
+String? _requiredAmount(String? value) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return 'Enter an amount, or 0';
+  return double.tryParse(text) == null ? 'Enter a number' : null;
+}
+
+String? _optionalAmount(String? value) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return null;
+  return double.tryParse(text) == null ? 'Enter a number' : null;
+}
+
+/// The amount [controller] holds, in [currency], or null when it is blank.
+Money? _amountIn(TextEditingController controller, Currency currency) {
+  final text = controller.text.trim();
+  if (text.isEmpty) return null;
+  final parsed = double.tryParse(text);
+  if (parsed == null) return null;
+  return Money.fromMajor(parsed, currency);
+}
+
+String _majorText(Money money) {
+  final major = money.majorUnits;
+  return major == major.roundToDouble()
+      ? major.toStringAsFixed(0)
+      : major.toString();
 }
 
 /// The "last 4 card digits" field, shared by every form on this screen.

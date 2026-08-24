@@ -31,21 +31,41 @@ All of this is intended. None of it is a fault.
 
 ## The one thing that needs saying out loud
 
-**A migrated card's opening debt figure cannot be corrected in place.**
-
-An account's *class* is correctable — the edit sheet has a "Counted as" control,
-so an account wrongly filed as a card can be put back. But `openingBalance` and
-`openingBalanceDate` are deliberately absent from `Account.copyWith` and from
-`AccountActions.update`: they are facts about the past, and changing one would
-silently move every balance derived since.
+**A migrated card's opening debt figure is correctable, but not from the edit
+form.**
 
 A card created **after** this release is asked "Owed today" and dated at the
 moment of entry. A card that existed **before** it inherits whatever the v6
-backfill left and a null date. If that figure is wrong, the only route today is
-delete-and-recreate — which destroys the card's transaction history.
+backfill left and a null date, and on a card that inherited number is the whole
+basis of the reported debt — a liability is never anchored by a bank-quoted
+balance, so nothing later in the sum can correct it.
 
-If a user writes in about a wrong card balance, that is the honest answer, and a
-one-time "set what this card owes" affordance is the fix worth building next.
+The edit sheet still cannot touch it. `openingBalance` and `openingBalanceDate`
+remain deliberately absent from `Account.copyWith` and from
+`AccountActions.update`: those paths run on every rename and re-type, and a
+figure movable from there would move *silently*, taking every balance derived
+since with it.
+
+The correction is a separate action instead — **"Correct what this card started
+owing"**, at the foot of the edit sheet, worded "Correct what this account
+started with" on a bank account. It opens its own sheet, asks for the figure and
+the day it describes, and **shows the balance the change will produce before
+committing it**. That is what makes it deliberate rather than silent, and it is
+the whole reason it is allowed to exist beside a `copyWith` that refuses.
+
+Notes for support:
+
+- It is offered on **every** account, and **every time** — not only on cards,
+  and not only while the account has never stated an opening figure. A user who
+  typos their correction can correct it again; the alternative strands them back
+  in delete-and-recreate, which is the trap this removes.
+- On a **bank account with imported bank messages** the correction may change
+  nothing on screen, and the confirmation says so: a balance the bank has quoted
+  since replaces the opening figure entirely. On a **card** it always bites.
+- The day is stated as a day and stored as an instant: today keeps the
+  submission time, so this morning's imports are not applied on top of a figure
+  that already contains them; an earlier day keeps its midnight, so that day's
+  are not swallowed. `openingBalanceInstant` owns that rule for both sheets.
 
 ## What was preserved
 

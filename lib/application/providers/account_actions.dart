@@ -6,6 +6,7 @@ import '../../domain/enums/account_type.dart';
 import '../../domain/enums/currency.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
+import '../services/budget/account_balance_sync.dart';
 import 'account_providers.dart';
 import 'budget_providers.dart';
 import 'insights_providers.dart';
@@ -105,6 +106,104 @@ class AccountActions {
             updatedAt: DateTime.now(),
           ),
         );
+
+    _invalidate();
+    return updated;
+  }
+
+  /// What restating [account]'s opening figure to [openingBalance] as of [asOf]
+  /// would leave on screen, without writing anything.
+  ///
+  /// Offered so the confirmation can show the resulting balance before the
+  /// change is committed. That is what makes a restatement deliberate rather
+  /// than silent, and it is the whole reason this operation is allowed to touch
+  /// a figure [update] is forbidden to: the user sees the consequence, not just
+  /// the cause.
+  ///
+  /// Derived by running the real [deriveAccountBalance] over the real rows,
+  /// rather than by adding the difference to the balance on record. A second
+  /// implementation would be free to disagree with the one that actually runs a
+  /// moment later, and the case it would get wrong is the ordinary one: an
+  /// asset account whose bank has quoted a balance is *anchored*, so the
+  /// opening figure never enters the sum and the difference is zero however
+  /// large the restatement. [OpeningRestatement.supersededByBank] reports that
+  /// case so the sheet can say so.
+  Future<OpeningRestatement> previewOpeningRestatement(
+    Account account, {
+    required Money openingBalance,
+    required DateTime asOf,
+  }) async {
+    _requireCurrency(openingBalance, account.currency, 'openingBalance');
+
+    final restated = account.withRestatedOpeningBalance(
+      openingBalance: openingBalance,
+      asOf: asOf,
+    );
+    final transactions = await _ref
+        .read(transactionRepositoryProvider)
+        .getAffectingAccount(account.id);
+
+    return OpeningRestatement(
+      balance: deriveAccountBalance(
+        account: restated,
+        transactions: transactions,
+      ),
+      supersededByBank: isBalanceAnchored(
+        account: restated,
+        transactions: transactions,
+      ),
+    );
+  }
+
+  /// Restates what [account] opened with, amount and date together.
+  ///
+  /// Separate from [update] on purpose, and the separation is the design.
+  /// [update] runs on every ordinary edit and must never move the opening
+  /// figure: it is a fact about the past, and moving it silently moves every
+  /// balance derived since. This is the deliberate, named, confirmed correction
+  /// - the one an account migrated into v8 needs, because it never stated an
+  /// opening figure at all. It inherited whatever `current_balance_minor` held
+  /// at backfill time and a null date, and on a credit card that inherited
+  /// number is the whole basis of the reported debt, since a liability is never
+  /// anchored by a bank-quoted balance. The only route before this was
+  /// delete-and-recreate, which destroys the account's transactions.
+  ///
+  /// [openingBalance] is signed from the holder's point of view, exactly as in
+  /// [create]: a card owing E£25,000 is passed −2500000. Stored positive it
+  /// reads as a card holding money, `outstandingBalance` clamps the debt to
+  /// zero, and the whole limit reports as available.
+  ///
+  /// [asOf] is an instant. Pass `openingBalanceInstant(day, DateTime.now())`
+  /// rather than a picked day: `deriveAccountBalance` applies a row dated
+  /// exactly on the opening instant, so midnight on *today* re-applies this
+  /// morning's imports on top of a figure that already contains them, while
+  /// borrowing today's clock onto an *earlier* day swallows that day's.
+  ///
+  /// Goes through `AccountRepository.update`, which writes the whole row, and
+  /// not `updateBalance`, which writes `current_balance_minor` alone and would
+  /// leave the restatement a silent no-op.
+  ///
+  /// The sync afterwards is not housekeeping. `current_balance_minor` is
+  /// derived from the opening figure, so without it the database holds the
+  /// corrected opening balance while every screen keeps showing the balance
+  /// derived from the old one - the user corrects the figure, sees nothing
+  /// move, and has no way to tell whether it worked.
+  Future<Account> restateOpeningBalance(
+    Account account, {
+    required Money openingBalance,
+    required DateTime asOf,
+  }) async {
+    _requireCurrency(openingBalance, account.currency, 'openingBalance');
+
+    final updated = await _ref.read(accountRepositoryProvider).update(
+          account.withRestatedOpeningBalance(
+            openingBalance: openingBalance,
+            asOf: asOf,
+            updatedAt: DateTime.now(),
+          ),
+        );
+
+    await _ref.read(accountBalanceSyncProvider).sync(account.id);
 
     _invalidate();
     return updated;
@@ -211,6 +310,31 @@ class AccountActions {
     _ref.invalidate(currentMonthSummaryProvider);
     _ref.invalidate(periodSummaryProvider);
   }
+}
+
+/// What a restatement would leave on screen, and whether the user will see it.
+///
+/// Two figures rather than one because "nothing changed" has two very different
+/// meanings here. An asset account whose bank has quoted a balance is anchored:
+/// `deriveAccountBalance` starts from the quoted figure and the opening balance
+/// never enters the sum, so restating it correctly changes nothing at all. Told
+/// only the unchanged [balance], a user reads that as a failed save and tries
+/// again with a bigger number. [supersededByBank] is what lets the sheet say
+/// why instead.
+class OpeningRestatement {
+  /// The balance that would be derived and shown, signed from the holder's
+  /// point of view - negative on a liability. See [AccountClass].
+  final Money balance;
+
+  /// Whether a bank-quoted balance supersedes the opening figure, making the
+  /// restatement invisible on screen. Always false for a liability, which is
+  /// never anchored - see `isBalanceAnchored`.
+  final bool supersededByBank;
+
+  const OpeningRestatement({
+    required this.balance,
+    required this.supersededByBank,
+  });
 }
 
 /// Provider for account write operations.

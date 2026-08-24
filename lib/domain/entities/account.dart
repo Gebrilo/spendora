@@ -61,9 +61,17 @@ class Account extends Equatable {
   /// quoted, so the figure typed into the add-account form used to survive only
   /// until the first import, and there was then nothing left to derive from.
   ///
-  /// Set once, at creation, and never written again. Editing an account through
-  /// `AccountActions.update` deliberately leaves it alone: it is a fact about
-  /// the past, and changing it would silently move every balance derived since.
+  /// Set at creation, and never written by an ordinary edit. Editing an account
+  /// through `AccountActions.update` deliberately leaves it alone: it is a fact
+  /// about the past, and changing it would silently move every balance derived
+  /// since.
+  ///
+  /// The one exception is [withRestatedOpeningBalance], which exists because an
+  /// account migrated into v8 never stated this figure at all - it inherited
+  /// whatever `current_balance_minor` happened to hold - and on a liability
+  /// that figure is the entire basis of the reported debt, since a liability is
+  /// never anchored by a bank-quoted balance. That method is a separate,
+  /// confirmed operation and not a relaxation of this rule; see its own doc.
   final Money openingBalance;
 
   /// The date [openingBalance] describes, or null for "beginning of time".
@@ -79,7 +87,9 @@ class Account extends Equatable {
   /// Absent from [copyWith] for the same reason [openingBalance] is. The two
   /// are one fact about the past stated in two columns, and moving the date
   /// would silently move every balance derived since just as surely as moving
-  /// the amount would.
+  /// the amount would. [withRestatedOpeningBalance] moves both together, which
+  /// is the only way either may move: a restated amount left on the old date
+  /// is the double-count `deriveAccountBalance`'s date guard exists to kill.
   final DateTime? openingBalanceDate;
 
   /// Currency for this account
@@ -333,6 +343,66 @@ class Account extends Equatable {
       maskedCardDigits: maskedCardDigits ?? this.maskedCardDigits,
       isActive: isActive ?? this.isActive,
       displayOrder: displayOrder ?? this.displayOrder,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? DateTime.now(),
+    );
+  }
+
+  /// This account with its opening figure restated, amount and date together.
+  ///
+  /// Deliberately not a parameter on [copyWith], and the distinction is the
+  /// whole design. [copyWith] runs on every ordinary edit - a rename, a
+  /// re-type, a credit limit - and an opening balance reachable from there
+  /// would move *silently*, taking every balance derived since with it. This
+  /// method is reachable only from `AccountActions.restateOpeningBalance`,
+  /// which is named for what it does, confirmed in front of the user, and
+  /// followed by a re-derivation so the new figure is on screen rather than
+  /// waiting to surprise them.
+  ///
+  /// It exists because an account migrated into v8 never stated an opening
+  /// figure. It inherited whatever `current_balance_minor` held at backfill
+  /// time and a null date, and on a credit card that inherited number is the
+  /// entire basis of the reported debt: a liability is never anchored by a
+  /// bank-quoted balance, so nothing later in the sum can correct it. Before
+  /// this the only route was delete-and-recreate, which takes the account's
+  /// transaction history with it.
+  ///
+  /// [openingBalance] is signed from the holder's point of view, exactly as
+  /// [currentBalance] and `AccountActions.create` are: a card owing E£25,000
+  /// is passed −2500000. Passed +2500000 the card reads as a pool of money the
+  /// user can spend, which is the bug [AccountClass] was added to fix.
+  ///
+  /// [asOf] is an instant, not a day - `openingBalanceInstant` in
+  /// `accounts_screen.dart` is what turns a picked day into one, and there must
+  /// not be a second implementation of that rule. Midnight on today is wrong:
+  /// `deriveAccountBalance` applies a row dated at or after this instant, so a
+  /// purchase made this morning would be added on top of a figure the user read
+  /// this afternoon that already contains it.
+  ///
+  /// [currentBalance] is deliberately carried over untouched rather than set to
+  /// [openingBalance]. It is derived, not stated - `AccountBalanceSync.sync`
+  /// recomputes it from the rows straight afterwards, and writing a guess here
+  /// would be visible for exactly as long as it took to be overwritten, while
+  /// being wrong for any account with movements since [asOf].
+  Account withRestatedOpeningBalance({
+    required Money openingBalance,
+    required DateTime asOf,
+    DateTime? updatedAt,
+  }) {
+    return Account(
+      id: id,
+      name: name,
+      type: type,
+      institution: institution,
+      currentBalance: currentBalance,
+      accountClass: accountClass,
+      creditLimit: creditLimit,
+      openingBalance: openingBalance,
+      openingBalanceDate: asOf,
+      currency: currency,
+      maskedCardDigits: maskedCardDigits,
+      isActive: isActive,
+      displayOrder: displayOrder,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );
