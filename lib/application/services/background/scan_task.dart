@@ -286,6 +286,9 @@ Future<bool> _runSweepFromContainer(ProviderContainer container) async {
   final EnvelopeSpendSync spendSync = EnvelopeSpendSync(
     envelopeRepository: container.read(envelopeRepositoryProvider),
     transactionRepository: transactions,
+    // The sweep is exactly the path this matters on: it reads months of SMS,
+    // and rows predating an account's opening balance are already inside it.
+    accountRepository: container.read(accountRepositoryProvider),
     // Buffered rather than delivered: whether a crossing found while catching
     // up on three months of history deserves a notification cannot be decided
     // until the sweep is over and its size is known. The *level* is still

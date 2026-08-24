@@ -127,6 +127,7 @@ void main() {
         envelopeSpendSync: EnvelopeSpendSync(
           envelopeRepository: _UnusedEnvelopes(),
           transactionRepository: rows,
+          accountRepository: accounts,
         ),
       ),
       rows: rows,
@@ -232,6 +233,7 @@ void main() {
       envelopeSpendSync: EnvelopeSpendSync(
         envelopeRepository: _UnusedEnvelopes(),
         transactionRepository: rows,
+        accountRepository: accounts,
       ),
     );
 
@@ -269,6 +271,9 @@ void main() {
       envelopeSpendSync: EnvelopeSpendSync(
         envelopeRepository: envelopes,
         transactionRepository: rows,
+        // No account on record states an opening date, so the repaired row
+        // still reaches the envelope's spend.
+        accountRepository: _FakeAccounts(const []),
       ),
     );
 
@@ -340,6 +345,9 @@ class _FakeAccounts implements AccountRepository {
   _FakeAccounts(List<Account> accounts) : _accounts = [...accounts];
 
   final List<Account> _accounts;
+
+  @override
+  Future<List<Account>> getAll() async => List<Account>.of(_accounts);
 
   @override
   Future<Account?> getById(AccountId id) async {

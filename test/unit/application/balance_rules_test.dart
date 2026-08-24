@@ -192,6 +192,9 @@ Future<SpendingSummary> _summary(List<Transaction> ledger) {
   return InsightsService(
     transactionRepository: _LedgerTransactions(ledger),
     envelopeRepository: _UnusedEnvelopes(),
+    // No account states an opening date, so every row in the ledger counts -
+    // which is what these totals were written against.
+    accountRepository: _FakeAccounts(const []),
   ).getSpendingSummary(
     startDate: DateTime(2026, 1, 1),
     endDate: DateTime(2027, 1, 1),

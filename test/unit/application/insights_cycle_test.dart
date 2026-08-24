@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/services/insights/insights_service.dart';
+import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/transaction.dart';
 import 'package:spendora/domain/enums/enums.dart';
+import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
@@ -16,6 +18,7 @@ void main() {
     service = InsightsService(
       transactionRepository: transactions,
       envelopeRepository: _UnusedEnvelopes(),
+      accountRepository: _UnusedAccounts(),
     );
   });
 
@@ -121,6 +124,7 @@ void main() {
       return InsightsService(
         transactionRepository: _LedgerTransactions(ledger),
         envelopeRepository: _UnusedEnvelopes(),
+        accountRepository: _UnusedAccounts(),
       ).getSpendingSummary(
         startDate: DateTime(2026, 8, 1),
         endDate: DateTime(2026, 9, 1),
@@ -204,6 +208,18 @@ class _LedgerTransactions implements TransactionRepository {
 }
 
 class _UnusedEnvelopes implements EnvelopeRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName} not used by this test');
+}
+
+/// No accounts, so no account states an opening date and every row in the
+/// ledger reaches the totals - the behaviour these cycle tests were written
+/// against.
+class _UnusedAccounts implements AccountRepository {
+  @override
+  Future<List<Account>> getAll() async => const [];
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('${invocation.memberName} not used by this test');

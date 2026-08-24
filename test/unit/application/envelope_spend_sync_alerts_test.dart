@@ -6,6 +6,7 @@ import 'package:spendora/application/services/notifications/budget_alert_evaluat
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/transaction.dart';
 import 'package:spendora/domain/enums/enums.dart';
+import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/value_objects.dart';
@@ -13,6 +14,8 @@ import 'package:spendora/domain/value_objects/value_objects.dart';
 class _MockEnvelopeRepository extends Mock implements EnvelopeRepository {}
 
 class _MockTransactionRepository extends Mock implements TransactionRepository {}
+
+class _MockAccountRepository extends Mock implements AccountRepository {}
 
 /// Budget alert behaviour of [EnvelopeSpendSync].
 ///
@@ -31,6 +34,7 @@ void main() {
 
   late _MockEnvelopeRepository envelopeRepo;
   late _MockTransactionRepository transactionRepo;
+  late _MockAccountRepository accountRepo;
   late List<({Envelope envelope, BudgetAlertLevel level})> delivered;
   late List<Transaction> transactions;
 
@@ -130,6 +134,7 @@ void main() {
     return EnvelopeSpendSync(
       envelopeRepository: envelopeRepo,
       transactionRepository: transactionRepo,
+      accountRepository: accountRepo,
       onAlert: withCallback
           ? (onAlert ??
               (envelope, level) async {
@@ -148,10 +153,14 @@ void main() {
   setUp(() {
     envelopeRepo = _MockEnvelopeRepository();
     transactionRepo = _MockTransactionRepository();
+    accountRepo = _MockAccountRepository();
     delivered = [];
     transactions = [];
     when(() => transactionRepo.getByEnvelope(envelopeId))
         .thenAnswer((_) async => transactions);
+    // No account states an opening date here, so every row still counts and
+    // these tests stay about alert thresholds and nothing else.
+    when(() => accountRepo.getAll()).thenAnswer((_) async => const []);
   });
 
   group('EnvelopeSpendSync budget alerts', () {

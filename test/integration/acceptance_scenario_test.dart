@@ -460,10 +460,12 @@ Future<_Books> _openBooks() async {
     spendSync: EnvelopeSpendSync(
       envelopeRepository: envelopes,
       transactionRepository: transactions,
+      accountRepository: accounts,
     ),
     insights: InsightsService(
       transactionRepository: transactions,
       envelopeRepository: envelopes,
+      accountRepository: accounts,
     ),
   );
 }

@@ -7,6 +7,7 @@ import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/transaction.dart';
 import 'package:spendora/domain/enums/enums.dart';
+import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
@@ -114,6 +115,7 @@ void main() {
           purchase(Money.fromMajor(60, Currency.usd)),
           purchase(Money.egp(10000)),
         ]),
+        accountRepository: _StubAccounts([egpAccount()]),
       );
 
       await sync.sync(envelopeId);
@@ -132,6 +134,7 @@ void main() {
           purchase(Money.egp(10000)),
         ]),
         envelopeRepository: _StubEnvelopes(null),
+        accountRepository: _StubAccounts([egpAccount()]),
       );
 
       final summary = await service.getSpendingSummary(
@@ -151,6 +154,7 @@ void main() {
           purchase(Money.egp(10000)),
         ]),
         envelopeRepository: _StubEnvelopes(envelope),
+        accountRepository: _StubAccounts([egpAccount()]),
       );
 
       final breakdown = await service.getEnvelopeBreakdown(
@@ -232,6 +236,22 @@ class _StubEnvelopes implements EnvelopeRepository {
 
   @override
   Future<void> setAlertLevel(EnvelopeId id, int level) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName} not used by this test');
+}
+
+/// Serves the accounts the opening-date rule is read from. None of them states
+/// an opening date, so every row still counts and these tests stay about
+/// currency and nothing else.
+class _StubAccounts implements AccountRepository {
+  _StubAccounts(this._accounts);
+
+  final List<Account> _accounts;
+
+  @override
+  Future<List<Account>> getAll() async => _accounts;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

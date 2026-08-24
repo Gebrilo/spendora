@@ -1,11 +1,14 @@
+import '../../../domain/entities/account.dart';
 import '../../../domain/entities/envelope.dart';
 import '../../../domain/enums/transaction_status.dart';
 import '../../../domain/enums/transaction_type.dart';
+import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
 import '../notifications/budget_alert_evaluator.dart';
+import 'opening_balance_window.dart';
 
 /// Keeps `envelopes.spent_amount_minor` in step with the transactions
 /// assigned to each envelope, and raises a budget alert when a spend change
@@ -33,6 +36,22 @@ import '../notifications/budget_alert_evaluator.dart';
 /// subsystem: the decision of *what* a notification says (and whether the body
 /// may name amounts and merchants at all - see the `genericNotifications`
 /// privacy preference) belongs to the caller that wires the callback up.
+///
+/// ## Why an envelope sync reads accounts
+///
+/// A transaction dated before its account's opening balance date is already
+/// inside the figure the user typed when they opened the account, and
+/// `deriveAccountBalance` drops it for that reason. This has to drop it too, or
+/// the two halves of `deriveUnallocatedMoney` stop describing the same rows:
+/// the account balance is right, the envelopes are spent down by purchases that
+/// balance already accounts for, and the pool - which
+/// `BudgetCycleService._closeCycle` pays out as real money - is understated by
+/// exactly that spending. Silent, and banked. The rule itself lives in
+/// `opening_balance_window.dart`; see there for why it is one function.
+///
+/// The date comes from each row's **own** account. One envelope can hold rows
+/// from several accounts, opened on different days or on no stated day at all,
+/// so there is no single date for an envelope to be filtered by.
 class EnvelopeSpendSync {
   /// Warning threshold used when no [warnPercentReader] is supplied.
   ///
@@ -42,6 +61,21 @@ class EnvelopeSpendSync {
 
   final EnvelopeRepository _envelopeRepository;
   final TransactionRepository _transactionRepository;
+
+  /// Read for [Account.openingBalanceDate] and nothing else - see "Why an
+  /// envelope sync reads accounts" above.
+  ///
+  /// Required rather than optional on purpose. A nullable one defaulting to
+  /// "apply everything" would let a caller wired up without it silently go back
+  /// to double-counting pre-opening spending, and nothing on screen would say
+  /// so; making it required means every construction site has to have looked at
+  /// this at least once.
+  ///
+  /// An initializing formal like [onAlert] and [warnPercentReader], rather than
+  /// a private field assigned in the initializer list like the two repositories
+  /// above: a named parameter cannot be private, so the private form has to be
+  /// written out twice and `prefer_initializing_formals` fires on every one.
+  final AccountRepository accountRepository;
 
   /// Called when a spend change crosses an alert threshold. Optional so tests
   /// and callers that do not want alerts can omit it.
@@ -76,6 +110,7 @@ class EnvelopeSpendSync {
   EnvelopeSpendSync({
     required EnvelopeRepository envelopeRepository,
     required TransactionRepository transactionRepository,
+    required this.accountRepository,
     this.onAlert,
     this.warnPercentReader,
   })  : _envelopeRepository = envelopeRepository,
@@ -84,10 +119,21 @@ class EnvelopeSpendSync {
   /// Recomputes and stores the spent amount for a single envelope, then
   /// evaluates the result against the budget alert thresholds.
   Future<void> sync(EnvelopeId envelopeId) async {
+    await _sync(envelopeId, _AccountIndex(accountRepository));
+  }
+
+  Future<void> _sync(EnvelopeId envelopeId, _AccountIndex accounts) async {
     final envelope = await _envelopeRepository.getById(envelopeId);
     if (envelope == null) return;
 
-    final transactions = await _transactionRepository.getByEnvelope(envelopeId);
+    final assigned = await _transactionRepository.getByEnvelope(envelopeId);
+
+    // Rows already inside their account's opening balance are dropped before
+    // anything is summed. Skipped entirely when there is nothing to judge, so
+    // an envelope with no transactions still costs no account query at all.
+    final transactions = assigned.isEmpty
+        ? assigned
+        : afterOpeningBalances(assigned, await accounts.read());
 
     var spentMinor = 0;
     for (final tx in transactions) {
@@ -127,9 +173,14 @@ class EnvelopeSpendSync {
   }
 
   /// Recomputes the spent amount for several envelopes.
+  ///
+  /// The accounts are read at most once for the whole batch rather than once
+  /// per envelope: a background sweep syncs every envelope in the period, and
+  /// an opening balance cannot move part-way through one.
   Future<void> syncAll(Iterable<EnvelopeId> envelopeIds) async {
+    final accounts = _AccountIndex(accountRepository);
     for (final id in envelopeIds) {
-      await sync(id);
+      await _sync(id, accounts);
     }
   }
 
@@ -211,5 +262,28 @@ class EnvelopeSpendSync {
       // its own error reporting; a failed notification must neither fail the
       // transaction that triggered it nor stop the level being recorded.
     }
+  }
+}
+
+/// The accounts, read at most once and then reused.
+///
+/// [EnvelopeSpendSync.sync] runs after **every** transaction the user enters,
+/// and the opening-date rule needs an account per row. Looking one up per
+/// transaction would be an N+1 query on a path the user drives by hand; this
+/// turns it into one `getAll` per sync, and none at all for an envelope with no
+/// transactions.
+///
+/// Lazy rather than loaded in the constructor so that "none at all" is
+/// reachable, and scoped to a single [EnvelopeSpendSync.sync] or
+/// [EnvelopeSpendSync.syncAll] rather than held on the service, so an account
+/// edited between two syncs is seen by the second one.
+class _AccountIndex {
+  final AccountRepository _repository;
+  Map<AccountId, Account>? _loaded;
+
+  _AccountIndex(this._repository);
+
+  Future<Map<AccountId, Account>> read() async {
+    return _loaded ??= indexAccountsById(await _repository.getAll());
   }
 }

@@ -6,6 +6,7 @@ import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
+import 'opening_balance_window.dart';
 
 /// Keeps `accounts.current_balance_minor` in step with the money recorded as
 /// moving in and out of each account.
@@ -266,15 +267,26 @@ bool isBalanceAnchored({
 /// anchor is chosen, so a stale quoted balance from before the user stated
 /// their opening figure cannot become the anchor and overwrite it. See
 /// [deriveAccountBalance], which explains each of the three tests.
+///
+/// The pre-opening test is [countsAfterOpeningBalance] rather than a `where`
+/// written out here, because `EnvelopeSpendSync` and `InsightsService` apply
+/// the same rule and are meant to agree with this one about which rows exist -
+/// `deriveUnallocatedMoney` subtracts the envelope side from the account side,
+/// so a second copy drifting would move money rather than a screen. The other
+/// two tests stay local: they compare against *this account's* currency and
+/// status, which is not what the other two callers mean by either.
+///
+/// [account] is deliberately the account being derived and not `tx.accountId`.
+/// A transfer *into* this account is a row belonging to another one, and it is
+/// this account's opening figure that would double-count it.
 List<Transaction> _countingTowards(
   Account account,
   List<Transaction> transactions,
 ) {
-  final opening = account.openingBalanceDate;
   return transactions
       .where((tx) => tx.status != TransactionStatus.ignored)
       .where((tx) => tx.amount.currency == account.currency)
-      .where((tx) => opening == null || !tx.transactionDate.isBefore(opening))
+      .where((tx) => countsAfterOpeningBalance(account, tx))
       .toList();
 }
 

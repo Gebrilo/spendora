@@ -36,6 +36,25 @@ class _MockAccountRepository extends Mock implements AccountRepository {}
 class _MockBudgetPeriodRepository extends Mock
     implements BudgetPeriodRepository {}
 
+/// A user with no accounts on record.
+///
+/// Overridden rather than left to the real repository for the same reason
+/// [_NoCardsRepository] is: the unoverridden one opens the on-disk database,
+/// and `EnvelopeSpendSync` now reads the accounts to find each transaction's
+/// opening-balance date. No account means no account states one, so every
+/// transaction assigned to an envelope still counts - which is what these
+/// alert-threshold figures were written against.
+class _NoAccountsRepository implements AccountRepository {
+  const _NoAccountsRepository();
+
+  @override
+  Future<List<Account>> getAll() async => const <Account>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName} not used by this test');
+}
+
 class _MockCategorizationEngine extends Mock implements CategorizationEngine {}
 
 /// A user who has registered no cards - which is every install that exists
@@ -285,6 +304,9 @@ void main() {
         userPreferencesRepositoryProvider.overrideWithValue(preferencesRepo),
         envelopeRepositoryProvider.overrideWithValue(envelopeRepo),
         transactionRepositoryProvider.overrideWithValue(transactionRepo),
+        accountRepositoryProvider.overrideWithValue(
+          const _NoAccountsRepository(),
+        ),
         ...extraOverrides,
       ],
     );
@@ -604,6 +626,7 @@ void main() {
       final EnvelopeSpendSync sync = EnvelopeSpendSync(
         envelopeRepository: envelopeRepo,
         transactionRepository: transactionRepo,
+        accountRepository: const _NoAccountsRepository(),
         onAlert: dispatcher.envelopeThresholdCrossed,
         warnPercentReader: () {
           readerCalls++;

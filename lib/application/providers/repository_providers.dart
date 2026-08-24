@@ -81,6 +81,7 @@ final envelopeSpendSyncProvider = Provider<EnvelopeSpendSync>((ref) {
   return EnvelopeSpendSync(
     envelopeRepository: ref.watch(envelopeRepositoryProvider),
     transactionRepository: ref.watch(transactionRepositoryProvider),
+    accountRepository: ref.watch(accountRepositoryProvider),
     onAlert: dispatcher.envelopeThresholdCrossed,
     warnPercentReader: dispatcher.envelopeWarnPercent,
   );

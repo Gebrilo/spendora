@@ -66,6 +66,17 @@ Notes for support:
   submission time, so this morning's imports are not applied on top of a figure
   that already contains them; an earlier day keeps its midnight, so that day's
   are not swallowed. `openingBalanceInstant` owns that rule for both sheets.
+- **That day now governs the envelopes and the Insights screen as well as the
+  balance.** A transaction dated before it is inside the figure the user typed,
+  so it is not spent out of an envelope and not reported as spending. This used
+  to be true of the balance only, which is why someone who typed today's figure
+  and then let the scanner read ninety days of SMS saw a correct balance beside
+  envelopes emptied by purchases that balance already covered. Support
+  consequence: after a long backfill, envelope *Spent* and the Insights totals
+  may show **less** than the raw transaction list on an account whose opening
+  date is recent. That is correct, and it is what keeps *Left to budget* - the
+  figure the cycle sweep banks - from moving when the scan window changes. A
+  row dated exactly *on* the opening day still counts.
 
 ## What was preserved
 
@@ -99,11 +110,21 @@ idempotent migration statements, which is a decision above this change.
   credit branch cannot be produced through any screen yet.
 - **Transfer pickers do not filter by currency.** An EGP transfer naming a USD
   account leaves the source and never arrives, with no error.
-- **The opening-balance date is honoured by the balance derivation only.**
-  `EnvelopeSpendSync` and `InsightsService` still count pre-opening rows, so a
-  backfill scan after typing today's balance spends envelopes down by purchases
-  that balance already includes. Understates the budgeting pool — the safe
-  direction, but silent.
+- **Envelope spend is not scoped to the budget period.** Bigger than it looks,
+  and reachable on the default settings. `EnvelopeSpendSync` sums
+  `getByEnvelope`, which is *every* transaction ever assigned to that envelope,
+  and nothing compares the row's date against the period the envelope belongs
+  to. Ingestion categorises against `ensureCurrentPeriod()` — today's period —
+  whatever date the message carries, and the first background sweep after
+  install reads 90 days of SMS by default (`scanLookbackDays`, up to 730). So a
+  quarter of old purchases lands in *this month's* envelopes. The review inbox
+  and the manual form do the same thing by hand: both offer
+  `currentEnvelopesProvider`, and the form's date picker goes back five years.
+  Rollover does not correct it — `_closeCycle` banks `availableAmount`, which is
+  computed from that inflated spend — and the two screens disagree, because
+  Insights *is* date-filtered while envelope *Spent* is not. Fixing it means
+  deciding which period an old transaction belongs to, which is a behavioural
+  change well beyond the opening-date rule and is deliberately not made here.
 - **The transfer linker is wired but dormant.** It joins the two SMS of one
   transfer, and CIB is the only parser shipped, so the second bank's message is
   never ingested. It starts working when a second parser exists.

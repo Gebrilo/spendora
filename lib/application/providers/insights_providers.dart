@@ -12,6 +12,9 @@ final insightsServiceProvider = Provider<InsightsService>((ref) {
   return InsightsService(
     transactionRepository: transactionRepo,
     envelopeRepository: envelopeRepo,
+    // Read only for each account's opening-balance date, so a backfill scan
+    // cannot report spending the user's typed opening balance already covers.
+    accountRepository: ref.watch(accountRepositoryProvider),
   );
 });
 

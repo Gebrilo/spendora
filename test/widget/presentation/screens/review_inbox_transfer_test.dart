@@ -575,6 +575,7 @@ void main() {
             EnvelopeSpendSync(
               envelopeRepository: envelopes,
               transactionRepository: transactions,
+              accountRepository: accounts,
             ),
           ),
         ],

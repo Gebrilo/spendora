@@ -1,21 +1,34 @@
 import '../../../core/constants/transaction_labels.dart';
+import '../../../domain/entities/account.dart';
 import '../../../domain/entities/budget_period.dart';
 import '../../../domain/entities/transaction.dart';
 import '../../../domain/enums/transaction_type.dart';
+import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/value_objects/money.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/enums/currency.dart';
+import '../budget/opening_balance_window.dart';
 
 /// Service for calculating financial insights and summaries.
 class InsightsService {
   final TransactionRepository _transactionRepository;
   final EnvelopeRepository _envelopeRepository;
 
+  /// Read for [Account.openingBalanceDate] and nothing else - see
+  /// [_reportableRows].
+  ///
+  /// An initializing formal rather than a private field assigned in the
+  /// initializer list like the two above, because a named parameter cannot be
+  /// private and the private form therefore trips
+  /// `prefer_initializing_formals` on every constructor that uses it.
+  final AccountRepository accountRepository;
+
   InsightsService({
     required TransactionRepository transactionRepository,
     required EnvelopeRepository envelopeRepository,
+    required this.accountRepository,
   })  : _transactionRepository = transactionRepository,
         _envelopeRepository = envelopeRepository;
 
@@ -43,15 +56,68 @@ class InsightsService {
         .toList();
   }
 
+  /// The rows in [startDate]..[endDate] this screen may report on.
+  ///
+  /// [_inCurrency], and then the opening-balance drop: a transaction dated
+  /// before its own account's [Account.openingBalanceDate] describes money that
+  /// is already inside the figure the user typed when they opened the account.
+  /// `deriveAccountBalance` refuses to apply it twice, and so must this - a
+  /// user who types today's balance and then lets a backfill scan read ninety
+  /// days of SMS would otherwise open Insights to a month of "spending" they had
+  /// already accounted for, and to a savings rate computed against it.
+  ///
+  /// Applied to *every* method here rather than only to [getSpendingSummary],
+  /// because they are read side by side on one screen: a breakdown or a
+  /// merchant table still counting the dropped rows would total to more than
+  /// the summary above it, with nothing on screen to explain the difference.
+  ///
+  /// [accountsById] is passed in rather than read here so a caller asking for
+  /// several ranges pays for one `getAll` and not one per range - see
+  /// [getMonthlyTrend], which asks for six. The rule needs an account per row,
+  /// and looking one up per row would be an N+1 query.
+  Future<List<Transaction>> _reportableRows({
+    required DateTime startDate,
+    required DateTime endDate,
+    required Currency currency,
+    required Map<AccountId, Account> accountsById,
+  }) async {
+    final inRange = _inCurrency(
+      await _transactionRepository.getByDateRange(startDate, endDate),
+      currency,
+    );
+    return afterOpeningBalances(inRange, accountsById);
+  }
+
+  /// The accounts, keyed by id, for the opening-date rule in [_reportableRows].
+  Future<Map<AccountId, Account>> _openingDates() async {
+    return indexAccountsById(await accountRepository.getAll());
+  }
+
   /// Gets spending summary for a date range.
   Future<SpendingSummary> getSpendingSummary({
     required DateTime startDate,
     required DateTime endDate,
     Currency currency = Currency.egp,
   }) async {
-    final transactions = _inCurrency(
-      await _transactionRepository.getByDateRange(startDate, endDate),
-      currency,
+    return _spendingSummary(
+      startDate: startDate,
+      endDate: endDate,
+      currency: currency,
+      accountsById: await _openingDates(),
+    );
+  }
+
+  Future<SpendingSummary> _spendingSummary({
+    required DateTime startDate,
+    required DateTime endDate,
+    required Currency currency,
+    required Map<AccountId, Account> accountsById,
+  }) async {
+    final transactions = await _reportableRows(
+      startDate: startDate,
+      endDate: endDate,
+      currency: currency,
+      accountsById: accountsById,
     );
 
     var totalIncome = Money.zero(currency);
@@ -96,14 +162,20 @@ class InsightsService {
           // on a transaction row distinguishes a savings deposit from a card
           // payment.** Both are a `transfer` carrying a `transferToAccountId`
           // and no envelope. The only signal is the destination account's
-          // `accountClass`, and this service loads no accounts at all - it
-          // holds a `TransactionRepository` and an `EnvelopeRepository` and
-          // nothing else. So the work is not "fill in this case": it is to take
-          // an `AccountRepository`, resolve `transferToAccountId`, and exclude
-          // every `AccountClass.liability` destination - overdrafts included,
-          // which are `bank`-typed and so are missed by testing for
+          // `accountClass`. So the work is to resolve `transferToAccountId`
+          // against [accountRepository] and exclude every
+          // `AccountClass.liability` destination - overdrafts included, which
+          // are `bank`-typed and so are missed by testing for
           // `AccountType.creditCard`. Inferring it from the transaction row is
           // not possible, and guessing sweeps every card payment into savings.
+          //
+          // What changed since this was written: the service now *does* hold an
+          // `AccountRepository`, for the opening-balance rule in
+          // [_reportableRows], so the missing dependency is no longer the
+          // obstacle. Everything else above still stands, and this branch stays
+          // empty until somebody decides the destination rule deliberately -
+          // filling it in on the strength of the repository being to hand is
+          // exactly how a card payment becomes a second helping of spending.
           break;
         case TransactionType.refund:
           // Refunds reduce expenses
@@ -142,9 +214,11 @@ class InsightsService {
     Currency currency = Currency.egp,
   }) async {
     final envelopes = await _envelopeRepository.getByBudgetPeriod(periodId);
-    final transactions = _inCurrency(
-      await _transactionRepository.getByDateRange(startDate, endDate),
-      currency,
+    final transactions = await _reportableRows(
+      startDate: startDate,
+      endDate: endDate,
+      currency: currency,
+      accountsById: await _openingDates(),
     );
 
     // Group spending by envelope
@@ -210,9 +284,11 @@ class InsightsService {
     int limit = 10,
     Currency currency = Currency.egp,
   }) async {
-    final transactions = _inCurrency(
-      await _transactionRepository.getByDateRange(startDate, endDate),
-      currency,
+    final transactions = await _reportableRows(
+      startDate: startDate,
+      endDate: endDate,
+      currency: currency,
+      accountsById: await _openingDates(),
     );
 
     // Group by merchant
@@ -288,8 +364,12 @@ class InsightsService {
       periods.add(period);
     }
 
+    // One read of the accounts for all six cycles, rather than one per call to
+    // [getSpendingSummary]. Nothing here can move an opening balance.
+    final accountsById = await _openingDates();
+
     for (final cycle in periods.reversed) {
-      final summary = await getSpendingSummary(
+      final summary = await _spendingSummary(
         startDate: cycle.startDate,
         // Inclusive of the last day: endDate is a date, and a transaction at
         // 20:40 on it belongs to this cycle.
@@ -302,6 +382,7 @@ class InsightsService {
           59,
         ),
         currency: currency,
+        accountsById: accountsById,
       );
 
       result.add(MonthlyTrend(
