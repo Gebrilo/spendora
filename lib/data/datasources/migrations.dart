@@ -140,6 +140,81 @@ const _v7 = <String>[
   'ALTER TABLE user_preferences ADD COLUMN $scanLookbackColumn',
 ];
 
+/// The columns introduced in version 8, shared with `_onCreate` as [_v4]'s are.
+///
+/// `account_class` is `NOT NULL DEFAULT 'asset'` for the reason [_v3]'s `kind`
+/// defaults to `'spending'`: the default is what an *existing* row inherits,
+/// and every account that exists today is one the app has been treating as a
+/// pool of money. Asset is therefore the only safe default - but it is also
+/// wrong for a credit card, which is what the backfill below is for.
+///
+/// `credit_limit_minor` is nullable and must stay nullable. NULL means "we
+/// were never told a limit", which is the true state of every account this
+/// migration touches, and the UI omits available credit rather than quoting a
+/// number nobody gave it. `NOT NULL DEFAULT 0` would be indistinguishable
+/// from a real limit of zero - a card reading as permanently maxed out.
+///
+/// `opening_balance_date` is nullable for the same kind of reason: NULL means
+/// "no date was recorded", and a derivation that sees no date applies every
+/// transaction, which is exactly what every pre-v8 install already did. Any
+/// concrete default would silently discard the transactions before it.
+///
+/// `transfer_group_id` is nullable because a transaction that is not part of a
+/// transfer belongs to no group, and that is nearly all of them.
+const accountClassColumn = "account_class TEXT NOT NULL DEFAULT 'asset'";
+const creditLimitColumn = 'credit_limit_minor INTEGER';
+const openingBalanceDateColumn = 'opening_balance_date TEXT';
+const transferGroupColumn = 'transfer_group_id TEXT';
+
+/// The `cards` CREATE TABLE, executed verbatim by both the migration and
+/// `_onCreate`.
+///
+/// A card holds no balance. It exists to answer "which account did this SMS
+/// touch?" and to give that account a name on screen. A debit card's
+/// [account_id] is its current account, so a debit purchase reduces the
+/// account - the card is not a second pool of money.
+const cardsTable = '''
+  CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    nickname TEXT NOT NULL,
+    last4 TEXT,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+  )
+''';
+
+/// Version 8: credit cards stop being current accounts that happen to be
+/// overdrawn.
+///
+/// Additive only. The `UPDATE` is the substance: it reinterprets each existing
+/// credit-card account's already-negative balance as debt. No balance is
+/// rewritten and no row is removed, so a user who downgrades still has every
+/// figure they had.
+///
+/// The literal `'liability'` is not interpolated from `AccountClass`, and must
+/// not be. Migration text is frozen history - a statement that has already run
+/// on a user's device cannot be edited afterwards - so interpolating live code
+/// would let a later rename of the enum quietly make old and new installs
+/// disagree about what this migration did. `AccountClass`'s wire values are
+/// pinned to these same literals by `test/unit/domain/account_class_test.dart`,
+/// which is where the two are held together.
+///
+/// `type = 'creditCard'` is a raw literal for the same reason. It is what
+/// `AccountModel.fromEntity` has always written - `entity.type.name` - so it
+/// is what is already in the column, and `migration_v8_test.dart` pins the
+/// enum constant's name to it. A card is identified by what is stored, not by
+/// anything the user is asked to confirm.
+const migrationsV8 = <String>[
+  'ALTER TABLE accounts ADD COLUMN $accountClassColumn',
+  'ALTER TABLE accounts ADD COLUMN $creditLimitColumn',
+  'ALTER TABLE accounts ADD COLUMN $openingBalanceDateColumn',
+  'ALTER TABLE transactions ADD COLUMN $transferGroupColumn',
+  cardsTable,
+  "UPDATE accounts SET account_class = 'liability' WHERE type = 'creditCard'",
+];
+
 /// The `user_preferences` CREATE TABLE, executed verbatim by
 /// `DatabaseProvider._onCreate`.
 ///
@@ -253,5 +328,6 @@ List<String> migrationStatements({required int from, required int to}) {
   if (from < 5 && to >= 5) statements.addAll(_v5);
   if (from < 6 && to >= 6) statements.addAll(_v6);
   if (from < 7 && to >= 7) statements.addAll(_v7);
+  if (from < 8 && to >= 8) statements.addAll(migrationsV8);
   return statements;
 }

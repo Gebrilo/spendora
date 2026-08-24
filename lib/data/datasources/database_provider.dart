@@ -40,7 +40,7 @@ class DatabaseProvider {
   /// invisible at runtime: `onUpgrade` simply never runs the new statements,
   /// every reader falls back to its default, and the app behaves correctly
   /// while the new column silently does not exist.
-  static const int databaseVersion = 7;
+  static const int databaseVersion = 8;
   static const String _encryptionKeyKey = 'db_encryption_key';
 
   static DatabaseProvider? _instance;
@@ -180,9 +180,23 @@ class DatabaseProvider {
         -- a constant so this DDL cannot drift from the migration. Last of the
         -- columns because ALTER TABLE ADD COLUMN appends, so an upgraded
         -- database and a fresh one agree on ordinal position too.
-        $openingBalanceColumn
+        $openingBalanceColumn,
+        -- v8: the same definitions the ALTERs in migrations.dart use, shared
+        -- as constants for the same reason, and last for the same reason.
+        --
+        -- `account_class` is what stops a credit card being derived like a
+        -- current account; `credit_limit_minor` is nullable because a limit
+        -- nobody told us is not a limit of zero.
+        $accountClassColumn,
+        $creditLimitColumn,
+        $openingBalanceDateColumn
       )
     ''');
+
+    // Held in migrations.dart and executed verbatim by the v8 migration too,
+    // so the table a fresh install creates and the one an upgrade creates
+    // cannot be described differently.
+    await db.execute(cardsTable);
 
     await db.execute('''
       CREATE TABLE budget_periods (
@@ -244,6 +258,10 @@ class DatabaseProvider {
         -- columns because ALTER TABLE ADD COLUMN appends, so an upgraded
         -- database and a fresh one agree on ordinal position too.
         $reportedBalanceColumn,
+        -- v8: mirrors the ALTER in migrations.dart, shared as a constant and
+        -- last among the columns for the reason given above. Nullable: a
+        -- transaction that is not one leg of a transfer belongs to no group.
+        $transferGroupColumn,
         FOREIGN KEY (account_id) REFERENCES accounts(id),
         FOREIGN KEY (envelope_id) REFERENCES envelopes(id),
         FOREIGN KEY (transfer_to_account_id) REFERENCES accounts(id)
