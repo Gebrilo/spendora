@@ -16,6 +16,7 @@ import '../../../domain/value_objects/entity_id.dart';
 import '../budget/account_balance_sync.dart';
 import '../budget/budget_cycle_service.dart';
 import '../budget/envelope_spend_sync.dart';
+import '../budget/transfer_linker.dart';
 import '../categorization/categorization_engine.dart';
 import '../parsing/bank_message_parser.dart';
 import '../parsing/message_parser_registry.dart';
@@ -148,12 +149,36 @@ class MessageIngestionService {
         );
 
   /// Processes a single raw message through the ingestion pipeline.
+  ///
+  /// Deliberately does **not** look for the other half of a transfer. Two banks
+  /// describing one movement send two messages, and the rule that decides
+  /// whether two rows are that movement can only refuse over candidates it can
+  /// see - see [deriveTransferLinks] and [_linkTwoSidedTransfers]. Running it
+  /// here, over the one row just written, would be running it over the smallest
+  /// possible view of the ledger: every pair would look unique because the row
+  /// that contests it had not been imported yet. Linking is a batch's job.
   Future<IngestionResult> processMessage(RawFinancialMessage message) async {
+    final (result, _) = await _ingest(message);
+    return result;
+  }
+
+  /// [processMessage], plus the row it created.
+  ///
+  /// The row is what [processBatch] needs and no caller outside this class has
+  /// any use for, so it is carried on a private return rather than added to
+  /// [IngestionSuccess] - which is a *report*, and one that already travels as
+  /// far as the import screen and the background scan's notification.
+  Future<(IngestionResult, Transaction?)> _ingest(
+    RawFinancialMessage message,
+  ) async {
     // Step 1: Parse the message
     final parseResult = _parserRegistry.parseMessage(message);
 
     if (parseResult is ParseSkipped) {
-      return IngestionSkipped(parseResult.failure.message ?? 'Message skipped');
+      return (
+        IngestionSkipped(parseResult.failure.message ?? 'Message skipped'),
+        null,
+      );
     }
 
     final success = parseResult as ParseSuccess;
@@ -162,7 +187,7 @@ class MessageIngestionService {
     // Step 2: Check for duplicates
     final existingId = await _checkDuplicate(parsed);
     if (existingId != null) {
-      return IngestionDuplicate(existingId);
+      return (IngestionDuplicate(existingId), null);
     }
 
     // Step 3: Categorize the transaction against the *current* period.
@@ -219,16 +244,23 @@ class MessageIngestionService {
     // Step 8: Bring the account's balance up to date.
     await _accountBalanceSync.sync(account.id);
 
-    return IngestionSuccess(
-      transactionId: transaction.id.value,
-      description: _formatDescription(parsed),
-      needsReview: status == TransactionStatus.needsReview,
+    return (
+      IngestionSuccess(
+        transactionId: transaction.id.value,
+        description: _formatDescription(parsed),
+        needsReview: status == TransactionStatus.needsReview,
+      ),
+      transaction,
     );
   }
 
   /// Processes multiple messages in batch.
   ///
   /// Returns statistics about the batch operation.
+  ///
+  /// This is also where the two halves of an inter-bank transfer are joined -
+  /// once, after every message has landed, rather than message by message. See
+  /// [_linkTwoSidedTransfers].
   Future<BatchIngestionResult> processBatch(
     List<RawFinancialMessage> messages, {
     void Function(int processed, int total)? onProgress,
@@ -240,15 +272,17 @@ class MessageIngestionService {
     var failed = 0;
     var needsReview = 0;
     final errors = <String>[];
+    final imported = <Transaction>[];
 
     for (var i = 0; i < messages.length; i++) {
       try {
-        final result = await processMessage(messages[i]);
+        final (result, created) = await _ingest(messages[i]);
 
         switch (result) {
           case IngestionSuccess():
             successful++;
             if (result.needsReview) needsReview++;
+            if (created != null) imported.add(created);
           case IngestionSkipped():
             skipped++;
           case IngestionDuplicate():
@@ -265,6 +299,18 @@ class MessageIngestionService {
       onProgress?.call(i + 1, messages.length);
     }
 
+    try {
+      await _linkTwoSidedTransfers(imported);
+    } catch (e) {
+      // Reported, not counted as a failure, and never rethrown. Every message
+      // that got this far is already stored; linking only annotates rows that
+      // are correct without it, and the failure mode of not running is two
+      // rows the user can still see and merge by hand. Turning that into a
+      // failed batch would offer a retry that would re-scan an inbox to fix
+      // something no message was wrong about.
+      errors.add('Transfer linking failed: $e');
+    }
+
     final duration = DateTime.now().difference(startTime);
 
     return BatchIngestionResult(
@@ -277,6 +323,106 @@ class MessageIngestionService {
       errors: errors,
       duration: duration,
     );
+  }
+
+  /// Records which of the rows just imported are the two halves of one
+  /// movement, by writing a shared `transferGroupId` onto both.
+  ///
+  /// ## Why this is a batch's job and not a message's
+  ///
+  /// One transfer produces two SMS - the sending bank's and the receiving
+  /// bank's - and `sourceReferenceHash` cannot dedupe them, because they are
+  /// different text from different senders. [deriveTransferLinks] is what
+  /// recognises the pair, and its central safeguard is that a row with more
+  /// than one possible partner is left alone. That safeguard is only as good as
+  /// the view it is given: over one row at a time every pair looks unique,
+  /// because the row that would have contested it has not been imported yet.
+  /// So this runs once, after the whole batch, over every account's rows for
+  /// the period - which is what [deriveTransferLinks] asks its callers for in
+  /// as many words.
+  ///
+  /// ## The view it is given
+  ///
+  /// Every row in the ledger dated within [transferMatchWindow] of the batch's
+  /// own span, from *all* accounts, not just the ones this batch touched. The
+  /// window is the linker's own, so widening the query by it is exactly enough
+  /// to see every row a link could reach and no more; a row further away than
+  /// that could not be linked, and could not contest a link either.
+  ///
+  /// [ownedAccountIds] comes from `getAll`, not `getActive`: an account the
+  /// user has since switched off still owns the money that arrived in it, and
+  /// passing only the active ones would make a transfer into it look like a
+  /// payment to a stranger.
+  ///
+  /// ## What it writes
+  ///
+  /// Group ids, on both rows of a pair, and nothing else. Both messages really
+  /// did arrive, so both rows stay in the ledger and the transaction list goes
+  /// on showing them; `collapseTransferGroups` is for *totals*, and deciding a
+  /// total is not ingestion's business. No row is deleted, merged or
+  /// re-categorised here.
+  ///
+  /// Only links with a freshly imported row on at least one side are written.
+  /// A pair that was already sitting in the ledger, both halves imported by
+  /// some earlier scan, is left as it is: joining it would be an unrelated
+  /// import silently rewriting history the user has already looked at. Note
+  /// what this filter is *not* allowed to do - it runs after
+  /// [deriveTransferLinks] has counted candidates over the full view, so it can
+  /// only ever drop links, never promote a contested pair into an uncontested
+  /// one.
+  ///
+  /// Rows that already carry a group id are skipped by the linker itself, so a
+  /// batch cannot put one row in two groups.
+  Future<void> _linkTwoSidedTransfers(List<Transaction> imported) async {
+    if (imported.isEmpty) return;
+
+    var earliest = imported.first.transactionDate;
+    var latest = earliest;
+    for (final transaction in imported) {
+      final date = transaction.transactionDate;
+      if (date.isBefore(earliest)) earliest = date;
+      if (date.isAfter(latest)) latest = date;
+    }
+
+    // Keyed by id so the freshly written rows cannot appear twice - once as
+    // returned by the query and once as held here - which would make every
+    // pair look contested and quietly turn linking off altogether.
+    final ledger = <TransactionId, Transaction>{
+      for (final transaction in await _transactionRepository.getByDateRange(
+        earliest.subtract(transferMatchWindow),
+        latest.add(transferMatchWindow),
+      ))
+        transaction.id: transaction,
+    };
+    for (final transaction in imported) {
+      ledger.putIfAbsent(transaction.id, () => transaction);
+    }
+
+    final accounts = await _accountRepository.getAll();
+    final rows = ledger.values.toList();
+    final links = deriveTransferLinks(
+      transactions: rows,
+      ownedAccountIds: {for (final account in accounts) account.id},
+    );
+
+    final importedIds = {for (final transaction in imported) transaction.id};
+    final fresh = links
+        .where((link) =>
+            importedIds.contains(link.sentId) ||
+            importedIds.contains(link.receivedId))
+        .toList();
+    if (fresh.isEmpty) return;
+
+    final grouped = <TransactionId>{
+      for (final link in fresh) ...[link.sentId, link.receivedId],
+    };
+    for (final transaction in applyTransferLinks(
+      transactions: rows,
+      links: fresh,
+    )) {
+      if (!grouped.contains(transaction.id)) continue;
+      await _transactionRepository.update(transaction);
+    }
   }
 
   /// Scans SMS inbox and processes bank messages.
@@ -414,7 +560,6 @@ class MessageIngestionService {
   ///    [TransactionStatus.needsReview].
   ///
   /// Step 4 is the substance of the change. A message nobody can place is a
-
   /// question, and the app now asks it instead of answering it wrongly. The
   /// row still has to be stored somewhere - it is the thing the user reviews -
   /// and the default account is where the rest of the app already puts a
@@ -432,7 +577,6 @@ class MessageIngestionService {
   /// institution match is only a statement about the bank, so both belong in
   /// step 1 and neither may overrule the other.
   ///
-
   /// ## Ambiguity is never broken by picking one
   ///
   /// Neither `cards.last4` nor `masked_card_digits` is unique, and neither
@@ -463,7 +607,6 @@ class MessageIngestionService {
   /// - two records naming two accounts is the contradiction below, not a
   /// contest for `cards` to win.
   ///
-
   /// Note the asymmetry with a suffix that matches *nothing*: that is a gap
   /// the later steps may fill, because a message naming a card we have not
   /// been told about says nothing about which account it is not. Two matches

@@ -40,10 +40,13 @@ import 'package:spendora/domain/value_objects/money.dart';
 /// | already grouped | re-linking a row that has a partner already |
 ///
 /// **What they do not prove:** that anything writes a group id to the database,
-/// or that ingestion calls the linker at all. Nothing does yet - the column has
-/// no reader and no writer in `lib/` outside the model mapping tested at the
-/// bottom of this file. These are the arithmetic and the judgement, over plain
-/// lists.
+/// or that ingestion calls the linker at all. That wiring is
+/// `MessageIngestionService.processBatch`'s, and it is pinned separately in
+/// `transfer_link_ingestion_test.dart` - including the part that matters most
+/// here, that the linker is run once over a whole-ledger view rather than a
+/// message at a time, because every refusal below can only refuse over
+/// candidates it was shown. These are the arithmetic and the judgement, over
+/// plain lists.
 const _cib = AccountId('acc-cib');
 const _qnb = AccountId('acc-qnb');
 const _boa = AccountId('acc-boa');
