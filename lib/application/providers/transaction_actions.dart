@@ -131,6 +131,92 @@ class TransactionActions {
     return _persist(transaction, touched: const {});
   }
 
+  /// Rewrites an already-recorded transaction as a transfer between two of the
+  /// user's own accounts.
+  ///
+  /// Rewrites rather than replaces, and both halves of that matter.
+  ///
+  /// It stays *one* row because that is what a transfer is here: written from
+  /// the sending account's point of view, naming its destination in
+  /// [Transaction.transferToAccountId], with no counterpart row anywhere. See
+  /// [Transaction.transfer]. Adding a second row through [addTransfer] would
+  /// credit the destination twice.
+  ///
+  /// It stays the *same* row because of `sourceReferenceHash`. That hash is
+  /// the only thing stopping the bank message this came from being imported
+  /// again, so deleting the row and adding a fresh transfer would bring the
+  /// payment back as an expense on the next scan - reinstating the very double
+  /// count the reclassification was meant to remove.
+  ///
+  /// The envelope goes. Money moved between the user's own accounts is neither
+  /// spending nor income, and a transfer still budgeted against an envelope
+  /// would go on being counted as spent. The envelope it is leaving is re-synced
+  /// so the total it was inflating comes back down.
+  Future<Transaction> markAsTransfer(
+    Transaction transaction, {
+    required AccountId fromAccountId,
+    required AccountId toAccountId,
+  }) async {
+    // The pickers exclude the source from the destinations, so reaching here is
+    // a caller that built the pair some other way. Refusing beats storing a row
+    // that claims money moved from an account to itself.
+    if (fromAccountId == toAccountId) {
+      throw ArgumentError.value(
+        toAccountId.value,
+        'toAccountId',
+        'A transfer moves money between two different accounts',
+      );
+    }
+
+    final previousEnvelope = transaction.envelopeId;
+    final updated = transaction.clearEnvelope().copyWith(
+          accountId: fromAccountId,
+          transactionType: TransactionType.transfer,
+          transferToAccountId: toAccountId,
+          status: TransactionStatus.confirmed,
+          updatedAt: DateTime.now(),
+        );
+
+    await _ref.read(transactionRepositoryProvider).update(updated);
+    await _syncAndRefresh({previousEnvelope});
+    return updated;
+  }
+
+  /// Rewrites an already-recorded transaction as money arriving.
+  ///
+  /// The correction for a parser that read an inbound message as a charge. Kept
+  /// alongside [markAsTransfer] because the review inbox offers the two as one
+  /// choice, and rebuilt field by field for the same reason [markAsTransfer]
+  /// clears the envelope: income is not spending, and any destination account
+  /// left over from a previous reading would make this row move two accounts.
+  Future<Transaction> markAsIncome(Transaction transaction) async {
+    final previousEnvelope = transaction.envelopeId;
+    final updated = Transaction(
+      id: transaction.id,
+      accountId: transaction.accountId,
+      envelopeId: null,
+      transactionType: TransactionType.income,
+      amount: transaction.amount,
+      merchantRaw: transaction.merchantRaw,
+      merchantNormalized: transaction.merchantNormalized,
+      transactionDate: transaction.transactionDate,
+      source: transaction.source,
+      sourceReferenceHash: transaction.sourceReferenceHash,
+      confidenceScore: transaction.confidenceScore,
+      status: TransactionStatus.confirmed,
+      notes: transaction.notes,
+      transferToAccountId: null,
+      transferGroupId: transaction.transferGroupId,
+      reportedBalance: transaction.reportedBalance,
+      createdAt: transaction.createdAt,
+      updatedAt: DateTime.now(),
+    );
+
+    await _ref.read(transactionRepositoryProvider).update(updated);
+    await _syncAndRefresh({previousEnvelope});
+    return updated;
+  }
+
   /// Edits an existing transaction.
   Future<Transaction> edit(
     Transaction transaction, {

@@ -3,10 +3,35 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../application/providers/providers.dart';
 import '../../../core/theme/spacing.dart';
+import '../../../domain/entities/account.dart';
 import '../../../domain/entities/envelope.dart';
 import '../../../domain/entities/transaction.dart';
+import '../../../domain/value_objects/entity_id.dart';
 import '../../widgets/envelope_icons.dart';
 import '../../widgets/money_text.dart';
+
+/// Key of the Expense/Income/Transfer selector in the review sheet.
+const Key reviewKindSelectorKey = ValueKey<String>('review-kind-selector');
+
+/// Key of the button that commits a chosen transfer. Disabled until both ends
+/// are named, so a test can read "this pair is not recordable" off it.
+const Key reviewTransferSaveKey = ValueKey<String>('review-transfer-save');
+
+/// Key of the button that records the row as money arriving.
+const Key reviewIncomeSaveKey = ValueKey<String>('review-income-save');
+
+/// Key of [account]'s row in the transfer's *source* list.
+Key reviewTransferFromOptionKey(AccountId account) =>
+    ValueKey<String>('review-transfer-from-${account.value}');
+
+/// Key of [account]'s row in the transfer's *destination* list.
+///
+/// Absent exactly when the account may not be the destination — which is the
+/// whole enforcement of "money cannot move from an account to itself". The
+/// source is not offered rather than being offered and then complained about,
+/// so there is no invalid pair for a later check to have to catch.
+Key reviewTransferToOptionKey(AccountId account) =>
+    ValueKey<String>('review-transfer-to-${account.value}');
 
 /// Lets the user categorize or dismiss imported transactions that the parser
 /// could not confidently assign to an envelope.
@@ -42,6 +67,54 @@ class ReviewInboxScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// The three ways a reviewed row can be recorded.
+///
+/// Transfer is not a kind of spending sitting alongside the others — it is the
+/// answer to a different question. Money moved between the user's own accounts
+/// is neither an expense nor income, and paying a credit card is a transfer of
+/// debt the user already owed rather than new spending. Offering it here is
+/// what stops that payment being counted a second time on top of the purchases
+/// that created the balance.
+enum _ReviewKind {
+  expense('Expense'),
+  income('Income'),
+  transfer('Transfer');
+
+  const _ReviewKind(this.label);
+
+  /// Label on the segment.
+  final String label;
+}
+
+/// What the user settled on in the review sheet.
+///
+/// Carries the chosen accounts as entities rather than ids so the card can name
+/// them in its confirmation without going back to the repository for something
+/// the sheet had in hand.
+class _ReviewOutcome {
+  final _ReviewKind kind;
+  final Envelope? envelope;
+  final Account? from;
+  final Account? to;
+
+  const _ReviewOutcome.expense(Envelope this.envelope)
+      : kind = _ReviewKind.expense,
+        from = null,
+        to = null;
+
+  const _ReviewOutcome.income()
+      : kind = _ReviewKind.income,
+        envelope = null,
+        from = null,
+        to = null;
+
+  const _ReviewOutcome.transfer({
+    required Account this.from,
+    required Account this.to,
+  })  : kind = _ReviewKind.transfer,
+        envelope = null;
 }
 
 class _ReviewCard extends ConsumerStatefulWidget {
@@ -110,7 +183,7 @@ class _ReviewCardState extends ConsumerState<_ReviewCard> {
                 children: [
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: _pickEnvelope,
+                      onPressed: _review,
                       icon: const Icon(Icons.folder_outlined, size: 18),
                       label: const Text('Categorize'),
                     ),
@@ -137,66 +210,58 @@ class _ReviewCardState extends ConsumerState<_ReviewCard> {
     return '${date.day} ${months[date.month - 1]}';
   }
 
-  Future<void> _pickEnvelope() async {
-    final envelopes = await ref.read(currentEnvelopesProvider.future);
-    if (!mounted) return;
-
-    if (envelopes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Create an envelope first')),
-      );
-      return;
-    }
-
-    final chosen = await showModalBottomSheet<Envelope>(
+  Future<void> _review() async {
+    final outcome = await showModalBottomSheet<_ReviewOutcome>(
       context: context,
-      builder: (sheetContext) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(Spacing.md),
-              child: Text(
-                'Move to envelope',
-                style: Theme.of(sheetContext).textTheme.titleMedium,
-              ),
-            ),
-            ...envelopes.map(
-              (envelope) => ListTile(
-                leading: Icon(envelopeIconData(envelope.icon)),
-                title: Text(envelope.name),
-                subtitle: Text(
-                  'Remaining ${envelope.availableAmount.format()}',
-                ),
-                onTap: () => Navigator.of(sheetContext).pop(envelope),
-              ),
-            ),
-          ],
-        ),
-      ),
+      // The transfer body carries two account lists, which on a short phone is
+      // taller than the default half-screen sheet allows.
+      isScrollControlled: true,
+      builder: (_) => _ReviewSheet(transaction: widget.transaction),
     );
 
-    if (chosen == null || !mounted) return;
+    if (outcome == null || !mounted) return;
 
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
+    final actions = ref.read(transactionActionsProvider);
 
     try {
-      await ref
-          .read(transactionActionsProvider)
-          .categorize(widget.transaction, chosen.id);
-
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Moved to ${chosen.name}. Future imports will match automatically.',
-          ),
-        ),
-      );
+      switch (outcome.kind) {
+        case _ReviewKind.expense:
+          final envelope = outcome.envelope!;
+          await actions.categorize(widget.transaction, envelope.id);
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                'Moved to ${envelope.name}. '
+                'Future imports will match automatically.',
+              ),
+            ),
+          );
+        case _ReviewKind.income:
+          await actions.markAsIncome(widget.transaction);
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Recorded as income.')),
+          );
+        case _ReviewKind.transfer:
+          await actions.markAsTransfer(
+            widget.transaction,
+            fromAccountId: outcome.from!.id,
+            toAccountId: outcome.to!.id,
+          );
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                'Moved to ${outcome.to!.displayName}. '
+                'Transfers are not counted as spending.',
+              ),
+            ),
+          );
+      }
     } catch (error) {
       if (mounted) setState(() => _busy = false);
       messenger.showSnackBar(
-        SnackBar(content: Text('Could not categorize: $error')),
+        SnackBar(content: Text('Could not record: $error')),
       );
     }
   }
@@ -213,6 +278,279 @@ class _ReviewCardState extends ConsumerState<_ReviewCard> {
         SnackBar(content: Text('Could not ignore transaction: $error')),
       );
     }
+  }
+}
+
+/// Asks how one reviewed row should be recorded, and gathers whatever that
+/// answer needs.
+///
+/// One sheet rather than a chain of them: the answer decides which follow-up
+/// question exists at all, and a user who picks Transfer and then realises the
+/// row was an ordinary purchase can change their mind without backing out
+/// through anything.
+class _ReviewSheet extends ConsumerStatefulWidget {
+  final Transaction transaction;
+
+  const _ReviewSheet({required this.transaction});
+
+  @override
+  ConsumerState<_ReviewSheet> createState() => _ReviewSheetState();
+}
+
+class _ReviewSheetState extends ConsumerState<_ReviewSheet> {
+  _ReviewKind _kind = _ReviewKind.expense;
+  AccountId? _from;
+  AccountId? _to;
+
+  @override
+  void initState() {
+    super.initState();
+    // The row already knows which account the money left — it is what the bank
+    // message named — and a transfer is stored from that account's point of
+    // view. Starting there leaves the user with one question to answer instead
+    // of two, and re-stating a fact the import already established is how a
+    // wrong source gets picked.
+    _from = widget.transaction.accountId;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(Spacing.md),
+              child: Text(
+                'How should this be recorded?',
+                style: theme.textTheme.titleMedium,
+              ),
+            ),
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: Spacing.md),
+              child: SegmentedButton<_ReviewKind>(
+                key: reviewKindSelectorKey,
+                // Three segments on a phone is already tight; the check mark
+                // would push the labels to wrap.
+                showSelectedIcon: false,
+                segments: [
+                  for (final kind in _ReviewKind.values)
+                    ButtonSegment<_ReviewKind>(
+                      value: kind,
+                      label: Text(kind.label),
+                    ),
+                ],
+                selected: {_kind},
+                onSelectionChanged: (selection) =>
+                    setState(() => _kind = selection.first),
+              ),
+            ),
+            const SizedBox(height: Spacing.sm),
+            switch (_kind) {
+              _ReviewKind.expense => _buildExpense(theme),
+              _ReviewKind.income => _buildIncome(theme),
+              _ReviewKind.transfer => _buildTransfer(theme),
+            },
+            const SizedBox(height: Spacing.lg),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpense(ThemeData theme) {
+    final envelopesAsync = ref.watch(currentEnvelopesProvider);
+
+    return envelopesAsync.when(
+      data: (envelopes) {
+        if (envelopes.isEmpty) {
+          return _note(theme, 'Create an envelope first');
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final envelope in envelopes)
+              ListTile(
+                leading: Icon(envelopeIconData(envelope.icon)),
+                title: Text(envelope.name),
+                subtitle:
+                    Text('Remaining ${envelope.availableAmount.format()}'),
+                onTap: () => Navigator.of(context)
+                    .pop(_ReviewOutcome.expense(envelope)),
+              ),
+          ],
+        );
+      },
+      loading: () => const _SheetSpinner(),
+      error: (error, _) => _note(theme, 'Could not load envelopes: $error'),
+    );
+  }
+
+  Widget _buildIncome(ThemeData theme) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _note(
+          theme,
+          'Money arriving from outside your own accounts. '
+          'It belongs to no envelope.',
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
+          child: FilledButton(
+            key: reviewIncomeSaveKey,
+            onPressed: () =>
+                Navigator.of(context).pop(const _ReviewOutcome.income()),
+            child: const Text('Record as income'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTransfer(ThemeData theme) {
+    final accountsAsync = ref.watch(activeAccountsProvider);
+
+    return accountsAsync.when(
+      data: (accounts) {
+        if (accounts.length < 2) {
+          return _note(
+            theme,
+            'A transfer needs a second account of your own to move money into.',
+          );
+        }
+
+        // The source is removed from the destinations rather than rejected
+        // after the fact: an account cannot receive money from itself, so that
+        // pair is never on offer to begin with. Every other account the user
+        // owns stays — a credit card included, because paying one is the case
+        // this exists for, and a different bank included, because a CIB
+        // current account settling a QNB card is an ordinary Tuesday.
+        final destinations =
+            accounts.where((account) => account.id != _from).toList();
+        final from = _from;
+        final to = _to;
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _sectionLabel(theme, 'From'),
+            for (final account in accounts)
+              _accountTile(
+                key: reviewTransferFromOptionKey(account.id),
+                account: account,
+                selected: account.id == from,
+                onTap: () => setState(() {
+                  _from = account.id;
+                  // The destination cannot stay where the source has just
+                  // moved to.
+                  if (_to == account.id) _to = null;
+                }),
+              ),
+            const Divider(height: Spacing.lg),
+            _sectionLabel(theme, 'To'),
+            for (final account in destinations)
+              _accountTile(
+                key: reviewTransferToOptionKey(account.id),
+                account: account,
+                selected: account.id == to,
+                onTap: () => setState(() => _to = account.id),
+              ),
+            const SizedBox(height: Spacing.md),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
+              child: FilledButton(
+                key: reviewTransferSaveKey,
+                onPressed: (from == null || to == null)
+                    ? null
+                    : () => Navigator.of(context).pop(
+                          _ReviewOutcome.transfer(
+                            from: accounts
+                                .firstWhere((account) => account.id == from),
+                            to: destinations
+                                .firstWhere((account) => account.id == to),
+                          ),
+                        ),
+                child: const Text('Record transfer'),
+              ),
+            ),
+          ],
+        );
+      },
+      loading: () => const _SheetSpinner(),
+      error: (error, _) => _note(theme, 'Could not load accounts: $error'),
+    );
+  }
+
+  Widget _accountTile({
+    required Key key,
+    required Account account,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      key: key,
+      selected: selected,
+      leading: Icon(
+        account.accountClass.isLiability
+            ? Icons.credit_card
+            : Icons.account_balance_outlined,
+      ),
+      title: Text(account.displayName),
+      // What the account *is*, spelled out, because the choice that matters
+      // here is between money the user holds and money they owe.
+      subtitle: Text(
+        account.accountClass.isLiability ? 'Card balance owed' : 'Money held',
+      ),
+      trailing: selected ? const Icon(Icons.check) : null,
+      onTap: onTap,
+    );
+  }
+
+  Widget _sectionLabel(ThemeData theme, String text) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.md,
+        vertical: Spacing.xs,
+      ),
+      child: Text(
+        text,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _note(ThemeData theme, String text) {
+    return Padding(
+      padding: const EdgeInsets.all(Spacing.md),
+      child: Text(
+        text,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetSpinner extends StatelessWidget {
+  const _SheetSpinner();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.all(Spacing.xxl),
+      child: Center(child: CircularProgressIndicator()),
+    );
   }
 }
 
