@@ -1351,3 +1351,25 @@ What happened: Task 4 had prose fixes sitting uncommitted in `user_preferences.d
    ```
 
    Production is masked because `deleteAllData` holds a transaction, which serialises the read behind the commit — and the round-trip test now matches production by doing the same. But the hazard outlives this plan: any future caller running those statements outside a transaction hits it, and a getter that writes as a side effect of a notification is surprising on its own terms. Its own task.
+
+---
+
+## A visible consequence the user accepted
+
+**Home's *Left to budget* reads a large negative between a cycle close and payday.** Decided deliberately, not overlooked.
+
+After a close, every spending envelope is refilled to its full allocation while the money has not arrived yet, so `accounts − envelopes` is `−Σ(allocations)` until the salary lands. Task 8 makes this uniform: the positive pool term is gone, because the pool was swept into savings.
+
+```
+26 Aug 00:01   envelopes refilled  14,000
+               accounts             1,600
+               Left to budget     −12,400
+
+26 Aug 09:30   salary arrives
+               accounts            21,600
+               Left to budget       6,000
+```
+
+The user was shown this and chose to leave it, on the grounds that it is honest — they genuinely have promised more than they hold in that window. Two things make it tolerable: `_CardFigure` does **not** colour negatives red, so it reads as a figure rather than an alarm; and the gap is hours, not days.
+
+**One knock-on was accepted with it:** the envelope form's *"Nothing left to budget"* dialog will fire for anyone creating an envelope in that window, every cycle. Offered as a thing to silence; the user declined. Revisit only if it proves annoying in practice.
