@@ -39,6 +39,18 @@ class Account extends Equatable {
   /// from before v8 has no limit on record. [availableCredit] returns null
   /// rather than a guess so the UI can omit the figure instead of showing a
   /// wrong one.
+  ///
+  /// Always in [currency], and the constructor asserts it. Not a tidiness
+  /// rule: `accounts.credit_limit_minor` is a currency-less INTEGER, so a
+  /// limit is written as a bare number and rebuilt on the way out in whatever
+  /// currency the account holds. A limit of E£50,000 on a USD account is
+  /// therefore not an error waiting to be thrown - it is 50,000 dollars after
+  /// one round trip through SQLite, silently. The assert is what makes the
+  /// currency-less column correct by construction instead of by luck.
+  ///
+  /// Screening the mismatch out inside [availableCredit] - returning null on
+  /// disagreement - would be the wrong fix. It hides the one symptom while
+  /// leaving the wrong figure in the database.
   final Money? creditLimit;
 
   /// What the account held before any transaction was recorded against it.
@@ -59,7 +71,10 @@ class Account extends Equatable {
   /// Transactions dated before this are not applied to the balance: the
   /// opening figure already accounts for them. Null preserves the pre-v8
   /// behaviour of applying every transaction, so upgrading changes no figure
-  /// the user already trusts.
+  /// the user already trusts. That is the right reading for an account
+  /// migrated into v8, and the wrong one for an account created in it - see
+  /// [Account.create], which dates the balance the user typed rather than
+  /// leaving it open to be double-counted.
   ///
   /// Absent from [copyWith] for the same reason [openingBalance] is. The two
   /// are one fact about the past stated in two columns, and moving the date
@@ -85,7 +100,10 @@ class Account extends Equatable {
   /// When the account was last modified
   final DateTime updatedAt;
 
-  const Account({
+  /// Not `const`: the assert below reads a field off [creditLimit], which a
+  /// const constructor may not do. Nothing is lost — [createdAt] is a
+  /// `DateTime`, so no `Account` was ever constructible in a const context.
+  Account({
     required this.id,
     required this.name,
     required this.type,
@@ -101,7 +119,11 @@ class Account extends Equatable {
     this.displayOrder = 0,
     required this.createdAt,
     required this.updatedAt,
-  });
+  }) : assert(
+          creditLimit == null || creditLimit.currency == currency,
+          'A credit limit is denominated in the account currency and nothing '
+          'else. See [creditLimit].',
+        );
 
   /// Creates a new account with default values.
   factory Account.create({
@@ -121,6 +143,19 @@ class Account extends Equatable {
     // starts where the user says it does, and only `currentBalance` moves from
     // there.
     final opening = initialBalance ?? Money.zero(currency);
+    // Dated only when the user actually stated a figure, and the asymmetry is
+    // the whole rule. A typed opening balance is a statement about *today*:
+    // whatever happened before it is already inside it, so an SMS backfill
+    // reaching further back must not be applied on top - which is exactly what
+    // a null date, meaning "beginning of time", makes it do.
+    //
+    // Someone who typed nothing has stated nothing, and may well be about to
+    // import their whole history. Dating that at now would exclude every one
+    // of those transactions and leave them looking at zero, so the date stays
+    // open. "Default it to now" is the tempting shorter rule and causes
+    // precisely that.
+    final openingDate =
+        openingBalanceDate ?? (initialBalance != null ? now : null);
     return Account(
       id: AccountId.generate(),
       name: name,
@@ -133,7 +168,7 @@ class Account extends Equatable {
       accountClass: accountClass ?? AccountClass.defaultFor(type),
       creditLimit: creditLimit,
       openingBalance: opening,
-      openingBalanceDate: openingBalanceDate,
+      openingBalanceDate: openingDate,
       currency: currency,
       maskedCardDigits: maskedCardDigits,
       isActive: true,
@@ -160,8 +195,26 @@ class Account extends Equatable {
 
   /// Money owed on this account, or null if it is not a liability.
   ///
+  /// Non-null exactly when [accountClass] is [AccountClass.liability], and
+  /// callers rely on that: `deriveNetPosition` force-unwraps it inside its
+  /// `isLiability` branch. Weakening that condition here without looking there
+  /// turns a projection into a crash.
+  ///
+  /// ## Why null and not `Money.zero`
+  ///
+  /// The case that settles it is the overdrawn current account. At −5,000 it
+  /// genuinely does owe the bank money, so answering `Money.zero` would state
+  /// "you owe nothing" — false, and then summed into a debt total as if it
+  /// were true. Null makes no claim at all: this projection does not describe
+  /// this account. The overdraft is a real debt, but it is not *this* number,
+  /// and what it is belongs somewhere that knows about overdraft limits.
+  ///
   /// Clamped at zero: a positive balance on a credit card is an overpayment —
-  /// credit sitting in hand — not debt below zero.
+  /// credit sitting in hand — not debt below zero. The clamp has a cost worth
+  /// stating: an overpayment then appears in no total anywhere. It is not
+  /// debt, and because a liability's balance never joins the cash pool it is
+  /// not cash either. Money the user has is invisible until they spend back
+  /// down into it.
   Money? get outstandingBalance {
     if (!accountClass.isLiability) return null;
     final owed = -currentBalance.minorUnits;
@@ -169,6 +222,18 @@ class Account extends Equatable {
   }
 
   /// Credit still available to spend, or null when there is no limit on record.
+  ///
+  /// Null here carries two causes that the result cannot tell apart: this is
+  /// not a liability at all, or it is one whose limit nobody has entered. A
+  /// screen must therefore consult [accountClass] separately, because the two
+  /// want different things — "no credit section" versus "a credit section with
+  /// the available row left out" — and reading null as either one alone gets
+  /// the other case wrong.
+  ///
+  /// Null rather than a guess for the reason [creditLimit] gives: substituting
+  /// zero, or the whole limit, prints a figure nobody supplied onto a card
+  /// screen where it reads as fact. See [outstandingBalance] on why an absent
+  /// projection is null rather than zero.
   Money? get availableCredit {
     final limit = creditLimit;
     final owed = outstandingBalance;
@@ -198,6 +263,21 @@ class Account extends Equatable {
   /// those fields. [accountClass] and [creditLimit] are deliberately present -
   /// a limit is raised or lowered in real life, and an account filed under the
   /// wrong class has to be correctable without deleting and re-adding it.
+  ///
+  /// ## Re-typing an account re-seeds its class
+  ///
+  /// `AccountActions.update` edits the type and passes no class, so without
+  /// this rule the edit screen produced `type: creditCard, accountClass:
+  /// asset` — a card still counted as a pool of cash, reached through the
+  /// front door, with the user having done nothing wrong. `Account.create`
+  /// composes [AccountClass.defaultFor]; this has to as well.
+  ///
+  /// It re-seeds only when the current class *is* the default for the current
+  /// type, i.e. when nothing has ever overruled it. If the class has been
+  /// moved off its default, somebody chose it deliberately — a bank account
+  /// filed as a liability is somebody tracking a loan — and a change of type
+  /// is no licence to overrule them. Passing [accountClass] explicitly always
+  /// wins over both.
   Account copyWith({
     String? name,
     AccountType? type,
@@ -211,13 +291,19 @@ class Account extends Equatable {
     int? displayOrder,
     DateTime? updatedAt,
   }) {
+    final newType = type ?? this.type;
+    final classWasNeverOverruled =
+        this.accountClass == AccountClass.defaultFor(this.type);
     return Account(
       id: id,
       name: name ?? this.name,
-      type: type ?? this.type,
+      type: newType,
       institution: institution ?? this.institution,
       currentBalance: currentBalance ?? this.currentBalance,
-      accountClass: accountClass ?? this.accountClass,
+      accountClass: accountClass ??
+          (type != null && classWasNeverOverruled
+              ? AccountClass.defaultFor(newType)
+              : this.accountClass),
       creditLimit: creditLimit ?? this.creditLimit,
       openingBalance: openingBalance,
       openingBalanceDate: openingBalanceDate,
