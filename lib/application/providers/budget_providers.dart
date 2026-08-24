@@ -5,6 +5,7 @@ import '../../domain/entities/envelope.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
 import '../services/budget/budget_cycle_service.dart';
+import '../services/budget/net_position.dart';
 import '../services/budget/unallocated_money.dart';
 import 'account_providers.dart';
 import 'preferences_providers.dart';
@@ -152,5 +153,29 @@ final unallocatedMoneyProvider = Provider<Money?>((ref) {
     activeAccounts: ref.watch(activeAccountsProvider).valueOrNull ?? const [],
     periodEnvelopes:
         ref.watch(currentEnvelopesProvider).valueOrNull ?? const [],
+  );
+});
+
+/// What the user holds, what they owe, what they could still borrow, and the
+/// net of the first two — or null when there is no account to work them out
+/// from.
+///
+/// Thin on purpose. The arithmetic and the whole of the reasoning behind it -
+/// why a credit limit is not an asset, why the four figures are reported
+/// separately rather than netted early, why an overpaid card owes zero, why
+/// foreign currency is skipped, and why nothing to sum answers null rather than
+/// zeros - live on [deriveNetPosition].
+///
+/// Reads `activeAccountsProvider` for the same reason every other budget figure
+/// does: an account the user has switched off is neither money they are
+/// spending from nor debt they are carrying.
+///
+/// A loading frame has no accounts and so answers null, matching
+/// [unallocatedMoneyProvider] and matching the empty case - "not known" is the
+/// honest answer for a frame with nothing read yet, and the alternative would
+/// flash a zero net position on every cold start.
+final netPositionProvider = Provider<NetPosition?>((ref) {
+  return deriveNetPosition(
+    activeAccounts: ref.watch(activeAccountsProvider).valueOrNull ?? const [],
   );
 });
