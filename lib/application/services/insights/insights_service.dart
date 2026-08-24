@@ -56,7 +56,6 @@ class InsightsService {
 
     var totalIncome = Money.zero(currency);
     var totalExpenses = Money.zero(currency);
-    var totalSavings = Money.zero(currency);
 
     for (final tx in transactions) {
       switch (tx.transactionType) {
@@ -72,8 +71,39 @@ class InsightsService {
           // ATM is a transfer, not an expense
           break;
         case TransactionType.transfer:
-          // Check if it's to a savings account
-          // For now, count outgoing transfers as potential savings
+          // Deliberately nothing, and this branch must stay empty until the
+          // precondition below is met.
+          //
+          // A transfer is money that changed places. It is never spending and
+          // never income, whichever end of it this row describes: the user has
+          // exactly as much after it as before.
+          //
+          // The case that makes this load-bearing rather than merely tidy is
+          // the credit-card payment. Paying E£1,000 off a card is stored as a
+          // `transfer` whose destination happens to be a liability account, and
+          // that E£1,000 was already counted as spending on the day the
+          // purchase was charged to the card. Adding it here counts one
+          // purchase twice: a month of E£56,000 in charges plus a E£1,000
+          // settlement is reported as E£57,000 spent, so the more diligently
+          // someone pays their card down the worse their spending looks, and
+          // the Insights total stops agreeing with the envelope totals on the
+          // budget screen. `test/unit/application/balance_rules_test.dart` and
+          // `test/integration/acceptance_scenario_test.dart` both pin that
+          // figure at 56,000; `insights_cycle_test.dart` pins it against this
+          // switch.
+          //
+          // Precondition for ever classifying transfers as savings: **nothing
+          // on a transaction row distinguishes a savings deposit from a card
+          // payment.** Both are a `transfer` carrying a `transferToAccountId`
+          // and no envelope. The only signal is the destination account's
+          // `accountClass`, and this service loads no accounts at all - it
+          // holds a `TransactionRepository` and an `EnvelopeRepository` and
+          // nothing else. So the work is not "fill in this case": it is to take
+          // an `AccountRepository`, resolve `transferToAccountId`, and exclude
+          // every `AccountClass.liability` destination - overdrafts included,
+          // which are `bank`-typed and so are missed by testing for
+          // `AccountType.creditCard`. Inferring it from the transaction row is
+          // not possible, and guessing sweeps every card payment into savings.
           break;
         case TransactionType.refund:
           // Refunds reduce expenses
