@@ -166,6 +166,7 @@ void main() {
     registerFallbackValue(Money.egp(0));
     registerFallbackValue(<String>[]);
     registerFallbackValue(const Duration(days: 90));
+    registerFallbackValue(DateTime(2026));
     registerFallbackValue(envelopeId);
     registerFallbackValue(
       Transaction.expense(
@@ -242,6 +243,44 @@ void main() {
           .where((t) => t.accountId == id || t.transferToAccountId == id)
           .toList()
         ..sort((a, b) => a.transactionDate.compareTo(b.transactionDate));
+    });
+    // The two reads `processBatch`'s transfer-linking pass makes, once the
+    // message loop is done. Both are modelled over the same stand-in rather
+    // than left unstubbed: an unstubbed mocktail method returns null, the link
+    // pass throws a TypeError on it, and `processBatch` records that into
+    // `errors` instead of rethrowing - correctly, because a linking failure
+    // must never fail an import. So every batch test here ran the link pass
+    // straight into an exception and stayed green, because nothing read
+    // `errors`. The tests below now do.
+    //
+    // `getAll`, not `getActive`: the linker is given every account the user
+    // owns, so a transfer into a switched-off account is not mistaken for a
+    // payment to a stranger.
+    when(() => accountRepo.getAll()).thenAnswer(
+      (_) async => [_accountWithStoredBalance(bankAccount, balances)],
+    );
+    // The window query, over the rows `create` holds - inclusive at both ends,
+    // as the repository's own BETWEEN is.
+    when(() => transactionRepo.getByDateRange(any(), any()))
+        .thenAnswer((invocation) async {
+      final start = invocation.positionalArguments[0] as DateTime;
+      final end = invocation.positionalArguments[1] as DateTime;
+      return stored.values
+          .where((t) =>
+              !t.transactionDate.isBefore(start) &&
+              !t.transactionDate.isAfter(end))
+          .toList()
+        ..sort((a, b) => a.transactionDate.compareTo(b.transactionDate));
+    });
+    // The write half of the link pass: it stamps a shared transferGroupId onto
+    // both rows of a pair. Writes back over the row with the same id, so a read
+    // after a link sees the group id.
+    when(() => transactionRepo.update(any())).thenAnswer((invocation) async {
+      final updated = invocation.positionalArguments[0] as Transaction;
+      for (final entry in stored.entries.toList()) {
+        if (entry.value.id == updated.id) stored[entry.key] = updated;
+      }
+      return updated;
     });
     when(() => periodRepo.getCurrent())
         .thenAnswer((_) async => BudgetPeriod.forMonth(year: 2026, month: 3));
@@ -348,6 +387,103 @@ void main() {
     });
   });
 
+  /// That the batch path runs clean, and that it stays honest when it does
+  /// not.
+  ///
+  /// `processBatch` ends with a transfer-linking pass over the whole batch,
+  /// and that pass is wrapped in a catch that records into
+  /// [BatchIngestionResult.errors] rather than rethrowing. Nothing in this
+  /// file read `errors`, so when the pass gained two repository reads the
+  /// mocks did not stub, every batch test above went on passing while the
+  /// pass threw a TypeError on its first line. The suite was green and the
+  /// thing it exists to verify was not happening.
+  ///
+  /// Note what [BatchIngestionResult.isFullSuccess] does *not* cover: it is
+  /// `failed == 0`, and a linking failure deliberately does not increment
+  /// `failed`. Only reading `errors` catches this class of fault, which is
+  /// why the first test below asserts on both.
+  group('MessageIngestionService batch error reporting', () {
+    test('a clean batch reports no errors at all', () async {
+      final result = await buildService().processBatch(
+        [carrefourSms, spinneysSms],
+      );
+
+      expect(result.successful, 2);
+      // The assertion that pins the transfer-linking pass. `isFullSuccess`
+      // beside it is not redundant and not sufficient: it would hold even
+      // with the pass throwing on every batch.
+      expect(result.errors, isEmpty);
+      expect(result.isFullSuccess, isTrue);
+    });
+
+    test('a batch of mixed outcomes still reports no errors', () async {
+      final result = await buildService().processBatch([
+        carrefourSms,
+        spinneysSms,
+        carrefourSms, // duplicate
+        otpSms, // non-financial, skipped
+      ]);
+
+      // A skip and a duplicate are ordinary outcomes, not faults: neither may
+      // put anything in `errors`, and the link pass runs over the two rows
+      // that did land.
+      expect(result.errors, isEmpty);
+      expect(result.isFullSuccess, isTrue);
+    });
+
+    // The loop's own catch has the same shape as the linking one - it records
+    // into `errors` and moves on - and nothing read it either. Unlike the
+    // linking catch this one *does* count the message as failed, so it is the
+    // only way `isFullSuccess` can go false: `processBatch`'s
+    // `case IngestionFailed()` branch is unreachable, because nothing in the
+    // codebase constructs an `IngestionFailed`.
+    test('a message that throws mid-pipeline is counted and reported',
+        () async {
+      when(() => categorizationEngine.categorize('CARREFOUR MAADI', any()))
+          .thenThrow(StateError('categorization table locked'));
+
+      final result = await buildService().processBatch(
+        [carrefourSms, spinneysSms],
+      );
+
+      expect(result.failed, 1);
+      expect(result.isFullSuccess, isFalse);
+      expect(
+        result.errors,
+        contains(contains('categorization table locked')),
+      );
+      // And the batch does not abort on it: the message behind the failure is
+      // still imported. A scan of a year's inbox must not be lost to one bad
+      // row.
+      expect(result.successful, 1);
+      expect(stored, hasLength(1));
+    });
+
+    // The other half of the contract, and the reason the catch is there at
+    // all. Both messages were correct and both rows are stored; linking only
+    // annotates rows that are already right without it. Failing the batch
+    // would offer the user a retry that would re-scan an inbox to fix
+    // something no message was wrong about.
+    test('a failing transfer link is reported but does not fail the import',
+        () async {
+      when(() => transactionRepo.getByDateRange(any(), any()))
+          .thenThrow(StateError('ledger query unavailable'));
+
+      final result = await buildService().processBatch(
+        [carrefourSms, spinneysSms],
+      );
+
+      expect(result.successful, 2);
+      expect(result.failed, 0);
+      expect(result.isFullSuccess, isTrue);
+      expect(stored, hasLength(2));
+      expect(
+        result.errors,
+        contains(contains('Transfer linking failed')),
+      );
+    });
+  });
+
   group('MessageIngestionService scanSmsInbox', () {
     // scanSmsInbox is the only production caller of processBatch, and
     // SmsScanNotifier is the only caller of scanSmsInbox, so this is the path
@@ -387,6 +523,11 @@ void main() {
       expect(result.processed, 2);
       expect(result.skipped, 1);
       expect(result.needsReview, 1);
+      // `scanSmsInbox` hands `BatchIngestionResult.errors` straight out as
+      // `SmsScanResult.errors`, so this is the same guard one layer up: the
+      // batch's transfer-linking pass must not be quietly throwing on the one
+      // path production actually calls.
+      expect(result.errors, isEmpty);
     });
 
     test('defaults to zero so existing callers are unaffected', () {
