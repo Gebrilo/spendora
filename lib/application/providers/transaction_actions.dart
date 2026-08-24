@@ -152,6 +152,38 @@ class TransactionActions {
   /// spending nor income, and a transfer still budgeted against an envelope
   /// would go on being counted as spent. The envelope it is leaving is re-synced
   /// so the total it was inflating comes back down.
+  ///
+  /// The bank's quoted balance goes too, and that is the field this method got
+  /// wrong. It used to reach for `copyWith`, which carries every field it is
+  /// not handed - including `reportedBalance`, which it could not have nulled
+  /// even if it tried, because a null argument to `copyWith` means "leave it".
+  /// [fromAccountId] is chosen by the user from a sheet listing *every*
+  /// account, so this method routinely moves the row somewhere else, and the
+  /// quoted balance went with it: bank A's statement of its own balance became
+  /// the authoritative anchor for account B in `deriveAccountBalance`, which
+  /// overrides every movement before it. On a credit card that is a two-tap
+  /// path to a card reporting no debt and its whole limit available. This is
+  /// the repair flow for a resolution that already guessed wrong, so the row
+  /// arriving here is the one least entitled to carry an anchor onto a new
+  /// account.
+  ///
+  /// Dropped **always**, not only when [fromAccountId] differs from the row's
+  /// current account. A conditional would make the field's survival depend on
+  /// two ids happening to be equal - a rule invisible at the call site, whose
+  /// safe branch is the rarer one, and which the transfer sheet's default of
+  /// `transaction.accountId` makes look decided when it is only pre-filled. The
+  /// cost is bounded and self-healing: the account falls back to its opening
+  /// balance plus every movement since, and the next balance-bearing message
+  /// re-anchors it. Losing an anchor understates a balance until the bank
+  /// speaks again; transplanting one states the wrong balance with confidence.
+  ///
+  /// Rebuilt field by field rather than through `copyWith`, which is the same
+  /// arrangement [markAsIncome] uses and for the same stated reason: a
+  /// reclassification must decide every field in one visible list, so a stale
+  /// one cannot survive by being unmentioned. Note that the two siblings decide
+  /// `reportedBalance` differently and are consistent anyway - [markAsIncome]
+  /// takes no account and so cannot move the row off the account the balance
+  /// describes; this one takes the account as an argument and can.
   Future<Transaction> markAsTransfer(
     Transaction transaction, {
     required AccountId fromAccountId,
@@ -169,13 +201,30 @@ class TransactionActions {
     }
 
     final previousEnvelope = transaction.envelopeId;
-    final updated = transaction.clearEnvelope().copyWith(
-          accountId: fromAccountId,
-          transactionType: TransactionType.transfer,
-          transferToAccountId: toAccountId,
-          status: TransactionStatus.confirmed,
-          updatedAt: DateTime.now(),
-        );
+    final updated = Transaction(
+      id: transaction.id,
+      accountId: fromAccountId,
+      envelopeId: null,
+      transactionType: TransactionType.transfer,
+      amount: transaction.amount,
+      merchantRaw: transaction.merchantRaw,
+      merchantNormalized: transaction.merchantNormalized,
+      transactionDate: transaction.transactionDate,
+      source: transaction.source,
+      // Kept, and the reason this stays one row rather than becoming a fresh
+      // one: it is all that stops the message being imported again.
+      sourceReferenceHash: transaction.sourceReferenceHash,
+      confidenceScore: transaction.confidenceScore,
+      status: TransactionStatus.confirmed,
+      notes: transaction.notes,
+      transferToAccountId: toAccountId,
+      transferGroupId: transaction.transferGroupId,
+      // Dropped. See the paragraph above - this is the whole point of the
+      // field-by-field rebuild.
+      reportedBalance: null,
+      createdAt: transaction.createdAt,
+      updatedAt: DateTime.now(),
+    );
 
     await _ref.read(transactionRepositoryProvider).update(updated);
     await _syncAndRefresh({previousEnvelope});
@@ -189,6 +238,12 @@ class TransactionActions {
   /// choice, and rebuilt field by field for the same reason [markAsTransfer]
   /// clears the envelope: income is not spending, and any destination account
   /// left over from a previous reading would make this row move two accounts.
+  ///
+  /// `reportedBalance` is kept here where [markAsTransfer] drops it, and the
+  /// difference is not an inconsistency: this method takes no account and moves
+  /// the row nowhere, so the balance still describes the account it was quoted
+  /// for. What the two share is the rule that matters - every field decided
+  /// explicitly, in one list, rather than inherited by omission.
   Future<Transaction> markAsIncome(Transaction transaction) async {
     final previousEnvelope = transaction.envelopeId;
     final updated = Transaction(
