@@ -5,11 +5,12 @@ import '../../../domain/entities/account.dart';
 import '../../../domain/entities/parsed_transaction.dart';
 import '../../../domain/entities/raw_financial_message.dart';
 import '../../../domain/entities/transaction.dart';
-import '../../../domain/enums/account_type.dart';
+import '../../../domain/enums/account_class.dart';
 import '../../../domain/enums/transaction_status.dart';
 import '../../../domain/enums/transaction_type.dart';
 import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/budget_period_repository.dart';
+import '../../../domain/repositories/card_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../budget/account_balance_sync.dart';
@@ -20,6 +21,42 @@ import '../parsing/bank_message_parser.dart';
 import '../parsing/message_parser_registry.dart';
 import 'message_source.dart';
 import 'sms_inbox_reader.dart';
+
+/// The `ParsedTransaction.metadata` key a parser puts an available credit
+/// limit under.
+///
+/// Declared here because this is where it is *read*: the figure is the only
+/// thing in an SMS body that says the message is about borrowed money rather
+/// than money held, and [MessageIngestionService._impliedAccountClass] routes
+/// on it. The parser writes the same string as a literal, and the two are held
+/// together by `account_resolution_test.dart` rather than by the compiler -
+/// the same arrangement `AccountClass.wireName` has with the v8 migration, and
+/// for a weaker version of the same reason: a parser and its consumer are free
+/// to be edited apart, and a silent rename here would not fail to compile. It
+/// would just quietly start filing credit-card charges against current
+/// accounts again.
+const availableLimitMetadataKey = 'available_limit';
+
+/// Which account an imported message belongs to, and whether that was actually
+/// determined or merely defaulted.
+///
+/// The second half is the point. Returning a bare [Account] left the caller
+/// unable to tell "this is the card the message named" from "this is the first
+/// row in the list", so the pipeline stored both with the same confidence.
+/// Carrying the distinction is what lets an unplaceable message be flagged
+/// [TransactionStatus.needsReview] instead of posted as fact.
+class _AccountResolution {
+  /// Where the transaction is filed either way - an unresolved message still
+  /// has to become a row, or there is nothing for the user to review.
+  final Account account;
+
+  /// Whether [account] was identified from the message, rather than defaulted.
+  final bool isResolved;
+
+  const _AccountResolution.resolved(this.account) : isResolved = true;
+
+  const _AccountResolution.unresolved(this.account) : isResolved = false;
+}
 
 /// Service that orchestrates the message ingestion pipeline.
 ///
@@ -37,6 +74,7 @@ class MessageIngestionService {
   final TransactionRepository _transactionRepository;
   final AccountRepository _accountRepository;
   final BudgetPeriodRepository _budgetPeriodRepository;
+  final CardRepository? _cardRepository;
   final EnvelopeSpendSync _envelopeSpendSync;
 
   /// Brings the account's balance up to date after a transaction is stored.
@@ -93,6 +131,7 @@ class MessageIngestionService {
     required AccountRepository accountRepository,
     required BudgetPeriodRepository budgetPeriodRepository,
     required EnvelopeSpendSync envelopeSpendSync,
+    CardRepository? cardRepository,
     BudgetCycleService? budgetCycle,
     this.onSalaryDetected,
   })  : _parserRegistry = parserRegistry,
@@ -100,6 +139,7 @@ class MessageIngestionService {
         _transactionRepository = transactionRepository,
         _accountRepository = accountRepository,
         _budgetPeriodRepository = budgetPeriodRepository,
+        _cardRepository = cardRepository,
         _envelopeSpendSync = envelopeSpendSync,
         _budgetCycle = budgetCycle,
         _accountBalanceSync = AccountBalanceSync(
@@ -140,11 +180,18 @@ class MessageIngestionService {
       currentPeriod.id,
     );
 
-    // Step 4: Determine status
-    final status = _determineStatus(categorization.confidence, parsed.type);
+    // Step 4: Work out which account this touched, then what status the row
+    // gets. The order is load-bearing: an account nobody could identify sends
+    // the row to review whatever the categorization engine made of the
+    // merchant, and whatever [_determineStatus] would otherwise say - see
+    // [_AccountResolution].
+    final resolution = await _resolveAccount(parsed);
+    final account = resolution.account;
+    final status = resolution.isResolved
+        ? _determineStatus(categorization.confidence, parsed.type)
+        : TransactionStatus.needsReview;
 
     // Step 5: Create and store the transaction
-    final account = await _resolveAccount(parsed);
     final transaction = _createTransaction(
       parsed: parsed,
       accountId: account.id,
@@ -343,28 +390,183 @@ class MessageIngestionService {
 
   /// Resolves which account an ingested transaction belongs to.
   ///
-  /// Prefers an account whose masked card digits match the card suffix in the
-  /// message, then any bank account, then any active account, and finally the
-  /// auto-created cash account. This previously generated a fresh random
-  /// AccountId, which violated the transactions -> accounts foreign key and
-  /// made every single import fail to insert.
-  Future<Account> _resolveAccount(ParsedTransaction parsed) async {
+  /// ## What was wrong with the old rule
+  ///
+  /// It tried the card suffix against `Account.maskedCardDigits` and then,
+  /// failing that, returned *the first bank account*. With two banks and four
+  /// cards that is a coin toss dressed as a decision, and it is how
+  /// credit-card spending ended up draining a current account: an unmatched
+  /// charge posted, with full confidence and no flag, to whichever bank
+  /// account happened to sort first. The app was wrong more often than it was
+  /// right and never said so.
+  ///
+  /// ## The rule now
+  ///
+  /// Five steps, tried in order, and the order is the design:
+  ///
+  /// 1. a registered card whose `last4` matches the suffix -> that card's
+  ///    account;
+  /// 2. failing that, the account's own [Account.maskedCardDigits] -> that
+  ///    account;
+  /// 3. failing that, an account whose institution is the message's bank *and*
+  ///    whose class is the one the message implies;
+  /// 4. failing that, the single active account of the implied class;
+  /// 5. failing all of it, the default account with the row flagged
+  ///    [TransactionStatus.needsReview].
+  ///
+  /// Step 5 is the substance of the change. A message nobody can place is a
+  /// question, and the app now asks it instead of answering it wrongly. The
+  /// row still has to be stored somewhere - it is the thing the user reviews -
+  /// and the default account is where the rest of the app already puts a
+  /// transaction nobody assigned (see `defaultAccountProvider`, which is the
+  /// same first-in-display-order rule). What is new is that it says so.
+  ///
+  /// ## Why [Account.maskedCardDigits] still participates
+  ///
+  /// `cards` is empty on every install that exists today, so for every current
+  /// user `masked_card_digits` is the *only* record of which account a card
+  /// suffix belongs to. Superseding it outright would take working resolution
+  /// away from exactly the people the release is meant to help, and hand them
+  /// a review queue instead. It is therefore kept - below `cards`, because a
+  /// card row is the deliberate, multi-card statement and the column is one
+  /// nullable field on an account that predates the idea, and above the bank
+  /// name, because both are statements about *this card* where an institution
+  /// match is only a statement about the bank.
+  ///
+  /// ## Ambiguity is never broken by picking one
+  ///
+  /// Neither `cards.last4` nor `masked_card_digits` is unique, and neither
+  /// should be: two cards ending in the same four digits is an ordinary thing
+  /// to hold, and a `UNIQUE` index would fail to build on exactly the
+  /// databases that already have one - see `cardsLast4Index`. So a suffix
+  /// matching two *different accounts* is treated as unresolvable and goes
+  /// straight to step 5. Taking the first row, or preferring one by kind or by
+  /// age, would reintroduce this method's original bug through the table added
+  /// to fix it.
+  ///
+  /// Note the asymmetry with a suffix that matches *nothing*: that is a gap
+  /// the later steps may fill, because a message naming a card we have not
+  /// been told about says nothing about which account it is not. Two matches
+  /// is a contradiction, and a contradiction may not be filled in.
+  Future<_AccountResolution> _resolveAccount(ParsedTransaction parsed) async {
     final accounts = await _accountRepository.getActive();
+    final fallback = accounts.isNotEmpty
+        ? accounts.first
+        : await _accountRepository.getCashAccount();
+    final unresolved = _AccountResolution.unresolved(fallback);
 
-    final suffix = parsed.cardSuffix;
-    if (suffix != null) {
-      for (final account in accounts) {
-        if (account.maskedCardDigits == suffix) return account;
+    final suffix = parsed.cardSuffix?.trim();
+    if (suffix != null && suffix.isNotEmpty) {
+      final byCard = await _accountsWithCardEnding(suffix, accounts);
+      if (byCard.length > 1) return unresolved;
+      if (byCard.length == 1) return _AccountResolution.resolved(byCard.single);
+
+      final byDigits = accounts
+          .where((account) => account.maskedCardDigits == suffix)
+          .toList();
+      if (byDigits.length > 1) return unresolved;
+      if (byDigits.length == 1) {
+        return _AccountResolution.resolved(byDigits.single);
       }
     }
 
-    for (final account in accounts) {
-      if (account.type == AccountType.bank) return account;
+    final implied = _impliedAccountClass(parsed);
+
+    if (implied != null) {
+      final atThisBank = accounts
+          .where((account) =>
+              _isSameInstitution(account.institution, parsed.bankId) &&
+              account.accountClass == implied)
+          .toList();
+      if (atThisBank.length == 1) {
+        return _AccountResolution.resolved(atThisBank.single);
+      }
     }
 
-    if (accounts.isNotEmpty) return accounts.first;
+    // Unknown reads as asset, which is the only reading that leaves existing
+    // behaviour alone: most banks quote a balance, but a refund notification
+    // and a bare fee often quote nothing at all, and treating those as
+    // unplaceable would put a large slice of an ordinary import into review.
+    // The asymmetry is deliberate - a *liability* is only ever inferred from a
+    // message that actually mentions a limit, so nothing is ever routed to a
+    // credit card on a guess.
+    final wanted = implied ?? AccountClass.asset;
+    final ofThatClass =
+        accounts.where((account) => account.accountClass == wanted).toList();
+    if (ofThatClass.length == 1) {
+      return _AccountResolution.resolved(ofThatClass.single);
+    }
 
-    return _accountRepository.getCashAccount();
+    return unresolved;
+  }
+
+  /// The distinct active accounts holding a card that ends in [suffix].
+  ///
+  /// Distinct *accounts*, not cards: the question is "which account did this
+  /// touch?", so a user who recorded one card twice, or two cards drawing on
+  /// one account, has said nothing ambiguous. Cards pointing at an account
+  /// that is closed or gone are dropped, because no step here can answer with
+  /// an inactive account anyway - counting them would make closing an old
+  /// account stop resolution working for the card that replaced it.
+  Future<List<Account>> _accountsWithCardEnding(
+    String suffix,
+    List<Account> accounts,
+  ) async {
+    final repository = _cardRepository;
+    if (repository == null) return const [];
+
+    final cards = await repository.findByLast4(suffix);
+    if (cards.isEmpty) return const [];
+
+    final byId = {for (final account in accounts) account.id: account};
+    final matched = <AccountId, Account>{};
+    for (final card in cards) {
+      final account = byId[card.accountId];
+      if (account != null) matched[account.id] = account;
+    }
+    return matched.values.toList();
+  }
+
+  /// Whether the message is about money held or money borrowed, or null when
+  /// it does not say.
+  ///
+  /// Read off what the bank *quoted*, which is the only thing in an SMS body
+  /// that distinguishes the two. A credit-card charge reports the remaining
+  /// limit - headroom to borrow - and never a balance; a debit purchase or a
+  /// transfer reports an available balance, which is money held. The parser
+  /// already separates them: `CibMessageParser._parsePurchase` puts an
+  /// available limit in `metadata` precisely because it is *not* a balance and
+  /// must not be stored as one.
+  ///
+  /// Deliberately not derived from [TransactionType]. A purchase is a purchase
+  /// on either kind of card, so the type answers a different question, and
+  /// leaning on it would produce a rule that looked principled and routed by
+  /// nothing.
+  ///
+  /// Null rather than a default, and the caller decides what to do with it:
+  /// see [_resolveAccount], where a message that says neither is read as
+  /// asset-shaped for compatibility, but never as liability-shaped.
+  AccountClass? _impliedAccountClass(ParsedTransaction parsed) {
+    if (parsed.metadata.containsKey(availableLimitMetadataKey)) {
+      return AccountClass.liability;
+    }
+    if (parsed.balanceAfter != null) return AccountClass.asset;
+    return null;
+  }
+
+  /// Whether an account's institution is the bank that sent the message.
+  ///
+  /// Whole-string equality, ignoring case and surrounding space. Substring
+  /// matching is the tempting widening and is wrong here: `institution` is a
+  /// free-text field the user types, so "CIB" would claim an account filed
+  /// under "CIBC" or "Banque du Caire (CIB branch)". A missed match costs a
+  /// review item; a wrong match costs a transaction on the wrong account,
+  /// which is the failure this whole method exists to stop.
+  bool _isSameInstitution(String? institution, String bankId) {
+    if (institution == null) return false;
+    final left = institution.trim().toLowerCase();
+    if (left.isEmpty) return false;
+    return left == bankId.trim().toLowerCase();
   }
 
   /// Creates a Transaction entity from parsed data.

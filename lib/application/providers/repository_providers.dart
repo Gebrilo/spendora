@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/datasources/database_provider.dart';
 import '../../data/repositories/account_repository_impl.dart';
 import '../../data/repositories/budget_period_repository_impl.dart';
+import '../../data/repositories/card_repository_impl.dart';
 import '../../data/repositories/envelope_repository_impl.dart';
 import '../../data/repositories/merchant_rule_repository_impl.dart';
 import '../../data/repositories/transaction_repository_impl.dart';
 import '../../domain/repositories/account_repository.dart';
 import '../../domain/repositories/budget_period_repository.dart';
+import '../../domain/repositories/card_repository.dart';
 import '../../domain/repositories/envelope_repository.dart';
 import '../../domain/repositories/merchant_rule_repository.dart';
 import '../../domain/repositories/transaction_repository.dart';
@@ -30,6 +32,16 @@ final accountRepositoryProvider = Provider<AccountRepository>((ref) {
 final budgetPeriodRepositoryProvider = Provider<BudgetPeriodRepository>((ref) {
   final db = ref.watch(databaseProvider);
   return BudgetPeriodRepositoryImpl(databaseProvider: db);
+});
+
+/// Provider for CardRepository.
+///
+/// Nothing derived hangs off this and no stream is broadcast from it: a card
+/// holds no balance, so unlike an account it never changes behind the user's
+/// back. See `CardRepositoryImpl`.
+final cardRepositoryProvider = Provider<CardRepository>((ref) {
+  final db = ref.watch(databaseProvider);
+  return CardRepositoryImpl(databaseProvider: db);
 });
 
 /// Provider for EnvelopeRepository.

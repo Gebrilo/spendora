@@ -12,6 +12,7 @@ import 'package:spendora/application/services/notifications/app_notification.dar
 import 'package:spendora/application/services/notifications/fake_notification_service.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/budget_period.dart';
+import 'package:spendora/domain/entities/card.dart';
 import 'package:spendora/domain/entities/envelope.dart';
 import 'package:spendora/domain/entities/raw_financial_message.dart';
 import 'package:spendora/domain/entities/transaction.dart';
@@ -19,6 +20,7 @@ import 'package:spendora/domain/entities/user_preferences.dart';
 import 'package:spendora/domain/enums/enums.dart';
 import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/budget_period_repository.dart';
+import 'package:spendora/domain/repositories/card_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
@@ -35,6 +37,39 @@ class _MockBudgetPeriodRepository extends Mock
     implements BudgetPeriodRepository {}
 
 class _MockCategorizationEngine extends Mock implements CategorizationEngine {}
+
+/// A user who has registered no cards - which is every install that exists
+/// today, the `cards` table having shipped empty.
+///
+/// Overridden rather than left to the real repository because the unoverridden
+/// one opens the on-disk database, and this suite is about notifications. The
+/// answers it gives are the ones an empty table gives, so account resolution
+/// falls through to the account's own masked digits exactly as it does in
+/// production for these users - see `MessageIngestionService._resolveAccount`.
+class _NoCardsRepository implements CardRepository {
+  const _NoCardsRepository();
+
+  @override
+  Future<List<Card>> getAll() async => const <Card>[];
+
+  @override
+  Future<List<Card>> getByAccount(AccountId accountId) async => const <Card>[];
+
+  @override
+  Future<List<Card>> findByLast4(String last4) async => const <Card>[];
+
+  @override
+  Future<Card?> getById(CardId id) async => null;
+
+  @override
+  Future<Card> create(Card card) async => throw UnimplementedError();
+
+  @override
+  Future<Card> update(Card card) async => throw UnimplementedError();
+
+  @override
+  Future<void> delete(CardId id) async {}
+}
 
 class _MockEnvelopeSpendSync extends Mock implements EnvelopeSpendSync {}
 
@@ -660,6 +695,7 @@ void main() {
         preferences: preferences,
         extraOverrides: <Override>[
           accountRepositoryProvider.overrideWithValue(accountRepo),
+          cardRepositoryProvider.overrideWithValue(const _NoCardsRepository()),
           budgetPeriodRepositoryProvider.overrideWithValue(periodRepo),
           categorizationEngineProvider.overrideWithValue(categorizationEngine),
           // Mocked so the envelope alert path cannot add a second

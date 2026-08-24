@@ -78,6 +78,13 @@ final messageIngestionServiceProvider = Provider<MessageIngestionService>((ref) 
     transactionRepository: transactionRepository,
     accountRepository: accountRepository,
     budgetPeriodRepository: budgetPeriodRepository,
+    // Optional on the constructor, and supplied here. A caller without it
+    // still ingests - resolution simply loses its first step and falls to the
+    // account's own masked digits, the bank name, and finally review - which
+    // is exactly the shape of an existing install, whose `cards` table is
+    // empty. Wiring it is what lets a user with two cards at one bank be
+    // routed correctly rather than flagged.
+    cardRepository: ref.watch(cardRepositoryProvider),
     budgetCycle: ref.watch(budgetCycleServiceProvider),
     envelopeSpendSync: envelopeSpendSync,
     onSalaryDetected: ref.watch(notificationDispatcherProvider).salaryDetected,
