@@ -52,8 +52,16 @@ class _ImportMessagesScreenState extends ConsumerState<ImportMessagesScreen> {
     // reason - one formula owns it, and it is not restated here.
     final scanConfig =
         preferences == null ? null : SmsScanConfig.fromPreferences(preferences);
-    // Covers the loading frame only, and matches the entity's own default.
-    final lookbackDays = scanConfig?.lookbackPeriod.inDays ?? 90;
+    // Covers the loading frame only. Taken from the config's own default
+    // rather than typed again, so the last hardcoded 90 on this path is gone
+    // and this cannot drift from `SmsScanConfig`. It is still a guess: for the
+    // one frame before preferences arrive, someone who stored 365 is told the
+    // card reads "the last 90 days" while the tile above it says "Loading...".
+    // Left as a guess rather than hidden, because blanking the card's whole
+    // description for a frame flickers worse than a number that is briefly the
+    // default.
+    final lookbackDays = scanConfig?.lookbackPeriod.inDays ??
+        const SmsScanConfig().lookbackPeriod.inDays;
 
     // Provider-backed rather than `Platform.isAndroid` directly: the host
     // running the widget tests is neither Android nor iOS, so a bare dart:io
@@ -79,7 +87,10 @@ class _ImportMessagesScreenState extends ConsumerState<ImportMessagesScreen> {
             // Outside the card, not inside its idle branch. Inside, the row
             // vanished the moment a scan completed - which is precisely when
             // someone decides they want more history and comes looking for it.
-            _ScanWindowTile(config: scanConfig),
+            _ScanWindowTile(
+              config: scanConfig,
+              storedDays: preferences?.scanLookbackDays,
+            ),
             const SizedBox(height: Spacing.sm),
             _SmsImportCard(
               lookbackDays: lookbackDays,
@@ -363,15 +374,38 @@ class _SmsImportCard extends StatelessWidget {
 ///
 /// The figures move with the setting, which is the one thing fixed prose
 /// cannot do - it puts the cost under the user's finger while they are
-/// deciding. Both are derived, never literal: the interval is `scanFrequency`
-/// and the cap is [SmsScanConfig.maxMessages], so neither can drift from the
-/// behaviour it describes. Note the cap is pinned at its floor of 500 for
-/// windows under about two months, so it genuinely stops tracking down there
-/// rather than the text merely rounding.
+/// deciding. That is true of one of the two figures, and only one.
+///
+/// The cap is derived: it is [SmsScanConfig.maxMessages], the same number the
+/// scan hands to `SmsInboxReader` as a SQL LIMIT, so it cannot drift from the
+/// behaviour it describes. Note it is pinned at its floor of 500 for windows
+/// under about two months, so it genuinely stops tracking down there rather
+/// than the text merely rounding.
+///
+/// The interval is not derived. It is the word "hourly" typed into the helper
+/// text below, and `scanFrequency` is neither imported nor read here. That is
+/// deliberate: `scanFrequency` is a `Duration`, and turning
+/// `Duration(hours: 1)` into the adverb "hourly" - and into "every hour" a
+/// clause later - needs a formatter that would exist for these two words and
+/// nothing else. So the interval is prose, and it carries what prose carries:
+/// changing `scanFrequency` in `scan_task.dart` will not fail a test here, and
+/// obliges whoever changes it to rewrite both mentions below by hand. That is
+/// the same hand-maintenance [UserPreferences.scanLookbackDays] already
+/// records for the prose mentions of the window inside `scan_task.dart`.
 class _ScanWindowTile extends ConsumerWidget {
   final SmsScanConfig? config;
 
-  const _ScanWindowTile({required this.config});
+  /// The window as stored, before [SmsScanConfig.fromPreferences] clamps it.
+  ///
+  /// Kept apart from [config] so the picker can tell "the user re-picked the
+  /// number already stored" from "the user picked the number we have been
+  /// *showing* them, which is not what is stored". Only the second is a repair
+  /// of an out-of-range row, and only comparing against this value performs
+  /// it. Null while preferences are still loading, when the tile is disabled
+  /// anyway.
+  final int? storedDays;
+
+  const _ScanWindowTile({required this.config, required this.storedDays});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -395,15 +429,34 @@ class _ScanWindowTile extends ConsumerWidget {
           // picker on a value the screen has not read yet.
           onTap: current == null
               ? null
-              : () => _pickLookback(context, ref, current.lookbackPeriod.inDays),
+              : () => _pickLookback(
+                    context,
+                    ref,
+                    displayDays: current.lookbackPeriod.inDays,
+                    storedDays: storedDays ?? current.lookbackPeriod.inDays,
+                  ),
         ),
         if (current != null)
-          Text(
-            'Re-read in full by the hourly background scan, up to '
-            '${current.maxMessages} messages each time. A longer window costs '
-            'battery every hour, not just once.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          Padding(
+            // Lines the cost up with the tile's title and subtitle rather than
+            // with the icon: the tile above has `contentPadding: zero` and a
+            // 24px leading icon, and ListTile's default `horizontalTitleGap`
+            // is 16, so its text column starts at 24 + 16. Without this the
+            // sentence starts under the icon and reads as a separate block.
+            // Both figures are ListTile defaults this screen does not
+            // override; a theme that overrode either would need this to
+            // follow.
+            padding: const EdgeInsets.only(left: _tileTextInset),
+            child: Text(
+              // "hourly" and "every hour" are `scanFrequency` written out by
+              // hand - see this class's doc comment. Nothing here reads it,
+              // and nothing here will fail if it changes.
+              'Re-read in full by the hourly background scan, up to '
+              '${current.maxMessages} messages each time. A longer window '
+              'costs battery every hour, not just once.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
       ],
@@ -414,18 +467,33 @@ class _ScanWindowTile extends ConsumerWidget {
 /// Windows offered as one tap each. Custom covers everything between.
 const List<int> _lookbackPresets = <int>[30, 60, 90, 180, 365];
 
+/// Left inset that lines a bare child up with a zero-padded ListTile's title.
+///
+/// A 24px leading icon plus ListTile's default 16px `horizontalTitleGap`.
+const double _tileTextInset = 40;
+
 /// Lets the user choose how far back a scan reads.
+///
+/// [displayDays] is the clamped window the tile is showing, so the dialog
+/// opens on the number the user is looking at. [storedDays] is the raw row,
+/// and it is the only thing the "did anything change" check may compare
+/// against: with 5,000 stored the tile shows 730, and against the *displayed*
+/// value a user who deliberately picks 730 changes nothing and the 5,000 stays
+/// in SQLite forever. Against the stored value that same tap writes 730 and
+/// repairs the row. The two differ only when the stored window is out of
+/// range, which is the only case where the repair is needed.
 Future<void> _pickLookback(
   BuildContext context,
-  WidgetRef ref,
-  int current,
-) async {
+  WidgetRef ref, {
+  required int displayDays,
+  required int storedDays,
+}) async {
   final chosen = await showDialog<int>(
     context: context,
-    builder: (_) => _ScanWindowDialog(initialDays: current),
+    builder: (_) => _ScanWindowDialog(initialDays: displayDays),
   );
 
-  if (chosen == null || chosen == current) return;
+  if (chosen == null || chosen == storedDays) return;
 
   await ref.read(preferencesActionsProvider).setScanLookbackDays(chosen);
 

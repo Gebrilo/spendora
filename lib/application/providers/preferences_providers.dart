@@ -147,7 +147,7 @@ class PreferencesActions {
 
   /// Sets how far back a scan reads, clamped to the supported range.
   ///
-  /// Clamped here as well as in [SmsScanConfig.fromPreferences], and the two
+  /// Clamped here as well as in `SmsScanConfig.fromPreferences`, and the two
   /// are not redundant: they defend different things. This one bounds what the
   /// app will ever *store*, so every caller of this setter - the import
   /// screen's picker today, anything else later - gets the same bounds without

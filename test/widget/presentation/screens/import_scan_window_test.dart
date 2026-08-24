@@ -8,7 +8,29 @@ import 'package:spendora/domain/entities/user_preferences.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
 import 'package:spendora/presentation/screens/import/import_messages_screen.dart';
 
-/// In-memory stand-in so the screen never reaches SQLite.
+/// Choosing how far back a scan reads, from the screen that offers it.
+///
+/// **What these tests prove:** that the window in the prose and on the tile is
+/// the stored one rather than a hardcoded 90, that a preset and a custom value
+/// both reach the repository, that a value outside the supported range is
+/// clamped before the write and reported back to the user, that re-picking the
+/// value the tile is *showing* repairs an out-of-range row instead of reading
+/// as no change, that the message cap quoted under the picker is the one the
+/// scan will use, and that the tile stays on screen after a scan finishes.
+///
+/// **What they do not prove:** that the background sweep reads any of this -
+/// that is `background_scan_task_test.dart`, and nothing here touches the
+/// sweep. Nor the clamp arithmetic or the cap formula themselves, which are
+/// `sms_scan_config_test.dart`; here the stored row is fixed so the expected
+/// numbers are known and the screen is the only thing under test. The picker
+/// dialog has no direct coverage either - `_ScanWindowDialog` is private and
+/// is only ever reached by tapping through the screen, so its empty-field and
+/// Cancel branches are exercised, if at all, from the outside. And nothing
+/// here pins the *interval* in the helper text: "hourly" is prose, not
+/// `scanFrequency`, and changing `scanFrequency` leaves every test below
+/// green. See the note on `_ScanWindowTile`.
+///
+/// The fake below is an in-memory stand-in so the screen never reaches SQLite.
 class _FakeUserPreferencesRepository implements UserPreferencesRepository {
   _FakeUserPreferencesRepository({int scanLookbackDays = 90})
       : stored = UserPreferences.defaults()
@@ -110,6 +132,39 @@ void main() {
       );
       // Shown back, so a silly number is not silently swallowed.
       expect(find.text('730 days'), findsOneWidget);
+      // The tile settling on a number nobody typed reads as the field having
+      // been ignored; the snackbar is the only thing that says otherwise, so
+      // it is asserted in full rather than by substring.
+      expect(
+        find.text(
+          '5000 is outside the supported 1-730 days. '
+          'The scan window is now 730.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('re-picking the displayed value repairs an out-of-range row',
+        (tester) async {
+      // The tile can only show the clamped window, so with 5000 stored it says
+      // 730. Comparing the choice against that displayed 730 would make a
+      // deliberate tap on 730 a no-op and leave the 5000 in SQLite forever;
+      // the check compares against the raw row instead, so this writes.
+      final repository = _FakeUserPreferencesRepository(scanLookbackDays: 5000);
+      await tester.pumpWidget(subject(repository));
+      await tester.pumpAndSettle();
+      expect(find.text('730 days'), findsOneWidget);
+
+      await openPicker(tester);
+      // 730 is not a preset, so the dialog opens on Custom already holding it.
+      expect(find.text('730'), findsOneWidget);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(
+        repository.stored.scanLookbackDays,
+        UserPreferences.maxScanLookbackDays,
+      );
     });
 
     testWidgets('a custom value below the range is clamped before the write',
