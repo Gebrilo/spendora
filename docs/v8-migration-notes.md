@@ -77,6 +77,41 @@ Notes for support:
   date is recent. That is correct, and it is what keeps *Left to budget* - the
   figure the cycle sweep banks - from moving when the scan window changes. A
   row dated exactly *on* the opening day still counts.
+- **An envelope belongs to a budget period, and only that period's transactions
+  spend it.** Enforced at both ends: `EnvelopeSpendSync` counts a row only if the
+  row's date falls inside the period the envelope belongs to, and every path that
+  hands out an envelope — SMS ingestion, the review inbox, the manual expense
+  form, `assignEnvelope` — now offers the period containing the *transaction's*
+  date rather than today's. Before this, ingestion categorised against
+  `ensureCurrentPeriod()` whatever date the message carried, so the 90 days of SMS
+  the first background sweep reads by default (`scanLookbackDays`, up to 730)
+  landed in *this month's* envelopes; `_closeCycle` then banked
+  `availableAmount` computed from that inflated spend, so the wrong figure was
+  swept into savings as real money. Support consequences, both expected:
+  - **A backfill no longer inflates this month's envelopes.** Envelope *Spent*
+    for the current period may be far lower after upgrading than it was before,
+    on exactly the accounts that were scanned back a long way. That is the
+    double-count going away, and it needs no migration — the mis-filed rows are
+    still on file, they just stop counting.
+  - **Old rows may arrive uncategorised.** An imported message whose date falls
+    in no budget period the user has — anything predating their budget history —
+    is stored with **no envelope** and marked *confirmed*, not sent to the review
+    inbox. No period is invented to hold it: a retroactive period has no
+    allocations, so every envelope in it would render as massively overspent, and
+    inventing allocations would assert a budget the user never set. The row still
+    counts towards the account balance, which is where the money went, and the
+    user can assign it deliberately. It is confirmed rather than flagged because
+    a 90-day backfill would otherwise put hundreds of undecidable rows in the
+    inbox at once. A row whose period *does* exist but has no matching envelope
+    still goes to review, unchanged.
+  - **Assigning an out-of-period envelope is refused**, with an error naming the
+    period. Both pickers now list only envelopes that would be accepted, so this
+    is reachable only from a stale screen. It refuses rather than warns because
+    the write would rewrite a **closed** period's `spent_amount_minor` — a figure
+    whose leftover the cycle sweep has already banked.
+  - The period boundary is **inclusive at both ends, on the calendar day**, so a
+    purchase at 23:59 on the last day of a cycle is inside it. Same convention as
+    the opening date above.
 
 ## What was preserved
 
@@ -110,21 +145,18 @@ idempotent migration statements, which is a decision above this change.
   credit branch cannot be produced through any screen yet.
 - **Transfer pickers do not filter by currency.** An EGP transfer naming a USD
   account leaves the source and never arrives, with no error.
-- **Envelope spend is not scoped to the budget period.** Bigger than it looks,
-  and reachable on the default settings. `EnvelopeSpendSync` sums
-  `getByEnvelope`, which is *every* transaction ever assigned to that envelope,
-  and nothing compares the row's date against the period the envelope belongs
-  to. Ingestion categorises against `ensureCurrentPeriod()` — today's period —
-  whatever date the message carries, and the first background sweep after
-  install reads 90 days of SMS by default (`scanLookbackDays`, up to 730). So a
-  quarter of old purchases lands in *this month's* envelopes. The review inbox
-  and the manual form do the same thing by hand: both offer
-  `currentEnvelopesProvider`, and the form's date picker goes back five years.
-  Rollover does not correct it — `_closeCycle` banks `availableAmount`, which is
-  computed from that inflated spend — and the two screens disagree, because
-  Insights *is* date-filtered while envelope *Spent* is not. Fixing it means
-  deciding which period an old transaction belongs to, which is a behavioural
-  change well beyond the opening-date rule and is deliberately not made here.
+- **Envelopes still carry no identity across periods.** `BudgetCycleService`
+  clones them under new ids each cycle, and an `Envelope` has `id`, `name`,
+  `icon`, `kind` and `budgetPeriodId` — nothing that links "Groceries in June" to
+  "Groceries in July". Everything that has to follow an envelope across a
+  boundary therefore matches on **name + kind** (`matchEnvelopeInPeriod`), which
+  a rename breaks: a merchant rule learned before the rename stops matching and
+  falls through to the heuristics. The real fix is a per-series id on the
+  envelope row, which is a migration.
+- **Editing a transaction's date does not move its envelope.** The row simply
+  stops counting towards the envelope it names, because the summation is scoped
+  (below). The figures are right; the row is left pointing at an envelope in a
+  period it is no longer in.
 - **The transfer linker is wired but dormant.** It joins the two SMS of one
   transfer, and CIB is the only parser shipped, so the second bank's message is
   never ingested. It starts working when a second parser exists.

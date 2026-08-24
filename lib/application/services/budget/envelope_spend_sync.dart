@@ -1,13 +1,16 @@
 import '../../../domain/entities/account.dart';
+import '../../../domain/entities/budget_period.dart';
 import '../../../domain/entities/envelope.dart';
 import '../../../domain/enums/transaction_status.dart';
 import '../../../domain/enums/transaction_type.dart';
 import '../../../domain/repositories/account_repository.dart';
+import '../../../domain/repositories/budget_period_repository.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
 import '../notifications/budget_alert_evaluator.dart';
+import 'envelope_period_scope.dart';
 import 'opening_balance_window.dart';
 
 /// Keeps `envelopes.spent_amount_minor` in step with the transactions
@@ -52,6 +55,22 @@ import 'opening_balance_window.dart';
 /// The date comes from each row's **own** account. One envelope can hold rows
 /// from several accounts, opened on different days or on no stated day at all,
 /// so there is no single date for an envelope to be filtered by.
+///
+/// ## Why an envelope sync reads budget periods
+///
+/// An envelope describes one month's money: `BudgetCycleService` clones every
+/// envelope under a new id at each boundary, so the row being summed here is
+/// *August's* Groceries, not Groceries in general. Summing `getByEnvelope`
+/// alone - every transaction ever assigned to that id - let a purchase from
+/// outside those dates spend August down, and there was nothing on screen to
+/// explain it: Insights is date-filtered and Home's list is period-filtered, so
+/// the inflating row showed up in neither while sitting inside **Spent**.
+///
+/// This filter is also the half that **repairs** rows already written wrongly.
+/// Every misfiled assignment made before the assignment paths were corrected
+/// stops counting the next time its envelope is synced; nothing has to walk the
+/// table. See `envelope_period_scope.dart` for the boundary rule and for why
+/// both halves exist.
 class EnvelopeSpendSync {
   /// Warning threshold used when no [warnPercentReader] is supplied.
   ///
@@ -76,6 +95,15 @@ class EnvelopeSpendSync {
   /// above: a named parameter cannot be private, so the private form has to be
   /// written out twice and `prefer_initializing_formals` fires on every one.
   final AccountRepository accountRepository;
+
+  /// Read for the envelope's own period boundaries and nothing else - see "Why
+  /// an envelope sync reads budget periods" above.
+  ///
+  /// Required for the same reason [accountRepository] is. A nullable one
+  /// defaulting to "count everything" would let a construction site wired up
+  /// without it go quietly back to spending this month's envelopes down with
+  /// last quarter's purchases, and no screen would say so.
+  final BudgetPeriodRepository periodRepository;
 
   /// Called when a spend change crosses an alert threshold. Optional so tests
   /// and callers that do not want alerts can omit it.
@@ -111,6 +139,7 @@ class EnvelopeSpendSync {
     required EnvelopeRepository envelopeRepository,
     required TransactionRepository transactionRepository,
     required this.accountRepository,
+    required this.periodRepository,
     this.onAlert,
     this.warnPercentReader,
   })  : _envelopeRepository = envelopeRepository,
@@ -119,21 +148,40 @@ class EnvelopeSpendSync {
   /// Recomputes and stores the spent amount for a single envelope, then
   /// evaluates the result against the budget alert thresholds.
   Future<void> sync(EnvelopeId envelopeId) async {
-    await _sync(envelopeId, _AccountIndex(accountRepository));
+    await _sync(
+      envelopeId,
+      _AccountIndex(accountRepository),
+      _PeriodIndex(periodRepository),
+    );
   }
 
-  Future<void> _sync(EnvelopeId envelopeId, _AccountIndex accounts) async {
+  Future<void> _sync(
+    EnvelopeId envelopeId,
+    _AccountIndex accounts,
+    _PeriodIndex periods,
+  ) async {
     final envelope = await _envelopeRepository.getById(envelopeId);
     if (envelope == null) return;
 
     final assigned = await _transactionRepository.getByEnvelope(envelopeId);
 
-    // Rows already inside their account's opening balance are dropped before
-    // anything is summed. Skipped entirely when there is nothing to judge, so
-    // an envelope with no transactions still costs no account query at all.
-    final transactions = assigned.isEmpty
+    // Two filters, both skipped entirely when there is nothing to judge, so an
+    // envelope with no transactions still costs no query beyond its own rows.
+    //
+    // The period filter runs first because it needs no per-row lookup and is
+    // the one that empties a list wholesale - an envelope holding only
+    // out-of-period rows then never reads the accounts at all.
+    final inPeriod = assigned.isEmpty
         ? assigned
-        : afterOpeningBalances(assigned, await accounts.read());
+        : withinEnvelopePeriod(
+            assigned,
+            (await periods.read())[envelope.budgetPeriodId],
+          );
+
+    // Rows already inside their account's opening balance are dropped next.
+    final transactions = inPeriod.isEmpty
+        ? inPeriod
+        : afterOpeningBalances(inPeriod, await accounts.read());
 
     var spentMinor = 0;
     for (final tx in transactions) {
@@ -174,13 +222,15 @@ class EnvelopeSpendSync {
 
   /// Recomputes the spent amount for several envelopes.
   ///
-  /// The accounts are read at most once for the whole batch rather than once
-  /// per envelope: a background sweep syncs every envelope in the period, and
-  /// an opening balance cannot move part-way through one.
+  /// The accounts and the periods are each read at most once for the whole
+  /// batch rather than once per envelope: a background sweep syncs every
+  /// envelope in the period, and neither an opening balance nor a period
+  /// boundary can move part-way through one.
   Future<void> syncAll(Iterable<EnvelopeId> envelopeIds) async {
     final accounts = _AccountIndex(accountRepository);
+    final periods = _PeriodIndex(periodRepository);
     for (final id in envelopeIds) {
-      await _sync(id, accounts);
+      await _sync(id, accounts, periods);
     }
   }
 
@@ -285,5 +335,30 @@ class _AccountIndex {
 
   Future<Map<AccountId, Account>> read() async {
     return _loaded ??= indexAccountsById(await _repository.getAll());
+  }
+}
+
+/// The budget periods, read at most once and then reused.
+///
+/// The sibling of [_AccountIndex] and lazy for the same reason: this runs after
+/// every transaction the user enters, so resolving `envelope.budgetPeriodId`
+/// with a `getById` per sync - or, worse, per envelope in a sweep - would add a
+/// query to a path the user drives by hand. One `getAll` covers a whole
+/// [EnvelopeSpendSync.syncAll] batch, and an envelope with no transactions costs
+/// none.
+///
+/// Scoped to a single call rather than held on the service, so a period created
+/// or re-cut between two syncs is seen by the second one. That matters more here
+/// than for accounts: `BudgetCycleService` creates periods, and a cached index
+/// would file the first transactions after a cycle boundary against a table that
+/// no longer describes the budget.
+class _PeriodIndex {
+  final BudgetPeriodRepository _repository;
+  Map<BudgetPeriodId, BudgetPeriod>? _loaded;
+
+  _PeriodIndex(this._repository);
+
+  Future<Map<BudgetPeriodId, BudgetPeriod>> read() async {
+    return _loaded ??= indexPeriodsById(await _repository.getAll());
   }
 }

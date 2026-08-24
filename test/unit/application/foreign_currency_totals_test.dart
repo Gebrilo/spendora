@@ -12,6 +12,7 @@ import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 /// What a foreign-currency transaction does to the figures derived from it.
 ///
@@ -110,6 +111,7 @@ void main() {
         _envelope(id: envelopeId, periodId: periodId, allocatedMinor: 50000),
       );
       final sync = EnvelopeSpendSync(
+        periodRepository: FakeBudgetPeriods.openEnded(),
         envelopeRepository: envelopes,
         transactionRepository: _StubTransactions([
           purchase(Money.fromMajor(60, Currency.usd)),

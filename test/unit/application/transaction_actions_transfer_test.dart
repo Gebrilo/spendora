@@ -17,6 +17,7 @@ import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 /// What `TransactionActions.markAsTransfer` may carry when it moves a row to
 /// another account, and what it must not.
@@ -213,6 +214,7 @@ void main() {
       // to `syncAll` is empty.
       envelopeSpendSyncProvider.overrideWithValue(
         EnvelopeSpendSync(
+          periodRepository: FakeBudgetPeriods.openEnded(),
           envelopeRepository: _NoEnvelopes(),
           transactionRepository: transactions,
           accountRepository: accounts,

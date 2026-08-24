@@ -10,6 +10,7 @@ import 'package:spendora/domain/repositories/account_repository.dart';
 import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/value_objects.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 class _MockEnvelopeRepository extends Mock implements EnvelopeRepository {}
 
@@ -132,6 +133,7 @@ void main() {
     Future<int> Function()? warnPercentReader,
   }) {
     return EnvelopeSpendSync(
+      periodRepository: FakeBudgetPeriods.openEnded(),
       envelopeRepository: envelopeRepo,
       transactionRepository: transactionRepo,
       accountRepository: accountRepo,

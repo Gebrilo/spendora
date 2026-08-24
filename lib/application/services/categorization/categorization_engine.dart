@@ -1,7 +1,9 @@
+import '../../../domain/entities/envelope.dart';
 import '../../../domain/entities/merchant_rule.dart';
 import '../../../domain/repositories/envelope_repository.dart';
 import '../../../domain/repositories/merchant_rule_repository.dart';
 import '../../../domain/value_objects/entity_id.dart';
+import '../budget/envelope_period_scope.dart';
 import 'merchant_normalizer.dart';
 
 /// Result of categorization attempt.
@@ -110,54 +112,94 @@ class CategorizationEngine {
         _envelopeRepository = envelopeRepository,
         _normalizer = normalizer ?? MerchantNormalizer();
 
-  /// Categorizes a transaction based on merchant name.
+  /// Categorizes a transaction based on merchant name, **into [periodId]**.
+  ///
+  /// ## Which period, and why the answer is not "the current one"
+  ///
+  /// Every envelope this can return has to belong to [periodId], because an
+  /// envelope belongs to exactly one period and a transaction only spends the
+  /// period its own date falls in - see `envelope_period_scope.dart`. The caller
+  /// passes the period containing the *transaction's* date, not today's.
+  ///
+  /// This applies to the rules as well as to the lookups, and that is the part
+  /// that was silently wrong. A merchant rule stores a bare `envelopeId`, frozen
+  /// at the moment the user confirmed it, and steps 1-3 used to return it
+  /// unexamined. Envelopes are cloned under new ids at every cycle boundary, so
+  /// a rule learned in June went on filing purchases against *June's* Groceries
+  /// for as long as the rule lived - rewriting a closed period's
+  /// `spent_amount_minor` whose leftover `_closeCycle` had already swept into
+  /// savings. Every rule's envelope is therefore carried into [periodId] by
+  /// [matchEnvelopeInPeriod] before it is offered, and a rule whose envelope has
+  /// no counterpart there falls through to the next step exactly as
+  /// [_findDefaultRuleEnvelope] already did for a budget with no Fuel envelope.
+  ///
+  /// A **null** [periodId] means the transaction's date falls in no period the
+  /// user has - it predates their budget history. There is then no envelope it
+  /// could correctly be filed in, so every step below finds nothing and the
+  /// result carries no envelope. It still carries `merchantNormalized`: the
+  /// canonical merchant spelling is worth storing on a row nobody can categorize
+  /// yet, and recomputing it at the call site would give merchant display and
+  /// merchant matching two normalizers to drift apart.
   Future<CategorizationResult> categorize(
     String rawMerchant,
-    BudgetPeriodId periodId,
+    BudgetPeriodId? periodId,
   ) async {
     final normalized = _normalizer.normalize(rawMerchant);
     final key = _normalizer.generateKey(normalized);
     final displayName = normalized.isEmpty ? null : normalized;
 
+    // The period's envelopes, read at most once for this call however many
+    // steps ask for them. `_tryHeuristic` alone used to re-read them once per
+    // matching keyword, and a batch import runs this per SMS.
+    final period = _PeriodEnvelopes(_envelopeRepository, periodId);
+
     // 1. Check user-defined rules first
     final userRule = await _findUserRule(key);
     if (userRule != null) {
-      return CategorizationResult(
-        envelopeId: userRule.envelopeId,
-        confidence: 1.0,
-        source: CategorizationSource.userRule,
-        matchingRule: userRule,
-        merchantNormalized: displayName,
-      );
+      final envelopeId = await _carryInto(period, userRule.envelopeId);
+      if (envelopeId != null) {
+        return CategorizationResult(
+          envelopeId: envelopeId,
+          confidence: 1.0,
+          source: CategorizationSource.userRule,
+          matchingRule: userRule,
+          merchantNormalized: displayName,
+        );
+      }
     }
 
     // 2. Check learned rules
     final learnedRule = await _findLearnedRule(key);
     if (learnedRule != null) {
-      return CategorizationResult(
-        envelopeId: learnedRule.envelopeId,
-        confidence: learnedRule.confidence,
-        source: CategorizationSource.learnedRule,
-        matchingRule: learnedRule,
-        merchantNormalized: displayName,
-      );
+      final envelopeId = await _carryInto(period, learnedRule.envelopeId);
+      if (envelopeId != null) {
+        return CategorizationResult(
+          envelopeId: envelopeId,
+          confidence: learnedRule.confidence,
+          source: CategorizationSource.learnedRule,
+          matchingRule: learnedRule,
+          merchantNormalized: displayName,
+        );
+      }
     }
 
     // 3. Check built-in rules
     final builtinRule = await _findBuiltinRule(key);
     if (builtinRule != null) {
-      return CategorizationResult(
-        envelopeId: builtinRule.envelopeId,
-        confidence: builtinRule.confidence,
-        source: CategorizationSource.builtinRule,
-        matchingRule: builtinRule,
-        merchantNormalized: displayName,
-      );
+      final envelopeId = await _carryInto(period, builtinRule.envelopeId);
+      if (envelopeId != null) {
+        return CategorizationResult(
+          envelopeId: envelopeId,
+          confidence: builtinRule.confidence,
+          source: CategorizationSource.builtinRule,
+          matchingRule: builtinRule,
+          merchantNormalized: displayName,
+        );
+      }
     }
 
     // 4. Fall back to the shipped merchant table
-    final defaultEnvelopeId =
-        await _findDefaultRuleEnvelope(normalized, periodId);
+    final defaultEnvelopeId = await _findDefaultRuleEnvelope(normalized, period);
     if (defaultEnvelopeId != null) {
       return CategorizationResult(
         envelopeId: defaultEnvelopeId,
@@ -168,7 +210,7 @@ class CategorizationEngine {
     }
 
     // 5. Try heuristic matching
-    final heuristicResult = await _tryHeuristic(normalized, periodId);
+    final heuristicResult = await _tryHeuristic(normalized, period);
     if (heuristicResult != null) {
       return CategorizationResult(
         envelopeId: heuristicResult.envelopeId,
@@ -185,6 +227,26 @@ class CategorizationEngine {
       source: CategorizationSource.none,
       merchantNormalized: displayName,
     );
+  }
+
+  /// [ruleEnvelopeId] as it exists in [period], or null if it does not.
+  ///
+  /// The fast path is the common one: a rule confirmed during the period being
+  /// categorized into names an envelope already in the list, and no further
+  /// query is needed. Only a rule that outlived a cycle boundary costs the
+  /// `getById` that reads the old envelope's name and kind.
+  Future<EnvelopeId?> _carryInto(
+    _PeriodEnvelopes period,
+    EnvelopeId ruleEnvelopeId,
+  ) async {
+    final candidates = await period.read();
+    for (final envelope in candidates) {
+      if (envelope.id == ruleEnvelopeId) return envelope.id;
+    }
+
+    final source = await _envelopeRepository.getById(ruleEnvelopeId);
+    if (source == null) return null;
+    return matchEnvelopeInPeriod(source, candidates)?.id;
   }
 
   /// Records user confirmation of a categorization.
@@ -316,7 +378,7 @@ class CategorizationEngine {
   /// than be told about a category it does not have.
   Future<EnvelopeId?> _findDefaultRuleEnvelope(
     String normalized,
-    BudgetPeriodId periodId,
+    _PeriodEnvelopes period,
   ) async {
     final words = _wordKey(normalized);
     if (words.isEmpty) return null;
@@ -326,7 +388,7 @@ class CategorizationEngine {
       if (pattern.isEmpty) continue;
       if (!_wholeWordMatch(pattern).hasMatch(words)) continue;
 
-      return _findEnvelopeByName(entry.value, periodId);
+      return _findEnvelopeByName(entry.value, period);
     }
     return null;
   }
@@ -354,16 +416,14 @@ class CategorizationEngine {
 
   static final Map<String, RegExp> _wordMatchers = {};
 
-  /// Looks up an active envelope of [name] in [periodId], case-insensitively.
+  /// Looks up an active envelope of [name] in [period], case-insensitively.
   Future<EnvelopeId?> _findEnvelopeByName(
     String name,
-    BudgetPeriodId periodId,
+    _PeriodEnvelopes period,
   ) async {
-    final envelopes =
-        await _envelopeRepository.getActiveByBudgetPeriod(periodId);
     final target = name.toLowerCase();
 
-    for (final envelope in envelopes) {
+    for (final envelope in await period.read()) {
       if (envelope.name.toLowerCase() == target) return envelope.id;
     }
     return null;
@@ -371,13 +431,13 @@ class CategorizationEngine {
 
   Future<CategorizationResult?> _tryHeuristic(
     String normalized,
-    BudgetPeriodId periodId,
+    _PeriodEnvelopes period,
   ) async {
     final lowercase = normalized.toLowerCase();
 
     for (final entry in _heuristicKeywords.entries) {
       if (lowercase.contains(entry.key)) {
-        final envelopeId = await _findEnvelopeByName(entry.value, periodId);
+        final envelopeId = await _findEnvelopeByName(entry.value, period);
 
         if (envelopeId != null) {
           return CategorizationResult(
@@ -389,5 +449,29 @@ class CategorizationEngine {
       }
     }
     return null;
+  }
+}
+
+/// One period's active envelopes, read at most once per
+/// [CategorizationEngine.categorize].
+///
+/// Scoped to a single call rather than cached on the engine, unlike
+/// `_rulesCache`: an envelope created, renamed or archived between two ingested
+/// messages must be seen by the second one, and a batch import is exactly where
+/// a stale list would persist for hundreds of rows.
+///
+/// A null period id is "the transaction predates the user's budget history", and
+/// reads as an empty list rather than as a query - there is nothing to look up.
+class _PeriodEnvelopes {
+  final EnvelopeRepository _repository;
+  final BudgetPeriodId? _periodId;
+  List<Envelope>? _loaded;
+
+  _PeriodEnvelopes(this._repository, this._periodId);
+
+  Future<List<Envelope>> read() async {
+    final periodId = _periodId;
+    if (periodId == null) return const [];
+    return _loaded ??= await _repository.getActiveByBudgetPeriod(periodId);
   }
 }

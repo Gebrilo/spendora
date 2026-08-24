@@ -176,8 +176,10 @@ class _TransactionFormScreenState
 
             if (showEnvelope) ...[
               _EnvelopePicker(
+                date: _date,
                 selected: _envelopeId,
                 onChanged: (id) => setState(() => _envelopeId = id),
+                onSelectionInvalid: _clearEnvelope,
               ),
               const SizedBox(height: Spacing.lg),
             ],
@@ -255,6 +257,22 @@ class _TransactionFormScreenState
       lastDate: DateTime(now.year + 1, 12, 31),
     );
     if (picked != null) setState(() => _date = picked);
+  }
+
+  /// Drops an envelope the newly chosen date has put out of reach.
+  ///
+  /// Moving the date can move the transaction into another budget period, whose
+  /// envelopes are different rows entirely. Leaving the old id selected would
+  /// submit a choice [TransactionActions.addExpense] refuses, and the user would
+  /// see a snackbar about an envelope the picker was still showing them.
+  ///
+  /// Deferred to the next frame because it is called from inside
+  /// [_EnvelopePicker]'s build, when the new list has just arrived; calling
+  /// `setState` there would be a rebuild during a build.
+  void _clearEnvelope() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _envelopeId != null) setState(() => _envelopeId = null);
+    });
   }
 
   Future<void> _save() async {
@@ -380,29 +398,52 @@ class _DeletedResult {}
 /// Whether a form result means the transaction no longer exists.
 bool transactionWasDeleted(Object? formResult) => formResult is _DeletedResult;
 
+/// The envelope dropdown, showing the envelopes of [date]'s budget period.
+///
+/// Keyed on the date being entered rather than on today, because the date
+/// picker above it goes back five years and an envelope belongs to exactly one
+/// period: an August envelope chosen for a March purchase is a row
+/// `EnvelopeSpendSync` will not count. See `envelope_period_scope.dart`.
 class _EnvelopePicker extends ConsumerWidget {
+  final DateTime date;
   final EnvelopeId? selected;
   final ValueChanged<EnvelopeId?> onChanged;
 
-  const _EnvelopePicker({required this.selected, required this.onChanged});
+  /// Called when [selected] is not in the list for [date] - the user moved the
+  /// date after choosing an envelope.
+  final VoidCallback onSelectionInvalid;
+
+  const _EnvelopePicker({
+    required this.date,
+    required this.selected,
+    required this.onChanged,
+    required this.onSelectionInvalid,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final envelopesAsync = ref.watch(currentEnvelopesProvider);
+    final envelopesAsync = ref.watch(envelopesForDateProvider(date));
 
     return envelopesAsync.when(
       data: (envelopes) {
         if (envelopes.isEmpty) {
+          if (selected != null) onSelectionInvalid();
           return const ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.info_outline),
-            title: Text('No envelopes yet'),
+            title: Text('No envelopes for this date'),
             subtitle: Text('The expense will be saved for review.'),
           );
         }
 
+        // A dropdown whose value is absent from its items throws, so the stale
+        // choice is dropped rather than merely refused at save time.
+        final stillOffered =
+            selected == null || envelopes.any((e) => e.id == selected);
+        if (!stillOffered) onSelectionInvalid();
+
         return DropdownButtonFormField<EnvelopeId?>(
-          initialValue: selected,
+          initialValue: stillOffered ? selected : null,
           isExpanded: true,
           decoration: const InputDecoration(
             labelText: 'Envelope',

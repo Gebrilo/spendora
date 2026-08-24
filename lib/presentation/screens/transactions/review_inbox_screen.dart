@@ -363,13 +363,26 @@ class _ReviewSheetState extends ConsumerState<_ReviewSheet> {
     );
   }
 
+  /// The envelopes this row may be filed in.
+  ///
+  /// Keyed on the *transaction's* date, not on today. The inbox is where an
+  /// imported message is categorized, and a first sweep imports ninety days of
+  /// them, so "today's envelopes" was routinely the wrong month's - and
+  /// `EnvelopeSpendSync` would not count the row against them, leaving the
+  /// choice a silent no-op. See `envelope_period_scope.dart`.
   Widget _buildExpense(ThemeData theme) {
-    final envelopesAsync = ref.watch(currentEnvelopesProvider);
+    final envelopesAsync = ref.watch(
+      envelopesForDateProvider(widget.transaction.transactionDate),
+    );
 
     return envelopesAsync.when(
       data: (envelopes) {
         if (envelopes.isEmpty) {
-          return _note(theme, 'Create an envelope first');
+          return _note(
+            theme,
+            'No envelopes cover this date. It falls outside every budget '
+            'period you have, so there is nothing to file it against.',
+          );
         }
         return Column(
           mainAxisSize: MainAxisSize.min,

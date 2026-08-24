@@ -25,6 +25,7 @@ import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/repositories/user_preferences_repository.dart';
 import 'package:spendora/domain/value_objects/value_objects.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 class _MockEnvelopeRepository extends Mock implements EnvelopeRepository {}
 
@@ -307,6 +308,12 @@ void main() {
         accountRepositoryProvider.overrideWithValue(
           const _NoAccountsRepository(),
         ),
+        // `envelopeSpendSyncProvider` reads this now. Open-ended, so every row
+        // counts whatever its date - this file is about alerts, not periods -
+        // and overridable again below by the ingestion group, which needs one
+        // that answers.
+        budgetPeriodRepositoryProvider
+            .overrideWithValue(FakeBudgetPeriods.openEnded()),
         ...extraOverrides,
       ],
     );
@@ -624,6 +631,7 @@ void main() {
         notificationDispatcherProvider,
       );
       final EnvelopeSpendSync sync = EnvelopeSpendSync(
+        periodRepository: FakeBudgetPeriods.openEnded(),
         envelopeRepository: envelopeRepo,
         transactionRepository: transactionRepo,
         accountRepository: const _NoAccountsRepository(),

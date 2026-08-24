@@ -284,6 +284,16 @@ void main() {
     });
     when(() => periodRepo.getCurrent())
         .thenAnswer((_) async => BudgetPeriod.forMonth(year: 2026, month: 3));
+    // A user whose budget reaches every date these fixtures use. Several are
+    // dated March 2025 against a March 2026 current period, and ingestion now
+    // files a row against the period containing the row's own date; without
+    // this they would all take the "predates the budget" path and confirm
+    // uncategorised, which is a different suite's subject.
+    when(() => periodRepo.getByDate(any())).thenAnswer(
+      (invocation) async => BudgetPeriod.containing(
+        invocation.positionalArguments[0] as DateTime,
+      ),
+    );
 
     when(() => categorizationEngine.categorize(any(), any()))
         .thenAnswer((invocation) async {

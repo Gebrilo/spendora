@@ -20,6 +20,7 @@ import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
 import 'package:spendora/presentation/screens/transactions/review_inbox_screen.dart';
+import '../../../test_utils/fake_budget_periods.dart';
 
 /// The tests below drive the real [TransactionActions], so the row the screen
 /// writes is the row this repository ends up holding. That is deliberate: the
@@ -378,8 +379,11 @@ void main() {
         transactionRepositoryProvider.overrideWithValue(transactions),
         accountRepositoryProvider.overrideWithValue(accounts),
         // Envelopes are pinned rather than read through a budget period, so
-        // nothing in these tests reaches SQLite for the expense tab.
-        currentEnvelopesProvider.overrideWith((ref) async => <Envelope>[]),
+        // nothing in these tests reaches SQLite for the expense tab. The sheet
+        // asks for the envelopes of the *reviewed row's* date now, so the
+        // override moved with it.
+        envelopesForDateProvider
+            .overrideWith((ref, date) async => <Envelope>[]),
       ],
       child: const MaterialApp(home: ReviewInboxScreen()),
     );
@@ -568,11 +572,13 @@ void main() {
           transactionRepositoryProvider.overrideWithValue(transactions),
           accountRepositoryProvider.overrideWithValue(accounts),
           envelopeRepositoryProvider.overrideWithValue(envelopes),
-          currentEnvelopesProvider.overrideWith((ref) async => envelopes.envelopes),
+          envelopesForDateProvider
+              .overrideWith((ref, date) async => envelopes.envelopes),
           // Built over the fakes so the spend recomputation actually runs; the
           // real provider would reach the notification stack for its callbacks.
           envelopeSpendSyncProvider.overrideWithValue(
             EnvelopeSpendSync(
+              periodRepository: FakeBudgetPeriods.openEnded(),
               envelopeRepository: envelopes,
               transactionRepository: transactions,
               accountRepository: accounts,

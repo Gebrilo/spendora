@@ -289,6 +289,10 @@ Future<bool> _runSweepFromContainer(ProviderContainer container) async {
     // The sweep is exactly the path this matters on: it reads months of SMS,
     // and rows predating an account's opening balance are already inside it.
     accountRepository: container.read(accountRepositoryProvider),
+    // And exactly the path the period filter matters on too: a first sweep
+    // reads ninety days of SMS by default, every day of which predates the
+    // period the envelopes it is syncing belong to.
+    periodRepository: container.read(budgetPeriodRepositoryProvider),
     // Buffered rather than delivered: whether a crossing found while catching
     // up on three months of history deserves a notification cannot be decided
     // until the sweep is over and its size is known. The *level* is still

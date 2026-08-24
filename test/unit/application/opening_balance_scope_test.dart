@@ -13,6 +13,7 @@ import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 /// What an account's opening-balance date does to the figures that are *not*
 /// its balance.
@@ -113,6 +114,7 @@ void main() {
     _FakeEnvelopes envelopes,
   ) {
     return EnvelopeSpendSync(
+      periodRepository: FakeBudgetPeriods.openEnded(),
       envelopeRepository: envelopes,
       transactionRepository: rows,
       accountRepository: accounts,

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../../core/constants/transaction_labels.dart';
 import '../../../domain/entities/account.dart';
+import '../../../domain/entities/budget_period.dart';
 import '../../../domain/entities/parsed_transaction.dart';
 import '../../../domain/entities/raw_financial_message.dart';
 import '../../../domain/entities/transaction.dart';
@@ -190,19 +191,27 @@ class MessageIngestionService {
       return (IngestionDuplicate(existingId), null);
     }
 
-    // Step 3: Categorize the transaction against the *current* period.
-    // A freshly generated BudgetPeriodId was used here previously, which
-    // matched no envelopes, so auto-categorization could never succeed.
-    // Through the cycle service where one was supplied, so a message ingested
-    // after the cycle day is filed against the period that now holds it. The
-    // call is idempotent, so ingesting a hundred messages advances the budget
-    // once.
+    // Step 3: Advance the budget, then categorize the transaction against the
+    // period **its own date** falls in.
+    //
+    // The advance is unconditional and comes first: `ensureCurrentPeriod` is the
+    // only thing in the app that crosses a cycle boundary, and the background
+    // sweep can be the first code to run after the cycle day passes, at an hour
+    // when nothing has read a provider. It is idempotent, so ingesting a hundred
+    // messages advances the budget once.
+    //
+    // What it does *not* decide any more is where the row is filed. This used to
+    // categorize against the current period whatever date the message carried,
+    // and the first sweep after install reads ninety days of SMS by default -
+    // so a quarter of a year of old purchases was spent out of *this month's*
+    // envelopes. See `envelope_period_scope.dart`.
     final currentPeriod = _budgetCycle != null
         ? await _budgetCycle.ensureCurrentPeriod()
         : await _budgetPeriodRepository.getCurrent();
+    final period = await _periodFor(parsed.transactionDate, currentPeriod);
     final categorization = await _categorizationEngine.categorize(
       parsed.merchantRaw ?? '',
-      currentPeriod.id,
+      period?.id,
     );
 
     // Step 4: Work out which account this touched, then what status the row
@@ -212,9 +221,11 @@ class MessageIngestionService {
     // [_AccountResolution].
     final resolution = await _resolveAccount(parsed);
     final account = resolution.account;
-    final status = resolution.isResolved
-        ? _determineStatus(categorization.confidence, parsed.type)
-        : TransactionStatus.needsReview;
+    final status = !resolution.isResolved
+        ? TransactionStatus.needsReview
+        : period == null
+            ? TransactionStatus.confirmed
+            : _determineStatus(categorization.confidence, parsed.type);
 
     // Step 5: Create and store the transaction
     final transaction = _createTransaction(
@@ -490,6 +501,35 @@ class MessageIngestionService {
     return existing?.id.value;
   }
 
+  /// The budget period containing [date], or null when the user has none.
+  ///
+  /// [currentPeriod] is passed in rather than re-read, and checked first,
+  /// because it is the answer for almost every message: banks send SMS about
+  /// purchases as they happen. Only a back-dated row costs the [getByDate]
+  /// round-trip, which is what keeps a ninety-day batch import from adding a
+  /// query per recent message.
+  ///
+  /// ## Null is the honest answer, and nothing is fabricated to avoid it
+  ///
+  /// A message dated before the user's budget history begins - which every
+  /// message in the first sweep after install can be - falls in no period. The
+  /// tempting repair is to create one, and it must not be taken: a period
+  /// created retroactively has no allocations, because the user never set any,
+  /// so every envelope in it would render as massively overspent. Inventing
+  /// allocations instead would be worse still, since the app would then be
+  /// asserting a budget the user never had.
+  ///
+  /// So the row is stored with no envelope. It still counts towards the account
+  /// balance, which is correct and is where the money actually went, and the
+  /// user can assign it deliberately later.
+  Future<BudgetPeriod?> _periodFor(
+    DateTime date,
+    BudgetPeriod currentPeriod,
+  ) async {
+    if (currentPeriod.containsDate(date)) return currentPeriod;
+    return _budgetPeriodRepository.getByDate(date);
+  }
+
   /// Determines transaction status from categorization confidence and type.
   ///
   /// Income is confirmed regardless of confidence. `CibMessageParser`
@@ -528,6 +568,16 @@ class MessageIngestionService {
   /// untouched: what review means for the cash side of a withdrawal has not
   /// been decided, and deciding it by widening this predicate would be
   /// deciding it by accident.
+  /// Not consulted when the row falls in no period at all - see [_periodFor].
+  /// Such a row is confirmed uncategorised instead, and the reason is volume:
+  /// this would answer `needsReview` for every one of them, because a
+  /// categorization that had no envelopes to choose from scores zero, and the
+  /// first sweep after install would put ninety days of purchases in the review
+  /// inbox at once. Review means "your decision files this correctly"; for a row
+  /// predating the budget there is no correct filing to be had, so the demand is
+  /// one the user cannot satisfy. A row whose period *does* exist but holds no
+  /// matching envelope still lands in review, unchanged: there the user really
+  /// can act.
   TransactionStatus _determineStatus(double confidence, TransactionType type) {
     if (type == TransactionType.income) return TransactionStatus.confirmed;
     if (confidence >= autoConfirmThreshold) return TransactionStatus.confirmed;

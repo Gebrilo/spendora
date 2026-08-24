@@ -56,6 +56,48 @@ final currentEnvelopesProvider = FutureProvider<List<Envelope>>((ref) async {
   );
 });
 
+/// The envelopes a transaction dated [date] may be filed in - the active
+/// envelopes of the period containing that date, or none.
+///
+/// The counterpart to [currentEnvelopesProvider] for every screen that is
+/// looking at a transaction rather than at the month. Both the review inbox and
+/// the manual expense form used to offer the *current* period's envelopes
+/// whatever the row was dated, and the form's date picker goes back five years,
+/// so picking "Groceries" for a purchase from March filed it against March's
+/// money into August's envelope - where `EnvelopeSpendSync` now refuses to count
+/// it, making the choice a silent no-op. Offering the right list is what stops
+/// the user making a choice the sum will ignore. See
+/// `envelope_period_scope.dart`.
+///
+/// An empty list means the date falls in no period the user has: it predates
+/// their budget history, and there is nothing to file it against. The screens
+/// say so rather than falling back to today's envelopes, which is the behaviour
+/// that caused the problem.
+///
+/// Goes through [currentBudgetPeriodProvider] for today's dates rather than
+/// straight to `getByDate`, for two reasons. It is the only thing that advances
+/// the budget, so a form opened after a cycle boundary sees the new period
+/// rather than an empty list; and on a fresh install the current period does not
+/// exist until something creates it, so a bare `getByDate(today)` would report
+/// that the user has no envelopes on the very day they made some.
+///
+/// `autoDispose`, unlike the id-keyed families around it, because the key is a
+/// date: an id family has one entry per row that exists, and this one would
+/// otherwise keep an entry per distinct instant any screen ever asked about.
+final envelopesForDateProvider =
+    FutureProvider.autoDispose.family<List<Envelope>, DateTime>(
+        (ref, date) async {
+  final envelopeRepository = ref.watch(envelopeRepositoryProvider);
+  final current = await ref.watch(currentBudgetPeriodProvider.future);
+
+  final period = current.containsDate(date)
+      ? current
+      : await ref.watch(budgetPeriodRepositoryProvider).getByDate(date);
+  if (period == null) return const [];
+
+  return envelopeRepository.getActiveByBudgetPeriod(period.id);
+});
+
 /// Provider for a specific envelope by ID.
 final envelopeByIdProvider = FutureProvider.family<Envelope?, EnvelopeId>((ref, id) async {
   final repository = ref.watch(envelopeRepositoryProvider);

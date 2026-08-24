@@ -16,6 +16,7 @@ import 'package:spendora/domain/repositories/envelope_repository.dart';
 import 'package:spendora/domain/repositories/transaction_repository.dart';
 import 'package:spendora/domain/value_objects/entity_id.dart';
 import 'package:spendora/domain/value_objects/money.dart';
+import '../../test_utils/fake_budget_periods.dart';
 
 /// Correcting amounts that were already stored wrong.
 ///
@@ -125,6 +126,7 @@ void main() {
         transactionRepository: rows,
         accountRepository: accounts,
         envelopeSpendSync: EnvelopeSpendSync(
+          periodRepository: FakeBudgetPeriods.openEnded(),
           envelopeRepository: _UnusedEnvelopes(),
           transactionRepository: rows,
           accountRepository: accounts,
@@ -231,6 +233,7 @@ void main() {
       transactionRepository: rows,
       accountRepository: accounts,
       envelopeSpendSync: EnvelopeSpendSync(
+        periodRepository: FakeBudgetPeriods.openEnded(),
         envelopeRepository: _UnusedEnvelopes(),
         transactionRepository: rows,
         accountRepository: accounts,
@@ -269,6 +272,7 @@ void main() {
       transactionRepository: rows,
       accountRepository: _FakeAccounts(const []),
       envelopeSpendSync: EnvelopeSpendSync(
+        periodRepository: FakeBudgetPeriods.openEnded(),
         envelopeRepository: envelopes,
         transactionRepository: rows,
         // No account on record states an opening date, so the repaired row

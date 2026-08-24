@@ -31,6 +31,11 @@ class TransactionActions {
   TransactionActions(this._ref);
 
   /// Records money leaving an account, optionally against an envelope.
+  ///
+  /// Refuses an envelope whose period does not contain [date] - see
+  /// [_requireEnvelopeInPeriod]. The form's picker already offers only the right
+  /// period's envelopes; this is what makes the rule true of the action rather
+  /// than of one screen.
   Future<Transaction> addExpense({
     required Money amount,
     required String merchant,
@@ -39,6 +44,10 @@ class TransactionActions {
     TransactionType type = TransactionType.purchase,
     String? notes,
   }) async {
+    if (envelopeId != null) {
+      await _requireEnvelopeInPeriod(envelopeId, date);
+    }
+
     final accountId = await _defaultAccountId();
     final now = DateTime.now();
 
@@ -298,10 +307,17 @@ class TransactionActions {
   ///
   /// Assigning an envelope also confirms the transaction, which is what the
   /// review inbox needs when the user categorizes an imported message.
+  ///
+  /// Refuses an envelope whose period does not contain the transaction's date -
+  /// see [_requireEnvelopeInPeriod].
   Future<Transaction> assignEnvelope(
     Transaction transaction,
     EnvelopeId? envelopeId,
   ) async {
+    if (envelopeId != null) {
+      await _requireEnvelopeInPeriod(envelopeId, transaction.transactionDate);
+    }
+
     final previous = transaction.envelopeId;
 
     final updated = envelopeId == null
@@ -364,6 +380,61 @@ class TransactionActions {
     await _ref.read(transactionRepositoryProvider).create(transaction);
     await _syncAndRefresh(touched);
     return transaction;
+  }
+
+  /// Throws unless [envelopeId] belongs to the period containing [date].
+  ///
+  /// ## Refuse, not warn
+  ///
+  /// An envelope belongs to one period and a transaction only spends the period
+  /// its own date falls in, so an out-of-period assignment is not a
+  /// questionable choice - it is one that cannot take effect.
+  /// `EnvelopeSpendSync` will not count the row, so the user would see the
+  /// envelope named on the transaction and no change at all in its **Spent**,
+  /// with nothing on screen to explain the difference. A warning would leave
+  /// that state reachable and merely apologise for it.
+  ///
+  /// The worse half is what it writes on the way through. Before this check
+  /// existed, assigning a January purchase to January's envelope from today's
+  /// review inbox rewrote a **closed** period's `spent_amount_minor` - a figure
+  /// whose leftover `BudgetCycleService._closeCycle` had already computed,
+  /// swept into savings and banked. Re-deriving it months later moves a number
+  /// the rollover arithmetic has already spent.
+  ///
+  /// Reachable only from a caller that built the pair some other way: the review
+  /// inbox and the expense form both offer [envelopesForDateProvider] now, which
+  /// lists exactly the envelopes this accepts. That is the same arrangement
+  /// [markAsTransfer] has with its two-different-accounts rule, and it throws
+  /// the same [ArgumentError] - both screens already surface a failed action in
+  /// a snackbar.
+  ///
+  /// ## What it does not refuse
+  ///
+  /// An envelope naming a period that cannot be read is allowed through, which
+  /// is the same answer [countsInEnvelopePeriod] gives a null period at
+  /// summation. The check can only refuse what it can prove wrong; blocking on a
+  /// failed lookup would leave the user unable to categorize anything, with no
+  /// way to tell why. An envelope id that names no envelope is allowed through
+  /// too - that is the repository's error to report, not this rule's.
+  Future<void> _requireEnvelopeInPeriod(
+    EnvelopeId envelopeId,
+    DateTime date,
+  ) async {
+    final envelope =
+        await _ref.read(envelopeRepositoryProvider).getById(envelopeId);
+    if (envelope == null) return;
+
+    final period = await _ref
+        .read(budgetPeriodRepositoryProvider)
+        .getById(envelope.budgetPeriodId);
+    if (period == null || period.containsDate(date)) return;
+
+    throw ArgumentError.value(
+      envelopeId.value,
+      'envelopeId',
+      'Envelope "${envelope.name}" belongs to ${period.name}, '
+          'which does not contain this transaction\'s date',
+    );
   }
 
   /// Amounts are magnitudes; a negative input is a sign convention slip.

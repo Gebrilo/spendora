@@ -145,6 +145,13 @@ void main() {
     when(() => accountRepo.updateBalance(any(), any()))
         .thenAnswer((_) async {});
     when(() => periodRepo.getCurrent()).thenAnswer((_) async => period);
+    // Ingestion files a row against the period containing the *transaction's*
+    // date, and these fixtures are dated March 2025 against a March 2026
+    // period - see `purchaseAt`. Answering with the seeded period is what keeps
+    // this suite about merchant routing rather than about a user whose budget
+    // does not reach back that far, which `envelope_period_scope_test.dart`
+    // covers on its own.
+    when(() => periodRepo.getByDate(any())).thenAnswer((_) async => period);
     when(() => envelopeRepo.getActiveByBudgetPeriod(any()))
         .thenAnswer((_) async => envelopes);
     // An install that has never taught the app anything: no user rules, no
