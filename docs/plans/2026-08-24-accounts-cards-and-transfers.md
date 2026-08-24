@@ -635,7 +635,33 @@ git commit -m "Reinterpret an overdrawn card as a card that is owed money"
 
 **Files:**
 - Modify: `lib/data/models/account_model.dart`
+- Modify: `lib/domain/entities/account.dart` — make `accountClass` **required**
+- Modify: `lib/domain/enums/account_class.dart` — convert `fromWireName` → `tryFromWireName`
 - Test: `test/unit/data/account_model_v8_test.dart`
+
+**Two hard acceptance criteria (from the Task 1 and Task 2 code reviews):**
+
+**1. `accountClass` must become `required` on the `Account` constructor.** Task 2 gave it a
+default of `asset` so that ~11 existing call sites kept compiling. The consequence is live
+right now: `account_model.dart:97` constructs `Account(...)` without it, so **every account
+read from SQLite — credit cards included — is currently an `asset`**. That is precisely the
+bug this plan exists to fix, and the only thing preventing it is that this task remembers.
+Making the field required converts a runtime silent-wrong-answer back into a compile error,
+which is the forcing function the enum's own doc block argues for. Expect to touch ~11 files,
+most of them test fixtures; a fixture that builds an `AccountType.creditCard` must now say so
+explicitly. `misparsed_amount_repair_test.dart:112` is one such fixture.
+
+**2. Convert `fromWireName` into a nullable `tryFromWireName`; do not add one alongside.**
+The boundary then reads `tryFromWireName(stored) ?? defaultFor(typeEnum)`, and `type` must be
+hoisted to a local first — it is currently resolved inline inside the `Account(...)` call at
+`account_model.dart:100`, whereas `currencyEnum` is already hoisted at `:96`. Converting rather
+than adding matters: once the boundary uses the nullable form, `fromWireName` would have zero
+production callers, so keeping it would preserve a total function with a known-unsafe fallback
+purely so tests can call it. The composition is the point — a stored value that parses must win
+(the class is settable independently of type), and only a null-or-unreadable column falls back
+to `defaultFor`. Reaching straight for `defaultFor(type)` and ignoring the column is the
+mirror-image bug: it passes the obvious credit-card test while silently overwriting every
+class the user deliberately set.
 
 **Step 1: Write the failing test**
 
