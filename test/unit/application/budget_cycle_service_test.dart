@@ -485,6 +485,49 @@ void main() {
       expect(preferences.updates, 0);
     });
 
+    test('re-pointing the target does not revert a setting changed mid-close',
+        () async {
+      // `UserPreferencesRepository.update` writes the whole row from an
+      // entity, so what the service holds when it writes decides the fate of
+      // every *other* column. `ensureCurrentPeriod` reads preferences at the
+      // top; a close finishes many round-trips later. If the re-point wrote
+      // from that opening snapshot, anything the user changed in between would
+      // be silently put back — and the moment this runs is app-open on the
+      // cycle day, so the report would be "opening the app reverted my
+      // settings".
+      //
+      // `_repointSweepTarget` re-reads immediately before writing, which
+      // narrows the window to that one call. This test is what stops the
+      // re-read being tidied away: the doc alone cannot fail.
+      final current = julyCycle();
+      periods.store(current);
+      accounts.accounts = [_account(10000)];
+      final savings = _savings(current.id, saved: 0);
+      preferences.set(preferences.value.copyWith(
+        sweepTargetEnvelopeId: savings.id.value,
+        scanLookbackDays: 30,
+        displayName: 'Abdelrhman',
+      ));
+      envelopes.store(savings);
+      envelopes.store(_spending(current.id, allocated: 1000, spent: 0));
+
+      // The settings screen writes between the opening read and the close.
+      preferences.onNextGet = () => preferences.set(
+            preferences.value.copyWith(scanLookbackDays: 365),
+          );
+
+      await service.ensureCurrentPeriod(now: DateTime(2026, 8, 26));
+
+      expect(preferences.value.scanLookbackDays, 365,
+          reason: 'the mid-close write must survive the re-point');
+      expect(preferences.value.displayName, 'Abdelrhman');
+      expect(
+        preferences.value.sweepTargetEnvelopeId,
+        isNot(savings.id.value),
+        reason: 'and the re-point itself must still have happened',
+      );
+    });
+
     test('re-cutting the cycle day carries the sweep target with it', () async {
       // `_moveEnvelopes` clones too, and `_clone` generates a fresh id whatever
       // path it is on, so the mid-period re-cut lost the target just as a close
@@ -819,8 +862,25 @@ class _FakePreferences implements UserPreferencesRepository {
   /// Seeds the fixture. Not a write: [updates] is left alone.
   void set(UserPreferences next) => value = next;
 
+  /// Runs once, after the next [get] has handed back its answer.
+  ///
+  /// Stands in for a settings screen writing while a close is in progress.
+  /// `ensureCurrentPeriod` reads preferences at the top and a close finishes
+  /// many round-trips later, so the two really can interleave — and
+  /// `update` writes the whole row from an entity, so a service holding the
+  /// stale snapshot would put every other column back as it was.
+  void Function()? onNextGet;
+
   @override
-  Future<UserPreferences> get() async => value;
+  Future<UserPreferences> get() async {
+    final answer = value;
+    final hook = onNextGet;
+    if (hook != null) {
+      onNextGet = null;
+      hook();
+    }
+    return answer;
+  }
 
   @override
   Future<UserPreferences> update(UserPreferences preferences) async {

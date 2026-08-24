@@ -129,8 +129,20 @@ class BudgetCycleService {
       final created =
           await _periodRepository.create(period.next(firstDayOfMonth: cycleDay));
       // Null means this close resolved no target, which is not a reason to
-      // forget the one we have: the id is kept so a later boundary can still
-      // resolve it.
+      // forget the one we have.
+      //
+      // Not because a later boundary will resolve it - usually it cannot.
+      // Measured: nominate a target, archive it, close, un-archive the clone,
+      // close again, and the series is [0, 0]. Once a close has cloned without
+      // resolving, every later period holds only fresh ids, so the stored one
+      // can never match again. The exception is the `envelopes.isEmpty`
+      // early return below, which clones nothing and does leave the id usable.
+      //
+      // It is kept because the alternatives are worse: clearing it silently
+      // discards a choice the user made in Settings, and guessing a
+      // replacement moves real money into an envelope they did not nominate.
+      // A stale id is at least visible - `_SweepTargetTile` renders "Not set"
+      // when it matches no current savings envelope, so the user can re-pick.
       sweepTargetId = await _closeCycle(
             from: period,
             to: created,

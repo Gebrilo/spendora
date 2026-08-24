@@ -707,13 +707,19 @@ class _SweepTargetTile extends ConsumerWidget {
     final subtitle = switch ((savings, target)) {
       (null, _) => 'Loading...',
       ([], _) => 'Create a savings envelope to use this',
-      (_, null) => 'Not set - leftovers stay where they are',
-      (_, final chosen?) => 'Leftovers go to ${chosen.name}',
+      (_, null) => 'Not set - spare money stays where it is',
+      (_, final chosen?) => 'Spare money goes to ${chosen.name}',
     };
 
     return _SettingsTile(
       icon: Icons.savings_outlined,
-      title: 'Sweep leftovers into',
+      // "Spare money" rather than "leftovers", because the sweep stopped being
+      // about leftovers alone. It banks two things: what a spending envelope
+      // did not use, and what never went into an envelope at all - and for
+      // anyone who budgets less than they earn, the second is the larger half.
+      // The old wording described only the first, which is a poor thing for a
+      // tile to say about a transfer the user does not confirm.
+      title: 'Sweep spare money into',
       subtitle: subtitle,
       onTap: savings == null || savings.isEmpty
           ? null
@@ -728,7 +734,8 @@ class _SweepTargetTile extends ConsumerWidget {
                         padding: EdgeInsets.all(Spacing.md),
                         child: Text(
                           'At the end of each cycle, whatever is left in your '
-                          'spending envelopes moves here.',
+                          'spending envelopes moves here - and so does any '
+                          'money you never put in an envelope.',
                           textAlign: TextAlign.center,
                         ),
                       ),
