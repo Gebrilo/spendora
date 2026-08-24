@@ -21,7 +21,20 @@ enum TransactionType {
   /// Cash expense (manual entry from physical wallet)
   cashExpense('Cash Expense', 'money_off', TransactionDirection.outflow),
 
-  /// Manual balance adjustment
+  /// Manual balance adjustment: the correction a user types when the ledger
+  /// and the bank disagree and no transaction explains the gap.
+  ///
+  /// The only type declared `neutral`, other than `unknown`, and the only one
+  /// that has to be. Every other type's direction follows from its kind - a
+  /// purchase always leaves, income always arrives - but an adjustment can go
+  /// either way and nothing about "adjustment" says which. So the direction
+  /// lives in the *sign of the amount* instead: `Transaction.signedAmount`
+  /// returns a neutral row's amount untouched, and a downward correction is
+  /// stored as a negative `Transaction.amount`.
+  ///
+  /// Giving this a declared direction, or forcing its amount positive, would
+  /// leave downward corrections with nowhere to live and flip every one of
+  /// them upward. See `Transaction.amount`.
   adjustment('Adjustment', 'tune', TransactionDirection.neutral),
 
   /// Unclassified transaction.
@@ -73,6 +86,10 @@ enum TransactionDirection {
   /// Money moving between accounts (no net change)
   transfer,
 
-  /// No directional movement (adjustment)
+  /// Direction not implied by the type: `adjustment` and `unknown`.
+  ///
+  /// Not "no movement" - an adjustment moves a balance. It means the *type*
+  /// carries no direction, so the sign of `Transaction.amount` carries it
+  /// instead and `Transaction.signedAmount` passes that sign straight through.
   neutral,
 }

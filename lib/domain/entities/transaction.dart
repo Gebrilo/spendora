@@ -19,7 +19,31 @@ class Transaction extends Equatable {
   /// Type of transaction
   final TransactionType transactionType;
 
-  /// Amount of the transaction (always positive, direction determined by type)
+  /// How much money moved, as an unsigned magnitude for every type whose
+  /// direction is implied by its kind.
+  ///
+  /// A E£250 purchase and E£250 of income both store 25000; the sign is not in
+  /// this field but in [TransactionType.direction], and [signedAmount] applies
+  /// it.
+  ///
+  /// **`adjustment` is the exception, and the sign of this field is the only
+  /// thing that carries its direction.** A manual adjustment is the one type
+  /// whose direction cannot be read off its kind - it exists precisely to move
+  /// a balance in whichever direction the ledger failed to explain - so it is
+  /// declared `TransactionDirection.neutral` and [signedAmount] returns this
+  /// value unchanged. A downward correction is therefore stored *negative*, and
+  /// there is nowhere else to put that information.
+  ///
+  /// The consequence for anyone touching amounts: do not normalise an
+  /// `adjustment` to a positive figure on the way in, and do not read it back
+  /// through `.abs` when deriving a balance. Either turns every downward
+  /// correction into an upward one, and the symptom is a balance that walks
+  /// further away from the bank's figure each time the user tries to correct
+  /// it - in the wrong direction, by twice the adjustment.
+  ///
+  /// `unknown` is neutral too, but it is not an exception in practice: an
+  /// unclassified row is a magnitude a parser read out of a message, so it
+  /// arrives positive like the rest.
   final Money amount;
 
   /// Raw merchant name from source
@@ -259,6 +283,13 @@ class Transaction extends Equatable {
 
   /// Signed amount: negative for money leaving this account, positive for money
   /// arriving.
+  ///
+  /// The sign comes from [TransactionType.direction] for every type that
+  /// declares one. The neutral types - `adjustment` and `unknown` - declare
+  /// none, and this returns [amount] exactly as stored, sign included. That is
+  /// not a gap: for an `adjustment` the stored sign *is* the direction the user
+  /// asked for, and forcing a sign on it here would silently flip every
+  /// downward correction. See [amount].
   Money get signedAmount {
     switch (transactionType.direction) {
       case TransactionDirection.outflow:
