@@ -95,6 +95,42 @@ import '../../../domain/value_objects/money.dart';
 /// over-allocation is a real state the user needs shown. A negative balance on
 /// one envelope inside an otherwise funded budget is not the same thing.
 ///
+/// ## Credit cards are not money you can budget
+///
+/// Only [AccountClass.asset] accounts are summed. A liability is skipped
+/// outright - neither added nor subtracted - because neither half of it is the
+/// user's money to allocate.
+///
+/// A card's balance is signed from the holder's point of view, so a 1,000
+/// purchase on credit leaves it at −1,000. That is *debt*, not a hole in the
+/// user's cash: the current account still holds every pound it held this
+/// morning, and the envelopes still have every pound they were funded with.
+/// Summing the card in reported otherwise, and the arithmetic above is exactly
+/// why it went unnoticed - the account side dropped by 1,000 with no envelope
+/// moving to match, so the pool absorbed the whole of it and looked like an
+/// ordinary uncategorised purchase:
+///
+/// | | cash | card | pool |
+/// |---|---|---|---|
+/// | before | 55,000 | 0 | **55,000** |
+/// | after a 1,000 credit purchase, card summed | 55,000 | −1,000 | **54,000** — 1,000 the user still holds |
+/// | after a 1,000 credit purchase, card skipped | 55,000 | −1,000 | **55,000** |
+///
+/// The mirror of that is the other half of the card, and it is skipped for the
+/// same reason: available credit is the bank's money, lent on request and owed
+/// back on the statement date, and it is never the user's to put in an
+/// envelope. Adding it would invite them to budget a limit as though it were
+/// income - the fastest route to the debt this app exists to keep visible.
+///
+/// The class decides, not the sign. A card paid off past zero holds a positive
+/// balance and would sum as neatly as any current account, but getting at that
+/// money means asking the bank to return it, not spending it.
+///
+/// The card is not otherwise ignored: `Account.outstandingBalance` reports what
+/// is owed on it, and repaying it moves the pool the moment the payment leaves
+/// the current account - which is the honest point for the money to go, because
+/// that is when it does.
+///
 /// ## Foreign-currency accounts are skipped, not converted
 ///
 /// Only accounts in [Currency.egp] are summed. `Money`'s operators throw on
@@ -117,12 +153,18 @@ import '../../../domain/value_objects/money.dart';
 ///
 /// ## Null rather than zero with no accounts
 ///
-/// An empty [activeAccounts] answers null, and that is load-bearing: a user who
+/// No account to sum answers null, and that is load-bearing: a user who
 /// skipped the bank step holds an unknown amount, not nothing. Reporting zero
 /// would put a "nothing left to budget" warning in front of every envelope they
 /// created, on the strength of a figure this app has no evidence for — and
 /// would tell the cycle sweep there was nothing to bank. Callers must show
 /// nothing, or say the figure is unknown; never fall back to zero.
+///
+/// "No account to sum" means no *asset* account in EGP, not an empty
+/// [activeAccounts]. A user holding nothing but a credit card is in exactly the
+/// position of a user holding nothing at all: the app has no evidence of what
+/// they have. Answering `−outstanding` there would be the original bug at full
+/// strength, and answering zero would claim knowledge of an empty wallet.
 ///
 /// ## What the caller must pass
 ///
@@ -171,11 +213,17 @@ Money? deriveUnallocatedMoney({
   required List<Account> activeAccounts,
   required List<Envelope> periodEnvelopes,
 }) {
-  if (activeAccounts.isEmpty) return null;
+  // Both filters up front, and the emptiness test after them: an account that
+  // is not summed is not evidence of what the user holds either. See "Credit
+  // cards are not money you can budget" and "Null rather than zero".
+  final assets = activeAccounts
+      .where((account) => !account.accountClass.isLiability)
+      .where((account) => account.currency == Currency.egp)
+      .toList();
+  if (assets.isEmpty) return null;
 
   var minorUnits = 0;
-  for (final account in activeAccounts) {
-    if (account.currency != Currency.egp) continue;
+  for (final account in assets) {
     minorUnits += account.currentBalance.minorUnits;
   }
   for (final envelope in periodEnvelopes) {

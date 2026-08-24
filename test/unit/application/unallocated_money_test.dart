@@ -5,6 +5,7 @@ import 'package:spendora/application/providers/budget_providers.dart';
 import 'package:spendora/application/services/budget/unallocated_money.dart';
 import 'package:spendora/domain/entities/account.dart';
 import 'package:spendora/domain/entities/envelope.dart';
+import 'package:spendora/domain/enums/account_class.dart';
 import 'package:spendora/domain/enums/account_type.dart';
 import 'package:spendora/domain/enums/currency.dart';
 import 'package:spendora/domain/enums/envelope_kind.dart';
@@ -18,8 +19,9 @@ import 'package:spendora/domain/value_objects/money.dart';
 /// **What these tests prove:** that the figure follows the user's own worked
 /// example (a salary arrives, two envelopes take it all, a third has nothing to
 /// fund it), that spending does not move it, that money set aside in a savings
-/// envelope counts as allocated rather than spare, and that with no account on
-/// file the answer is "not known" rather than "nothing".
+/// envelope counts as allocated rather than spare, that a credit card's debt is
+/// not subtracted from it, and that with no account on file the answer is "not
+/// known" rather than "nothing".
 ///
 /// **What they do not prove:** anything about how the balances got there.
 /// `account_balance_sync_test.dart` covers that; here the accounts are handed
@@ -54,12 +56,14 @@ Account _account(String id, int balanceMinor, {
   Currency currency = Currency.egp,
   bool isActive = true,
   int openingMinor = 0,
+  AccountClass accountClass = AccountClass.asset,
 }) {
   return Account(
     id: AccountId(id),
     name: id,
-    type: AccountType.bank,
+    type: accountClass.isLiability ? AccountType.creditCard : AccountType.bank,
     currentBalance: Money.fromMinor(balanceMinor, currency),
+    accountClass: accountClass,
     openingBalance: Money.fromMinor(openingMinor, currency),
     currency: currency,
     isActive: isActive,
@@ -177,6 +181,63 @@ void main() {
           periodEnvelopes: const [],
         ),
         Money.egp(2000000),
+      );
+    });
+
+    test('a credit card does not reduce the money available to budget', () {
+      // The bug the account class was added for: a 1,000 credit purchase left
+      // the card at −1,000, and this sum folded that straight into "money you
+      // have", so spending on credit silently ate the cash figure. The card's
+      // debt is owed to the bank; it is not a hole in the current account.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('cib', 5500000),
+            _account(
+              'visa',
+              -100000,
+              accountClass: AccountClass.liability,
+            ),
+          ],
+          periodEnvelopes: const [],
+        ),
+        Money.egp(5500000),
+      );
+    });
+
+    test('a credit card in credit is not spare money either', () {
+      // An overpaid card holds a positive balance, and it would sum as neatly
+      // as any current account. It is still not budgetable: getting at it means
+      // asking the bank for the money back. The class decides, not the sign.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('cib', 2000000),
+            _account('visa', 30000, accountClass: AccountClass.liability),
+          ],
+          periodEnvelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('with only a credit card there is no pool at all', () {
+      // Not zero: null means "no account to work it out from", and a card is
+      // not an account money can be budgeted from. A user who has only added a
+      // card is in the same position as one who added nothing - the app has no
+      // evidence of what they hold, and the cycle sweep must bank nothing.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account(
+              'visa',
+              -100000,
+              accountClass: AccountClass.liability,
+            ),
+          ],
+          periodEnvelopes: const [],
+        ),
+        isNull,
       );
     });
 
