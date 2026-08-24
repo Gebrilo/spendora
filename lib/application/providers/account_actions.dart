@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/account.dart';
+import '../../domain/enums/account_class.dart';
 import '../../domain/enums/account_type.dart';
+import '../../domain/enums/currency.dart';
 import '../../domain/value_objects/entity_id.dart';
 import '../../domain/value_objects/money.dart';
 import 'account_providers.dart';
@@ -17,13 +19,34 @@ class AccountActions {
   AccountActions(this._ref);
 
   /// Creates an account.
+  ///
+  /// [openingBalance] is what the account holds *now*, and for a liability it
+  /// is negative - a card owing E£25,000 is passed −2500000, not 2500000. See
+  /// [AccountClass] for the sign convention; passing the debt positive makes a
+  /// card read as a pool of money the user can spend.
+  ///
+  /// [openingBalanceDate] is an instant, not a day. A picker hands back
+  /// midnight, and a balance the user read off their banking app at noon
+  /// already includes that morning's purchases; dating it midnight applies
+  /// them again on top. `deriveAccountBalance` explains the window in full.
+  /// Callers pass the submission time when the balance describes today.
+  ///
+  /// Left null, [Account.create] dates a stated balance at now and leaves an
+  /// unstated one open - see its own reasoning before relying on either.
   Future<Account> create({
     required String name,
     required AccountType type,
     String? institution,
     String? maskedCardDigits,
     Money? openingBalance,
+    AccountClass? accountClass,
+    Money? creditLimit,
+    DateTime? openingBalanceDate,
+    Currency currency = Currency.egp,
   }) async {
+    _requireCurrency(creditLimit, currency, 'creditLimit');
+    _requireCurrency(openingBalance, currency, 'openingBalance');
+
     final account = await _ref.read(accountRepositoryProvider).create(
           Account.create(
             name: name.trim(),
@@ -35,6 +58,10 @@ class AccountActions {
                 ? null
                 : maskedCardDigits!.trim(),
             initialBalance: openingBalance,
+            accountClass: accountClass,
+            creditLimit: creditLimit,
+            openingBalanceDate: openingBalanceDate,
+            currency: currency,
           ),
         );
 
@@ -42,26 +69,70 @@ class AccountActions {
     return account;
   }
 
-  /// Renames or re-types an existing account.
+  /// Renames, re-types, re-classes or re-limits an existing account.
+  ///
+  /// [accountClass] is editable on purpose, and that is not a convenience. The
+  /// v8 backfill re-filed every credit card as a liability, which correctly
+  /// takes that money out of the pool the user budgets from - but an account
+  /// it caught wrongly, or one the user files unusually, had no way back. The
+  /// balance simply left the cash figure. [Account.copyWith] already says a
+  /// misfiled account "has to be correctable without deleting and re-adding
+  /// it"; this is the parameter that makes that true rather than intended.
+  ///
+  /// [openingBalance] and [openingBalanceDate] stay absent, matching
+  /// [Account.copyWith], which does not accept them either. They are one fact
+  /// about the past stated in two columns, and editing either would silently
+  /// move every balance derived since - see [Account.openingBalance].
   Future<Account> update(
     Account account, {
     String? name,
     AccountType? type,
     String? institution,
     String? maskedCardDigits,
+    AccountClass? accountClass,
+    Money? creditLimit,
   }) async {
+    _requireCurrency(creditLimit, account.currency, 'creditLimit');
+
     final updated = await _ref.read(accountRepositoryProvider).update(
           account.copyWith(
             name: name?.trim(),
             type: type,
             institution: institution,
             maskedCardDigits: maskedCardDigits,
+            accountClass: accountClass,
+            creditLimit: creditLimit,
             updatedAt: DateTime.now(),
           ),
         );
 
     _invalidate();
     return updated;
+  }
+
+  /// Throws unless [amount] is denominated in [currency].
+  ///
+  /// [Account]'s constructor already asserts this, and an assert is compiled
+  /// out of a release build - so until now the rule held only where it was
+  /// cheapest to break. `accounts.credit_limit_minor` is a currency-less
+  /// INTEGER: a limit built in the wrong currency is not rejected on the way
+  /// down, it is written as a bare number and read back as that many units of
+  /// whatever the account holds. A limit of E£50,000 on a USD account becomes
+  /// USD 50,000 after one round trip, silently.
+  ///
+  /// Nothing constructed a limit before the add-account form, so this was a
+  /// latent hole rather than a live bug. The form closes it by construction -
+  /// it builds every amount from the one currency the user picked - and this
+  /// makes that guarantee survive the next caller, in release as well as
+  /// debug.
+  static void _requireCurrency(Money? amount, Currency currency, String name) {
+    if (amount == null || amount.currency == currency) return;
+    throw ArgumentError.value(
+      amount,
+      name,
+      'must be in the account currency (${currency.code}), not '
+      '${amount.currency.code}',
+    );
   }
 
   /// Makes [id] the default account: the one Home opens on, and the one a
