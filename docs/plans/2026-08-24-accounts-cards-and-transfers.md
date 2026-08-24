@@ -1074,6 +1074,44 @@ deliberately deferred rather than dropped.
 | F6 | **The opening-balance date must be a timestamp, not a truncated date.** A date picker supplying midnight leaves a one-day hole: a purchase made earlier on the opening day is still applied, even though the balance the user typed that afternoon already includes it — the exact double-count Task 5 exists to kill. Capture `DateTime.now()` at form submission, or accept the residual knowingly. | Task 10 |
 | F7 | **Test-count expectations in task briefs are unreliable while agents share the worktree.** A red run is more often a peer's half-saved file than a real regression; one reviewer's stray probe file caused a phantom failure in a full-suite run. Verify at wave boundaries only, with a clean tree. | all |
 
+### Task 6 rework, blocked on Task 4 (which is editing the same test file)
+
+Found by quality review, each proven by mutation against a green 21-test suite.
+
+**R1 (blocking) — nothing pins that the *class* decides rather than the *type*.**
+Substituting `.where((a) => a.type != AccountType.creditCard)` for the class filter leaves
+**all 21 tests passing**, because `_account` (`unallocated_money_test.dart:64`) hardwires
+`type` from `accountClass`, making a disagreeing pair unconstructible. This is not academic:
+`AccountClass.tryFromWireName`'s doc insists the class is settable *independently* of type,
+so a `bank`-typed account classed `liability` — an overdraft — is a state the domain
+explicitly supports. Filtering on type folds its debt back into the pool that
+`BudgetCycleService._closeCycle` **banks as real money**. The original bug, reachable by one
+plausible refactor, with a fully green suite.
+Fix: give `_account` an independent optional `type` parameter (leaves all current call sites
+unchanged), then add `a liability is skipped whatever its type says`.
+
+**R2 (blocking) — the foreign-currency ordering is unpinned, and the unpinned answer is the
+one the doc forbids.** Restoring the old ordering also leaves all 21 tests green, returning
+`E£ 0.00` for a funded USD-only account — the exact answer `unallocated_money.dart:154-167`
+spends fourteen lines forbidding. That zero flows into `_closeCycle` as "nothing to bank".
+`net_position.dart` made the identical decision and *does* pin it
+(`net_position_test.dart:284`). Mirror that test here. Supersedes F2.
+
+**R3 — `!isLiability` and the doc disagree, and the code's version is the unsafe one.**
+`unallocated_money.dart:100` says "Only `AccountClass.asset` accounts are summed"; the code
+says `!isLiability`. Identical with two enum values, opposite with three: `!isLiability`
+silently *admits* a new class into the cash total that gets banked. This codebase has already
+ruled on that trade twice — `account_class.dart:49-52` and `unallocated_money_test.dart:174`
+("understating the pool is the safer half of that trade"). Make the code match its own doc.
+
+**R4 — the unsound argument survives in the test file.** Task 5's doc fix (`d311b4f`) removed
+the bad reasoning from `account_balance_sync.dart`, but the same argument is still in the
+comment on `a transaction exactly on the opening date is applied` in
+`account_balance_sync_test.dart` ("nothing ever revisits the opening balance, so a wrongly
+skipped row here would be wrong for the life of the account"). The assertion is correct; only
+its stated reasoning is wrong. Task 5's implementer was scoped out of that file for Task 4's
+concurrent work. Fix it when Task 4 releases the file.
+
 ### A note on specifying tests
 
 Task 5's brief prescribed four tests and called the filter-before-anchor ordering
