@@ -1112,6 +1112,47 @@ skipped row here would be wrong for the life of the account"). The assertion is 
 its stated reasoning is wrong. Task 5's implementer was scoped out of that file for Task 4's
 concurrent work. Fix it when Task 4 releases the file.
 
+### F1 decided: clamp `availableCredit` per account — and it needs a coordinated change
+
+**Decision: yes, clamp, inside `availableCredit`, per account, not at the total.**
+
+Task 14 proved the bug: one card E£10,000 over its limit silently eats E£10,000 of genuine
+headroom on a *different* card, and can drag `totalAvailableCredit` negative outright. The
+codebase already decided this exact question in the other direction for `outstandingBalance`,
+and wrote down why — so that "a 500 overpayment on one card would not subtract from another
+card's real debt". `totalAvailableCredit` is the same shape of bug, unfixed. Clamping per
+account keeps the two projections symmetric: both per-account, both floor at zero, neither can
+poison a total.
+
+**The collision neither agent could see.** Task 12's Home uses a *negative* `availableCredit`
+as the signal to render "Over limit by E£10,000" instead of "Available E£38,000". Clamping
+removes that signal. So the change is not one-line:
+
+1. `Account.availableCredit` clamps at zero (`lib/domain/entities/account.dart`)
+2. `home_screen.dart` switches its over-limit test to `outstandingBalance > creditLimit`, which
+   is the honest predicate and stays available after the clamp
+3. `balance_rules_test.dart`'s three F1 tests flip from `CURRENT BEHAVIOUR` to the new
+   behaviour — they were deliberately labelled so this change cannot happen silently
+
+The over-limit fact must stay visible on the card next to its limit. It must not be smuggled
+into a total as a negative.
+
+### Two latent bugs found by Task 14, not fixed
+
+**L1 — a card payment is "not spending" only by accident.** `InsightsService` gives
+`TransactionType.transfer` no effect at all, and the branch carries a live TODO: *"For now,
+count outgoing transfers as potential savings."* Whoever acts on that TODO will sweep card
+payments in with savings transfers, because **nothing on a transfer row marks it as a card
+payment** — the only signal is the destination account's class, and `InsightsService` never
+loads accounts. Task 14's test pins the figure so the change fails loudly, but it cannot make
+the distinction *available*. Marking card payments distinctly is real future work.
+
+**L2 — `Transaction.amount`'s doc and its only usable encoding disagree.** The field is
+documented "always positive, direction determined by type", but `adjustment` is
+`TransactionDirection.neutral` and `signedAmount` returns `amount` unsigned — so a downward
+adjustment can only be expressed as a negative amount. The arithmetic is right and both
+directions are pinned; the doc is wrong about the encoding.
+
 ### A note on specifying tests
 
 Task 5's brief prescribed four tests and called the filter-before-anchor ordering
