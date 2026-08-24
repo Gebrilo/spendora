@@ -134,16 +134,38 @@ class AccountBalanceSync {
 /// nothing later in the sum could recover from that.
 ///
 /// A transaction dated exactly on the opening date is applied, unlike the
-/// anchor tie above. An anchor is an event with a minute-precision timestamp,
-/// so a row sharing it may well be the movement the quote already reflects; an
-/// opening date is a day off a date picker, so a row landing on its midnight is
-/// not a second sighting of anything. The trade runs the other way too: a tie
-/// skipped under an anchor is corrected by the next quoted balance, whereas
-/// nothing ever revisits the opening balance.
+/// anchor tie above. What settles it is [Account.openingBalanceDate]'s own
+/// wording - only transactions *before* the date are inside the figure - and
+/// the fact that the two dates are different kinds of thing: an anchor is an
+/// event with a minute-precision timestamp, so a row sharing it may well be the
+/// movement the quote already reflects, whereas an opening date is a day, and a
+/// row landing on its midnight is not a second sighting of anything.
+///
+/// Note what is *not* a reason, because it reads like one: that a skipped row
+/// is the safer error. It is not. A later quoted balance overwrites the running
+/// total wholesale, so it repairs a wrongly applied row exactly as completely as
+/// a wrongly skipped one, and absent a later quote both persist. Recomputing
+/// from the rows on every call is what makes that true - see "derived, never
+/// accumulated" above. The consideration is symmetric and decides nothing here.
 ///
 /// A null date means "beginning of time" and applies everything, which is what
 /// every account created before v8 has on record - upgrading moves no balance
 /// the user already trusts.
+///
+/// ## Correct, and inert until the form offers the date
+///
+/// Nothing in `lib/` passes a non-null [Account.openingBalanceDate] yet:
+/// `AccountActions.create`, `demo_data_seeder` and `AccountRepositoryImpl` all
+/// omit it, so every account is still "beginning of time" and the guard above
+/// never fires. It is waiting on the add-account form.
+///
+/// Whoever wires that form should pick the *time*, not just the day, on
+/// purpose. A date picker hands back midnight, and a purchase made at noon on
+/// the opening day is after midnight - so it is applied on top of a balance the
+/// user read off their banking app that afternoon, which already included it.
+/// That is precisely the double-count this section exists to kill, surviving in
+/// a one-day window. A `DateTime.now()` captured when the form is submitted
+/// closes it, because the figure is typed at the moment it is read.
 ///
 /// ## Which rows count, and with which sign
 ///
