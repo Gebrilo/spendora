@@ -67,3 +67,10 @@ class TransactionSplitId extends EntityId {
 
   factory TransactionSplitId.generate() => TransactionSplitId(_uuid.v4());
 }
+
+/// Unique identifier for Card entities.
+class CardId extends EntityId {
+  const CardId(super.value);
+
+  factory CardId.generate() => CardId(_uuid.v4());
+}
