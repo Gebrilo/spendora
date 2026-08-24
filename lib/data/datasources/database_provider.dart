@@ -346,6 +346,12 @@ class DatabaseProvider {
     await db.execute('CREATE INDEX idx_transactions_hash ON transactions(source_reference_hash)');
     await db.execute('CREATE INDEX idx_envelopes_period ON envelopes(budget_period_id)');
     await db.execute('CREATE INDEX idx_merchant_rules_pattern ON merchant_rules(merchant_pattern)');
+    // Held in migrations.dart and run by the v8 migration too, for the reason
+    // `cardsTable` is: a fresh install and an upgrade must not disagree about
+    // which lookups are indexed. Neither is UNIQUE - see `cardsLast4Index`.
+    await db.execute(cardsAccountIndex);
+    await db.execute(cardsLast4Index);
+    await db.execute(transferGroupIndex);
 
     // Insert default preferences. Shared with `deleteAllData`, which restores
     // the row by running exactly this statement again.

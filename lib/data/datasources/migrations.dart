@@ -185,6 +185,52 @@ const cardsTable = '''
   )
 ''';
 
+/// The two lookups `cards` exists to serve, indexed like every other hot
+/// column in the schema.
+///
+/// `last4` is the one message ingestion reads on every imported SMS - see
+/// `MessageIngestionService._resolveAccount` - and `account_id` is the one an
+/// account screen reads to name its cards. Both are shared with `_onCreate` for
+/// the reason [cardsTable] is: a fresh install and an upgrade must not end up
+/// with different indexes.
+///
+/// Deliberately **not** UNIQUE, and that is a rule rather than an omission. Two
+/// cards can legitimately end in the same four digits - across two banks it is
+/// roughly a 1-in-10,000 collision per pair, and one user holding a debit and a
+/// credit card both ending 1234 is a support ticket, not a thought experiment.
+/// A unique index would make that state unrepresentable, and a later
+/// `CREATE UNIQUE INDEX` would fail outright on exactly the databases that
+/// already hold a duplicate, bricking the upgrade for the users it was meant to
+/// protect. Ambiguity is resolved where it arises - resolution refuses to guess
+/// between two matches and flags the message for review - not by forbidding the
+/// data.
+const cardsAccountIndex = 'CREATE INDEX idx_cards_account ON cards(account_id)';
+const cardsLast4Index = 'CREATE INDEX idx_cards_last4 ON cards(last4)';
+
+/// The index `transactions.transfer_group_id` was added in v8 without.
+///
+/// The column pairs the two rows of one transfer, so it is read to find a row's
+/// partner and to let analytics count a linked pair once rather than twice -
+/// both lookups by group, over the largest table in the schema. Every other
+/// foreign key and hot column in `_onCreate` is indexed; this one was simply
+/// missed.
+///
+/// Declared as a constant, unlike the seven inline `CREATE INDEX` literals it
+/// sits beside, and the departure is deliberate: a duplicated literal is free to
+/// drift, and one string executed from both places cannot. `_onCreate` and
+/// [migrationsV8] each run this same constant, so a fresh install and an
+/// upgraded one describe the index identically by construction.
+///
+/// `migration_v8_test.dart` now checks the same property from the other side,
+/// comparing `sqlite_master`'s indexes across a migrated v7 and a fresh v8 by
+/// `name -> table(columns)` rather than by name alone. Belt and braces, not
+/// redundancy: the constant makes drift impossible to write, the test catches
+/// an index added to one path and not the other - and it pins
+/// [cardsLast4Index]'s non-uniqueness, which is load-bearing for resolution
+/// rather than incidental.
+const transferGroupIndex =
+    'CREATE INDEX idx_transactions_transfer_group ON transactions(transfer_group_id)';
+
 /// Version 8: credit cards stop being current accounts that happen to be
 /// overdrawn.
 ///
@@ -212,6 +258,9 @@ const migrationsV8 = <String>[
   'ALTER TABLE accounts ADD COLUMN $openingBalanceDateColumn',
   'ALTER TABLE transactions ADD COLUMN $transferGroupColumn',
   cardsTable,
+  cardsAccountIndex,
+  cardsLast4Index,
+  transferGroupIndex,
   "UPDATE accounts SET account_class = 'liability' WHERE type = 'creditCard'",
 ];
 
