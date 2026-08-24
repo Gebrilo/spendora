@@ -152,20 +152,25 @@ class AccountBalanceSync {
 /// every account created before v8 has on record - upgrading moves no balance
 /// the user already trusts.
 ///
-/// ## Correct, and inert until the form offers the date
+/// ## Live, and reached through the add-account form
 ///
-/// Nothing in `lib/` passes a non-null [Account.openingBalanceDate] yet:
-/// `AccountActions.create`, `demo_data_seeder` and `AccountRepositoryImpl` all
-/// omit it, so every account is still "beginning of time" and the guard above
-/// never fires. It is waiting on the add-account form.
+/// The guard above fires for real now. The add-account form offers an opening
+/// day, and `openingBalanceInstant` in `accounts_screen.dart` turns it into the
+/// instant this reads: submission-time `DateTime.now()` when the user picked
+/// today, midnight for any earlier day. That asymmetry is the whole point, and
+/// it is what a bare date picker gets wrong. A picker hands back midnight, and
+/// a purchase made at noon on the opening day is after midnight - so it would
+/// be applied on top of a balance the user read off their banking app that
+/// afternoon, which already included it. That is precisely the double-count
+/// this section exists to kill, surviving in a one-day window; the
+/// submission-time instant closes it, because the figure is typed at the moment
+/// it is read. Midnight stays right for an earlier day, where the user is
+/// stating what the account held at the *start* of it.
 ///
-/// Whoever wires that form should pick the *time*, not just the day, on
-/// purpose. A date picker hands back midnight, and a purchase made at noon on
-/// the opening day is after midnight - so it is applied on top of a balance the
-/// user read off their banking app that afternoon, which already included it.
-/// That is precisely the double-count this section exists to kill, surviving in
-/// a one-day window. A `DateTime.now()` captured when the form is submitted
-/// closes it, because the figure is typed at the moment it is read.
+/// Two callers still pass nothing and are still "beginning of time":
+/// `demo_data_seeder` and `AccountRepositoryImpl`. So is every account created
+/// before v8 - see the paragraph above on why that reading is the safe one for
+/// them.
 ///
 /// ## Which rows count, and with which sign
 ///

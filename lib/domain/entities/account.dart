@@ -234,11 +234,33 @@ class Account extends Equatable {
   /// zero, or the whole limit, prints a figure nobody supplied onto a card
   /// screen where it reads as fact. See [outstandingBalance] on why an absent
   /// projection is null rather than zero.
+  ///
+  /// ## Clamped at zero, per account
+  ///
+  /// A card spent past its limit has nothing available, not a negative amount
+  /// available: "you can still borrow −E£10,000" is not a quantity anybody can
+  /// act on. The clamp is here, on the account, and not at the sum in
+  /// `deriveNetPosition`, for the reason [outstandingBalance] is clamped here:
+  /// unclamped, one card 10,000 over its limit subtracts 10,000 from a
+  /// *different* card's genuine headroom, and can drive
+  /// `NetPosition.totalAvailableCredit` negative outright. A total that is
+  /// wrong about a card that is fine is worse than no total. Clamping per
+  /// account also keeps the two projections symmetric, and means a screen
+  /// showing one card's headroom reads the same figure the total was built
+  /// from.
+  ///
+  /// The cost, stated as plainly as the one on [outstandingBalance]: how far
+  /// past the limit the card is appears in *no* figure this getter returns.
+  /// It is recoverable as `outstandingBalance > creditLimit`, and that is
+  /// where the warning belongs - on the card, next to its limit, as its own
+  /// labelled fact. It must never be smuggled back into a total as a negative,
+  /// which is the arrangement this clamp exists to end.
   Money? get availableCredit {
     final limit = creditLimit;
     final owed = outstandingBalance;
     if (limit == null || owed == null) return null;
-    return limit - owed;
+    final remaining = limit.minorUnits - owed.minorUnits;
+    return Money.fromMinor(remaining > 0 ? remaining : 0, currency);
   }
 
   /// Display name with institution if available

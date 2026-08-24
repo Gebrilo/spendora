@@ -804,20 +804,25 @@ void main() {
     });
   });
 
-  group('carried forward: the over-limit card', () {
-    // F1, pinned as it currently behaves rather than as it arguably should.
+  group('the over-limit card', () {
+    // F1, closed: `availableCredit` now floors at zero, per account.
     //
-    // `availableCredit` is `limit - outstanding` with no floor, so a card
-    // carrying more than its limit reports a *negative* amount available - and
-    // `deriveNetPosition` sums that straight into `totalAvailableCredit`, which
-    // is a literal reading of "the sum of availableCredit where the limit is
-    // known".
+    // It used to be `limit - outstanding` with no floor, so a card carrying
+    // more than its limit reported a *negative* amount available, and
+    // `deriveNetPosition` summed that straight into `totalAvailableCredit`. A
+    // user cannot act on "available credit: -E£10,000", and one over-limit card
+    // could eat a different card's genuine room or drag the total below zero
+    // outright - the same shape of bug `outstandingBalance` was already clamped
+    // to prevent, left standing on the other projection.
     //
-    // A user cannot act on "available credit: -E£10,000", and one over-limit
-    // card can drag the headroom total below zero even while other cards have
-    // genuine room. Whether it should clamp at zero is a product decision;
-    // these tests exist so that changing it is a deliberate act with a failing
-    // test attached, not a silent drift.
+    // The clamp is on the account and not on the sum, which is what makes the
+    // second test below possible: a per-card floor is the only version that
+    // stops one card's overage reaching another card's figure.
+    //
+    // The cost is real and is pinned by the last test: how far over the limit
+    // the card is appears in no figure `deriveNetPosition` returns. It is
+    // recovered as `outstandingBalance > creditLimit`, which is what
+    // `home_screen.dart` renders as its own labelled figure next to the limit.
     final overLimitLedger = [
       _tx(type: TransactionType.purchase, amountMinor: 6000000, on: _qnbCard),
     ];
@@ -827,15 +832,16 @@ void main() {
           overLimitLedger,
         );
 
-    test('a card carrying more than its limit reports negative headroom', () {
+    test('a card carrying more than its limit reports no headroom, not '
+        'negative headroom', () {
       final card = overLimit();
       expect(card.outstandingBalance, Money.egp(6000000));
-      expect(card.availableCredit, Money.egp(-1000000),
-          reason: 'CURRENT BEHAVIOUR: limit - outstanding, unclamped');
-      expect(card.availableCredit!.isNegative, isTrue);
+      expect(card.availableCredit, Money.zeroEgp,
+          reason: 'limit - outstanding, floored at zero');
+      expect(card.availableCredit!.isNegative, isFalse);
     });
 
-    test('and that negative is summed into the headroom total', () {
+    test('an over-limit card cannot reduce another card\'s headroom', () {
       final roomy =
           _creditCard(_cibCard, institution: 'CIB', limitMinor: 3000000);
       final position = deriveNetPosition(activeAccounts: [
@@ -843,28 +849,50 @@ void main() {
         overLimit(),
       ]);
 
-      // 3,000,000 genuinely available on the CIB card, less the 1,000,000 the
-      // QNB card is over by.
-      expect(position!.totalAvailableCredit, Money.egp(2000000),
-          reason: 'CURRENT BEHAVIOUR: the over-limit card reduces the total');
-      // The debt total is unaffected: `outstandingBalance` has no such problem,
-      // and the whole 60,000 is owed.
+      // The bug this whole change exists to fix. The CIB card has 3,000,000
+      // genuinely available and nothing the QNB card does can spend it: the
+      // 1,000,000 QNB is over by stays on QNB. Unclamped this read 2,000,000,
+      // which is wrong about a card that is perfectly fine.
+      expect(position!.totalAvailableCredit, Money.egp(3000000),
+          reason: 'the over-limit card contributes zero, never a negative');
+      // The debt total never had this problem: `outstandingBalance` was already
+      // clamped, and the whole 60,000 is owed.
       expect(position.totalCreditDebt, Money.egp(6000000));
     });
 
-    test('one over-limit card can drag the headroom total below zero', () {
+    test('one over-limit card cannot drag the headroom total below zero', () {
       final position = deriveNetPosition(activeAccounts: [
         _account(_cibCurrent, institution: 'CIB', openingMinor: 1000000),
         overLimit(),
       ]);
 
-      expect(position!.totalAvailableCredit, Money.egp(-1000000),
-          reason: 'CURRENT BEHAVIOUR: nothing floors the sum at zero either');
-      // Cash and debt are untouched by it, which is the reassuring half: the
-      // problem is confined to the headroom figure.
+      expect(position!.totalAvailableCredit, Money.zeroEgp,
+          reason: 'nothing left to borrow is zero, not minus ten thousand');
+      // Cash, debt and net are untouched by the clamp: the overage is still
+      // fully counted where it belongs, as debt.
       expect(position.totalCash, Money.egp(1000000));
       expect(position.totalCreditDebt, Money.egp(6000000));
       expect(position.netPosition, Money.egp(-5000000));
+    });
+
+    test('the overage survives only as outstanding against the limit', () {
+      // What the clamp discards, and where a caller gets it back. Both cards
+      // report zero headroom; only this comparison tells "exactly at the
+      // limit" apart from "10,000 past it", and it is what the credit panel
+      // renders as "Over limit by".
+      final over = overLimit();
+      // Same card, same 60,000 spent, a limit that exactly covers it.
+      final exactly = _settled(
+        _creditCard(_qnbCard, institution: 'QNB', limitMinor: 6000000),
+        overLimitLedger,
+      );
+
+      expect(over.availableCredit, Money.zeroEgp);
+      expect(exactly.availableCredit, Money.zeroEgp);
+
+      expect(over.outstandingBalance! > over.creditLimit!, isTrue);
+      expect(over.outstandingBalance! - over.creditLimit!, Money.egp(1000000));
+      expect(exactly.outstandingBalance! > exactly.creditLimit!, isFalse);
     });
   });
 }

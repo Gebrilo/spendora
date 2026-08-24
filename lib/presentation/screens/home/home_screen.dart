@@ -629,6 +629,15 @@ class _CreditPosition extends StatelessWidget {
     final theme = Theme.of(context);
     final bool anyLimitKnown = cards.any((card) => card.creditLimit != null);
     final bool everyLimitKnown = cards.every((card) => card.creditLimit != null);
+    // Summed here rather than in `NetPosition` because it is a presentation
+    // fact, not one of the four figures the dashboard reports: it exists to
+    // pick a label, and folding it into the totals as a negative headroom is
+    // precisely what `Account.availableCredit` now clamps away. The cards are
+    // already filtered to EGP liabilities, so this addition cannot throw.
+    final Money totalOverLimit = cards.fold(
+      Money.zero(Currency.egp),
+      (sum, card) => sum + _overLimitBy(card),
+    );
 
     return Container(
       key: homeCreditCardsKey,
@@ -667,7 +676,8 @@ class _CreditPosition extends StatelessWidget {
                 Expanded(
                   child: _headroom(
                     context,
-                    amount: position.totalAvailableCredit,
+                    available: position.totalAvailableCredit,
+                    overBy: totalOverLimit,
                     availableKey: homeCreditAvailableKey,
                     overLimitKey: homeCreditOverLimitKey,
                     availableLabel: 'Available credit',
@@ -707,38 +717,80 @@ class _CreditPosition extends StatelessWidget {
   }
 }
 
-/// The headroom figure, or the over-limit one when the card has been spent past
-/// its limit.
+/// How far past its limit a card has been spent, or zero when it has not been.
+///
+/// The honest predicate is `outstandingBalance > creditLimit`, read off the two
+/// figures the user is already shown, and it is the *only* way to recover this
+/// fact: `Account.availableCredit` is clamped at zero, so it says "nothing
+/// left" for a card at its limit and for one 10,000 past it alike. See that
+/// getter for why the clamp is there - the short version is that unclamped,
+/// this card's overage silently ate a different card's headroom out of the
+/// total.
+///
+/// Zero, not null, for a card with no limit on record: "not over a limit we do
+/// not know" is the right answer, and the caller drops the whole headroom slot
+/// for such a card anyway.
+Money _overLimitBy(Account account) {
+  final limit = account.creditLimit;
+  final owed = account.outstandingBalance;
+  if (limit == null || owed == null || owed <= limit) {
+    return Money.zero(account.currency);
+  }
+  return owed - limit;
+}
+
+/// The headroom figure, or the over-limit one when there is no headroom to
+/// report and a card has been spent past its limit.
 ///
 /// ## Why over-limit is a different figure and not a negative one
 ///
-/// `Account.availableCredit` is `limit − owed` and goes negative past the
-/// limit, but "available: −E£10,000" asks the user to read a quantity of
-/// borrowing that cannot be borrowed. The slot means *what you can still
-/// spend*, and the answer there is nothing; how far past the limit they are is
-/// a different fact, and the one that costs them a fee.
+/// "Available: −E£10,000" asks the user to read a quantity of borrowing that
+/// cannot be borrowed. The slot means *what you can still spend*, and the
+/// answer there is nothing; how far past the limit they are is a different
+/// fact, and the one that costs them a fee.
 ///
-/// So the sign is not rendered - it is used to choose which of two labelled
-/// figures appears, and the amount is then shown unsigned under the label that
-/// makes it true. Clamping to a plain "available E£0.00" was the other option
-/// and hides the overage entirely, which is the one thing here the user has to
-/// act on.
+/// So the overage is not rendered as a sign on the headroom - it is used to
+/// choose which of two labelled figures appears, and the amount is then shown
+/// unsigned under the label that makes it true. Leaving a plain "available
+/// E£0.00" standing was the other option and hides the overage entirely, which
+/// is the one thing here the user has to act on.
+///
+/// The predicate used to be `availableCredit.isNegative`, and that stopped
+/// working the day the getter learned to clamp. It is now [_overLimitBy],
+/// which survives the clamp because it reads the limit and the debt directly.
+///
+/// ## Why [available] being zero is part of the condition
+///
+/// Per card the two always agree: a card past its limit has exactly zero
+/// available, so the extra clause is true whenever the first one is. It earns
+/// its place on the *totals* row, where [available] is a sum across cards and
+/// [overBy] is a sum across different ones. A user with one card 10,000 over
+/// and another with 38,000 genuinely free has 38,000 they can spend today, and
+/// that is what the slot is for; replacing it with "over limit by 10,000"
+/// would hide a real figure behind a fact the offending card's own row already
+/// carries in red. Only when the headroom really is nil everywhere - which for
+/// a single over-limit card is the whole story - does the total slot give way.
 Widget _headroom(
   BuildContext context, {
-  required Money amount,
+  required Money available,
+  required Money overBy,
   required Key availableKey,
   required Key overLimitKey,
   required String availableLabel,
 }) {
-  if (amount.isNegative) {
+  if (overBy.isPositive && available.isZero) {
     return _CreditFigure(
       key: overLimitKey,
       label: 'Over limit by',
-      amount: amount.abs,
+      amount: overBy,
       color: AppColors.error,
     );
   }
-  return _CreditFigure(key: availableKey, label: availableLabel, amount: amount);
+  return _CreditFigure(
+    key: availableKey,
+    label: availableLabel,
+    amount: available,
+  );
 }
 
 /// One card: what it owes, its limit, and what is left on it.
@@ -788,7 +840,8 @@ class _CreditCardRow extends StatelessWidget {
               Expanded(
                 child: _headroom(
                   context,
-                  amount: available,
+                  available: available,
+                  overBy: _overLimitBy(account),
                   availableKey: homeCreditCardAvailableKey(account.id),
                   overLimitKey: homeCreditCardOverLimitKey(account.id),
                   availableLabel: 'Available',
@@ -880,7 +933,9 @@ const Key homeCreditOwedKey = ValueKey<String>('home-credit-owed');
 const Key homeCreditAvailableKey = ValueKey<String>('home-credit-available');
 
 /// Key of the total over-limit figure, which replaces
-/// [homeCreditAvailableKey] when the cards are collectively past their limits.
+/// [homeCreditAvailableKey] when the cards have no headroom left between them
+/// and at least one of them is past its limit. See [_headroom] for why both
+/// halves of that are required.
 const Key homeCreditOverLimitKey = ValueKey<String>('home-credit-over-limit');
 
 /// Key of the note qualifying a headroom total that covers only some cards.

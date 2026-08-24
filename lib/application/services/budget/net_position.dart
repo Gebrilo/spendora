@@ -39,6 +39,13 @@ class NetPosition extends Equatable {
   ///
   /// Reported on its own and folded into nothing. See the class-level note on
   /// why a limit is not an asset.
+  ///
+  /// Never negative. Each card contributes `Account.availableCredit`, which is
+  /// clamped at zero per account, so a card spent past its limit contributes
+  /// nothing rather than subtracting from another card's genuine headroom -
+  /// the same rule, and the same reason, as [totalCreditDebt] above. How far
+  /// over a card is does not survive into this figure; it is read off that
+  /// card as `outstandingBalance > creditLimit`.
   final Money totalAvailableCredit;
 
   const NetPosition({
@@ -142,6 +149,28 @@ class NetPosition extends Equatable {
 /// for it back. The account's *class* decides which total a balance joins, not
 /// its sign; `deriveUnallocatedMoney` applies the same rule for the same
 /// reason.
+///
+/// ## An over-limit card contributes zero headroom, not negative headroom
+///
+/// The same shape of bug on the other projection, and closed the same way.
+/// `Account.availableCredit` is clamped at zero per account, so a card 10,000
+/// past its limit adds nothing to [NetPosition.totalAvailableCredit] instead of
+/// taking 10,000 out of a different card's genuine room - or dragging the total
+/// below zero outright, which "available credit: -E£10,000" then invited the
+/// user to act on.
+///
+/// The clamp is on the account rather than on this sum on purpose. A floor
+/// applied here would keep the total non-negative while still letting one
+/// card's overage cancel another's headroom on the way in, so the total would
+/// be wrong about a card that is perfectly fine and no caller reading a single
+/// card would see the same arithmetic. Clamping per account is the only
+/// version where the parts and the total agree.
+///
+/// What the clamp discards is the overage itself: no figure here says how far
+/// past its limit a card is. That is `outstandingBalance > creditLimit` on the
+/// card, and it belongs on the card next to its limit - `home_screen.dart`
+/// renders it as its own labelled figure. It must not come back as a negative
+/// term in a total.
 ///
 /// ## A card with no limit on record still owes what it owes
 ///

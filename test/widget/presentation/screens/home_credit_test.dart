@@ -521,6 +521,76 @@ void main() {
       );
     });
 
+    testWidgets('an over-limit card does not eat another card\'s headroom',
+        (tester) async {
+      useTallSurface(tester);
+      final over = _card(name: 'QNB Card', owed: 60000, limit: 50000);
+      final roomy = _card(name: 'CIB Titanium', owed: 12000, limit: 50000);
+      await tester.pumpWidget(
+        subject([_cash(name: 'CIB Current', balance: 10000), over, roomy]),
+      );
+      await tester.pumpAndSettle();
+
+      // The bug the clamp closes, seen from the screen. The CIB card has
+      // 38,000 the user can genuinely spend today, and the QNB card being
+      // 10,000 over cannot take any of it away. Unclamped the total read
+      // 28,000 - wrong about a card that is fine.
+      expect(
+        find.descendant(
+          of: find.byKey(homeCreditAvailableKey),
+          matching: find.text(_egp(38000)),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(_egp(28000)), findsNothing);
+      // A real headroom figure is not displaced by the other card's overage:
+      // the total slot means "what you can still spend", and here that is a
+      // number, not nothing.
+      expect(find.byKey(homeCreditOverLimitKey), findsNothing);
+
+      // The overage is not lost - it is on the card that owes it, which is
+      // where a warning belongs.
+      expect(
+        find.descendant(
+          of: find.byKey(homeCreditCardOverLimitKey(over.id)),
+          matching: find.text(_egp(10000)),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(homeCreditCardAvailableKey(over.id)), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(homeCreditCardAvailableKey(roomy.id)),
+          matching: find.text(_egp(38000)),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(_egp(-10000)), findsNothing);
+    });
+
+    testWidgets('a card exactly at its limit is available zero, not over limit',
+        (tester) async {
+      useTallSurface(tester);
+      final maxed = _card(name: 'QNB Card', owed: 50000, limit: 50000);
+      await tester.pumpWidget(
+        subject([_cash(name: 'CIB Current', balance: 10000), maxed]),
+      );
+      await tester.pumpAndSettle();
+
+      // Zero here is a real figure and the true one: nothing left to borrow,
+      // and nothing owed over the limit either. "Over limit by E£0.00" would
+      // be a warning about something that has not happened.
+      expect(find.byKey(homeCreditCardOverLimitKey(maxed.id)), findsNothing);
+      expect(find.byKey(homeCreditOverLimitKey), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(homeCreditAvailableKey),
+          matching: find.text(_egp(0)),
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('a card is not a page in the cash pager', (tester) async {
       useTallSurface(tester);
       await tester.pumpWidget(

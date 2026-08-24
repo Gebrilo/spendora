@@ -44,6 +44,32 @@ void main() {
       expect(overpaid.availableCredit, Money.egp(5000000));
     });
 
+    test('over its limit reports no headroom, not negative headroom', () {
+      // Spending past the limit leaves nothing available. It does not leave
+      // minus ten thousand available, which is not a quantity anybody can
+      // borrow - and which, unclamped, was subtracted from a different card's
+      // real headroom in `deriveNetPosition`.
+      final over = card(balanceMinor: -6000000);
+      expect(over.outstandingBalance, Money.egp(6000000));
+      expect(over.availableCredit, Money.egp(0));
+      expect(over.availableCredit!.isNegative, isFalse);
+    });
+
+    test('what the clamp discards is recovered from the limit and the debt',
+        () {
+      // Exactly at the limit and 10,000 past it report the same headroom, so
+      // the overage has to be read off the two figures the user is shown.
+      // That comparison is what the credit panel renders as "Over limit by".
+      final atLimit = card(balanceMinor: -5000000);
+      final over = card(balanceMinor: -6000000);
+      expect(atLimit.availableCredit, Money.egp(0));
+      expect(over.availableCredit, Money.egp(0));
+
+      expect(atLimit.outstandingBalance! > atLimit.creditLimit!, isFalse);
+      expect(over.outstandingBalance! > over.creditLimit!, isTrue);
+      expect(over.outstandingBalance! - over.creditLimit!, Money.egp(1000000));
+    });
+
     test('hides available credit when the limit is unknown', () {
       // NULL limit means "not told yet". Guessing would show a wrong number
       // on the user's card screen; null lets the UI omit the row.
