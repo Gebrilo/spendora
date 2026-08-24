@@ -1373,3 +1373,7 @@ After a close, every spending envelope is refilled to its full allocation while 
 The user was shown this and chose to leave it, on the grounds that it is honest — they genuinely have promised more than they hold in that window. Two things make it tolerable: `_CardFigure` does **not** colour negatives red, so it reads as a figure rather than an alarm; and the gap is hours, not days.
 
 **One knock-on was accepted with it:** the envelope form's *"Nothing left to budget"* dialog will fire for anyone creating an envelope in that window, every cycle. Offered as a thing to silence; the user declined. Revisit only if it proves annoying in practice.
+
+7. **`source_reference_hash` has no UNIQUE constraint, and the in-flight flag only half-covers it.** Task 5's `_scanInFlight` closes the two-fast-taps race inside one notifier instance. It does **not** close the same duplicate-insert mechanism arriving from the hourly WorkManager sweep, which runs in a separate isolate with its own database connection — `_checkDuplicate` is `findByHash` → later insert, so two concurrent scans over one inbox both miss on every hash and both write.
+
+   The flag's doc reads as though it closes that class of bug generally; it closes one instance of it. The real fix is a UNIQUE constraint on `transactions.source_reference_hash` (`database_provider.dart:235` declares it plain, with an ordinary index at `:328`). Pre-existing, narrow, and out of scope — but it is the only thing standing between a background/foreground overlap and duplicate rows in the ledger. Its own task.
