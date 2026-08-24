@@ -3,10 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../application/providers/providers.dart';
+import '../../../application/services/budget/net_position.dart';
 import '../../../core/theme/colors.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../domain/entities/account.dart';
+import '../../../domain/enums/currency.dart';
+import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
 import '../../widgets/envelope_card.dart';
 import '../../navigation/app_router.dart';
@@ -32,6 +35,30 @@ class HomeScreen extends ConsumerWidget {
     // pages behind it from being answered by two separate futures.
     final accounts =
         ref.watch(activeAccountsProvider).valueOrNull ?? const <Account>[];
+    // Cash and credit are drawn by two different widgets because they are two
+    // different kinds of fact. Before this split a card was simply another page
+    // in the pager, so a card owing E£2,000 showed a headline balance of
+    // −E£2,000 in the slot that means "money you can spend".
+    final cashAccounts = [
+      for (final account in accounts)
+        if (!account.accountClass.isLiability) account,
+    ];
+    // Filtered to EGP as well as to liabilities, so the rows below the totals
+    // are exactly the cards the totals were summed over. `deriveNetPosition`
+    // skips foreign currency rather than converting it - there is no exchange
+    // rate in this app - and listing a USD card under an EGP debt total would
+    // silently invite the user to add the two up. Such a card is still on the
+    // Accounts screen, where it is reported in its own currency.
+    final creditCards = [
+      for (final account in accounts)
+        if (account.accountClass.isLiability && account.currency == Currency.egp)
+          account,
+    ];
+    // Null means "not known", never zero: no EGP account on file, or a frame
+    // where none has been read yet. Both leave the whole panel off rather than
+    // flashing E£0.00 at somebody who has not told us anything - the same
+    // idiom, and the same reason, as [unallocated] above.
+    final netPosition = ref.watch(netPositionProvider);
     final needsReviewAsync = ref.watch(needsReviewCountProvider);
     // `valueOrNull` rather than `when`: the only frame where preferences are
     // genuinely absent is a cold read with no startup preload, and a nameless
@@ -70,13 +97,43 @@ class HomeScreen extends ConsumerWidget {
               child: Padding(
                 padding: const EdgeInsets.all(Spacing.screenPadding),
                 child: _AvailableBalance(
-                  accounts: accounts,
+                  accounts: cashAccounts,
                   envelopeAvailable: totalAvailable,
                   spentThisMonth: totalSpent,
                   unallocated: unallocated,
                 ),
               ),
             ),
+
+            // What is owed on cards, and what the debt does to the net -
+            // directly under the cash card, because the two halves are one
+            // picture and a banner between them would break it in half.
+            //
+            // Two conditions, and today the second implies the first: an EGP
+            // card in [creditCards] is an EGP account, which is exactly what
+            // stops `deriveNetPosition` answering null. The null check is kept
+            // anyway because it is the one that is true for the right reason.
+            // Widen [creditCards] - to foreign cards, or to some later
+            // liability that is not an account - and the implication goes,
+            // leaving a panel of zeros claiming a net position nobody has
+            // stated. `home_credit_test.dart` pins that pairing.
+            if (netPosition != null && creditCards.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Spacing.screenPadding,
+                    0,
+                    Spacing.screenPadding,
+                    Spacing.lg,
+                  ),
+                  child: _CreditPosition(
+                    cards: creditCards,
+                    position: netPosition,
+                  ),
+                ),
+              )
+            else
+              const SliverToBoxAdapter(child: SizedBox.shrink()),
 
             // Needs review banner
             needsReviewAsync.when(
@@ -520,6 +577,333 @@ class _CardFigure extends StatelessWidget {
 /// Key of the "left to budget" figure on the balance card, so a test can assert
 /// the figure without depending on the wording around it.
 const Key homeUnallocatedKey = ValueKey<String>('home-unallocated');
+
+/// The credit panel: what is owed across the cards, what could still be
+/// borrowed, the cards themselves, and the net of cash against debt.
+///
+/// ## Why headroom is drawn here and nowhere else
+///
+/// Available credit is the bank's money, offered - not the user's, held. It
+/// gets its own labelled figure and appears in no total that a user could read
+/// as their own: not in the balance card above, not in "left to budget", and
+/// not in [NetPosition.netPosition], which is `cash − debt` and stops there.
+/// See `deriveNetPosition` for the walk-through of what happens when headroom
+/// is treated as cash - the short version is that borrowing then reads as
+/// losing money, and the debt gets counted twice.
+///
+/// ## What is drawn depends on what is known, in three separate places
+///
+/// The panel itself is absent unless `netPositionProvider` answered non-null
+/// *and* there is at least one card - two conditions, because
+/// `Account.availableCredit` returning null cannot tell "not a card" from "a
+/// card with no limit on record", and the caller has to consult
+/// `accountClass` to tell them apart.
+///
+/// Within the panel, the headroom total is absent when no card's limit is
+/// known, and a card's own headroom row is absent when that card's limit is
+/// not. Nothing stands in for either: zero would report a maxed-out card the
+/// user must not pay down, and a dash is a figure-shaped hole that still reads
+/// as an answer. A card with no limit is the common case today - every card
+/// migrated from before v8 has none, and `AccountActions.create` passes none -
+/// so this is the ordinary path and not the edge.
+///
+/// ## The headroom total is partial, and says so when it is
+///
+/// `NetPosition.totalAvailableCredit` sums only the cards whose limit is on
+/// record. With some limits known and some not, the figure is true of a subset
+/// and would read as true of all of them, so [homeCreditPartialLimitKey]
+/// qualifies it. Suppressing the total entirely was the alternative and is
+/// worse: it hides a real figure because a different card is undocumented.
+class _CreditPosition extends StatelessWidget {
+  const _CreditPosition({required this.cards, required this.position});
+
+  /// The EGP liability accounts the totals in [position] were summed over.
+  final List<Account> cards;
+
+  /// Never null here: the screen leaves the whole panel off instead. See the
+  /// class note.
+  final NetPosition position;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bool anyLimitKnown = cards.any((card) => card.creditLimit != null);
+    final bool everyLimitKnown = cards.every((card) => card.creditLimit != null);
+
+    return Container(
+      key: homeCreditCardsKey,
+      padding: const EdgeInsets.all(Spacing.lg),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.credit_card,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: Spacing.sm),
+              Text('Credit cards', style: theme.textTheme.titleSmall),
+            ],
+          ),
+          const SizedBox(height: Spacing.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _CreditFigure(
+                  key: homeCreditOwedKey,
+                  label: 'Owed',
+                  amount: position.totalCreditDebt,
+                ),
+              ),
+              if (anyLimitKnown)
+                Expanded(
+                  child: _headroom(
+                    context,
+                    amount: position.totalAvailableCredit,
+                    availableKey: homeCreditAvailableKey,
+                    overLimitKey: homeCreditOverLimitKey,
+                    availableLabel: 'Available credit',
+                  ),
+                ),
+            ],
+          ),
+          if (anyLimitKnown && !everyLimitKnown) ...[
+            const SizedBox(height: Spacing.sm),
+            Text(
+              key: homeCreditPartialLimitKey,
+              'Available credit counts only the cards with a limit on record.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          for (final card in cards) ...[
+            const Divider(height: Spacing.xxl),
+            _CreditCardRow(account: card),
+          ],
+          const Divider(height: Spacing.xxl),
+          _CreditFigure(
+            key: homeNetPositionKey,
+            label: 'Net position',
+            // `cash − debt`, worked out once in `NetPosition` so this screen
+            // cannot invent a second definition of the subtraction. Negative
+            // when the cards owe more than the accounts hold, and deliberately
+            // not floored: being 20,000 underwater is the state a user most
+            // needs shown.
+            amount: position.netPosition,
+            caption: 'Cash minus what you owe',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The headroom figure, or the over-limit one when the card has been spent past
+/// its limit.
+///
+/// ## Why over-limit is a different figure and not a negative one
+///
+/// `Account.availableCredit` is `limit − owed` and goes negative past the
+/// limit, but "available: −E£10,000" asks the user to read a quantity of
+/// borrowing that cannot be borrowed. The slot means *what you can still
+/// spend*, and the answer there is nothing; how far past the limit they are is
+/// a different fact, and the one that costs them a fee.
+///
+/// So the sign is not rendered - it is used to choose which of two labelled
+/// figures appears, and the amount is then shown unsigned under the label that
+/// makes it true. Clamping to a plain "available E£0.00" was the other option
+/// and hides the overage entirely, which is the one thing here the user has to
+/// act on.
+Widget _headroom(
+  BuildContext context, {
+  required Money amount,
+  required Key availableKey,
+  required Key overLimitKey,
+  required String availableLabel,
+}) {
+  if (amount.isNegative) {
+    return _CreditFigure(
+      key: overLimitKey,
+      label: 'Over limit by',
+      amount: amount.abs,
+      color: AppColors.error,
+    );
+  }
+  return _CreditFigure(key: availableKey, label: availableLabel, amount: amount);
+}
+
+/// One card: what it owes, its limit, and what is left on it.
+///
+/// The limit and the headroom drop out together when no limit is on record,
+/// because they are the same missing fact stated twice. The debt does not: it
+/// is derived from the balance, is known regardless, and is the figure the user
+/// opened the app for.
+class _CreditCardRow extends StatelessWidget {
+  const _CreditCardRow({required this.account});
+
+  final Account account;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // Both non-null for a liability, which the caller has already filtered to.
+    final Money owed = account.outstandingBalance!;
+    final Money? limit = account.creditLimit;
+    final Money? available = account.availableCredit;
+
+    return Column(
+      key: homeCreditCardKey(account.id),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          account.displayName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium,
+        ),
+        const SizedBox(height: Spacing.sm),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              // Zero here is a real figure and not a stand-in: an overpaid card
+              // owes nothing, and `Account.outstandingBalance` clamps rather
+              // than letting the overpayment cancel another card's debt.
+              child: _CreditFigure(label: 'Owed', amount: owed, small: true),
+            ),
+            if (limit != null)
+              Expanded(
+                child: _CreditFigure(label: 'Limit', amount: limit, small: true),
+              ),
+            if (available != null)
+              Expanded(
+                child: _headroom(
+                  context,
+                  amount: available,
+                  availableKey: homeCreditCardAvailableKey(account.id),
+                  overLimitKey: homeCreditCardOverLimitKey(account.id),
+                  availableLabel: 'Available',
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// A labelled figure in the credit panel.
+///
+/// Separate from [_CardFigure], which draws white-on-gradient for the balance
+/// card. Colours are the only difference and merging the two would mean a
+/// widget that takes its whole palette as arguments.
+class _CreditFigure extends StatelessWidget {
+  const _CreditFigure({
+    super.key,
+    required this.label,
+    required this.amount,
+    this.caption,
+    this.color,
+    this.small = false,
+  });
+
+  final String label;
+  final Money amount;
+
+  /// A second line under the figure, saying what it is made of. Present on the
+  /// net position, where "cash minus what you owe" is the difference between a
+  /// figure the user can act on and one they would otherwise guess at.
+  final String? caption;
+
+  final Color? color;
+
+  /// Card rows sit three-across under the totals, so their figures are a step
+  /// down in size.
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: Spacing.xs),
+        MoneyText(
+          money: amount,
+          style: (small
+                  ? MoneyTypography.inline
+                  : MoneyTypography.displaySmall)
+              .copyWith(color: color ?? theme.colorScheme.onSurface),
+        ),
+        if (caption != null) ...[
+          const SizedBox(height: Spacing.xs),
+          Text(
+            caption!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Key of the credit panel. Absent when there is no card, and absent when
+/// `netPositionProvider` answers null - the two states a test has to be able to
+/// tell apart from the states where it is present.
+const Key homeCreditCardsKey = ValueKey<String>('home-credit');
+
+/// Key of the total owed across cards.
+const Key homeCreditOwedKey = ValueKey<String>('home-credit-owed');
+
+/// Key of the total headroom. Absent when no card's limit is on record, which
+/// is what makes "a null limit is not zero" assertable.
+const Key homeCreditAvailableKey = ValueKey<String>('home-credit-available');
+
+/// Key of the total over-limit figure, which replaces
+/// [homeCreditAvailableKey] when the cards are collectively past their limits.
+const Key homeCreditOverLimitKey = ValueKey<String>('home-credit-over-limit');
+
+/// Key of the note qualifying a headroom total that covers only some cards.
+const Key homeCreditPartialLimitKey =
+    ValueKey<String>('home-credit-partial-limit');
+
+/// Key of the net position, so a test can pin `cash − debt` without reading it
+/// off a figure that shares its wording.
+const Key homeNetPositionKey = ValueKey<String>('home-net-position');
+
+/// Key of one card's row.
+Key homeCreditCardKey(AccountId id) => ValueKey<String>('home-card-${id.value}');
+
+/// Key of one card's headroom figure. Absent exactly when that card's limit is
+/// not on record, so a test can name the card it means rather than counting
+/// figures on the screen.
+Key homeCreditCardAvailableKey(AccountId id) =>
+    ValueKey<String>('home-card-available-${id.value}');
+
+/// Key of one card's over-limit figure, which replaces
+/// [homeCreditCardAvailableKey] when that card is past its limit.
+Key homeCreditCardOverLimitKey(AccountId id) =>
+    ValueKey<String>('home-card-over-limit-${id.value}');
 
 class _NeedsReviewBanner extends StatelessWidget {
   final int count;
