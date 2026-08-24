@@ -48,6 +48,10 @@ class _FakeAccountRepository implements AccountRepository {
   /// Accounts handed to [update], in order.
   final List<Account> updated = <Account>[];
 
+  /// Ids handed to [delete], in order. Recorded rather than ignored so
+  /// "deleting a card did not delete an account" is assertable at all.
+  final List<AccountId> deleted = <AccountId>[];
+
   @override
   Future<List<Account>> getAll() async => List<Account>.of(accounts);
 
@@ -84,7 +88,13 @@ class _FakeAccountRepository implements AccountRepository {
   }
 
   @override
-  Future<void> delete(AccountId id) async {}
+  Future<void> delete(AccountId id) async {
+    deleted.add(id);
+    accounts = [
+      for (final account in accounts)
+        if (account.id != id) account,
+    ];
+  }
 
   @override
   Future<void> updateBalance(AccountId id, Money newBalance) async {}
@@ -107,6 +117,12 @@ class _FakeAccountRepository implements AccountRepository {
 /// app deliberately does not have.
 class _FakeCardRepository implements CardRepository {
   final List<domain.Card> cards = <domain.Card>[];
+
+  /// Cards handed to [update], in order, and ids handed to [delete]. Both are
+  /// recorded because "which row did the sheet write to" is the question two
+  /// of the tests below exist to ask.
+  final List<domain.Card> updated = <domain.Card>[];
+  final List<CardId> deleted = <CardId>[];
 
   @override
   Future<List<domain.Card>> getAll() async => List<domain.Card>.of(cards);
@@ -134,10 +150,19 @@ class _FakeCardRepository implements CardRepository {
   }
 
   @override
-  Future<domain.Card> update(domain.Card card) async => card;
+  Future<domain.Card> update(domain.Card card) async {
+    updated.add(card);
+    cards
+      ..removeWhere((existing) => existing.id == card.id)
+      ..add(card);
+    return card;
+  }
 
   @override
-  Future<void> delete(CardId id) async {}
+  Future<void> delete(CardId id) async {
+    deleted.add(id);
+    cards.removeWhere((card) => card.id == id);
+  }
 }
 
 final _then = DateTime(2026, 1, 5, 9, 30);
@@ -167,13 +192,30 @@ Account _account({
   );
 }
 
+domain.Card _card({
+  required String id,
+  String accountId = 'acc-1',
+  String nickname = 'Travel Visa',
+  String? last4,
+  CardKind kind = CardKind.debit,
+}) {
+  return domain.Card(
+    id: CardId(id),
+    accountId: AccountId(accountId),
+    nickname: nickname,
+    last4: last4,
+    kind: kind,
+    createdAt: _then,
+  );
+}
+
 void main() {
   late _FakeAccountRepository accountRepository;
   late _FakeCardRepository cardRepository;
 
-  Widget subject(List<Account> accounts) {
+  Widget subject(List<Account> accounts, List<domain.Card> cards) {
     accountRepository = _FakeAccountRepository(accounts);
-    cardRepository = _FakeCardRepository();
+    cardRepository = _FakeCardRepository()..cards.addAll(cards);
     return ProviderScope(
       overrides: [
         accountRepositoryProvider.overrideWithValue(accountRepository),
@@ -186,10 +228,20 @@ void main() {
   /// A tall surface, so nothing under test is merely scrolled out of reach.
   /// The sheet scrolls in real use; a `findsNothing` that only meant "below the
   /// fold" would be the easiest false pass in this file.
-  Future<void> pumpScreen(WidgetTester tester, List<Account> accounts) async {
+  Future<void> pumpScreen(
+    WidgetTester tester,
+    List<Account> accounts, {
+    List<domain.Card> cards = const <domain.Card>[],
+  }) async {
     await tester.binding.setSurfaceSize(const Size(1000, 2600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(subject(accounts));
+    await tester.pumpWidget(subject(accounts, cards));
+    await tester.pumpAndSettle();
+  }
+
+  /// Opens the sheet for one specific card, by id rather than by position.
+  Future<void> openCard(WidgetTester tester, domain.Card card) async {
+    await tester.tap(find.byKey(AccountsScreen.cardKey(card.id)));
     await tester.pumpAndSettle();
   }
 
@@ -509,6 +561,273 @@ void main() {
         throwsArgumentError,
       );
       expect(repository.updated, isEmpty);
+    });
+  });
+
+  group('a card can be corrected after it is recorded (F7)', () {
+    testWidgets('tapping a card opens the card, not the account it hangs under',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+
+      // The row's own tap still belongs to the account. If the card had no tap
+      // target of its own, a mistyped suffix would only be reachable through
+      // the database - which is the whole gap this sheet closes.
+      expect(find.text('Edit card'), findsOneWidget);
+      expect(find.text('Edit account'), findsNothing);
+      expect(find.byKey(AccountsScreen.last4Key), findsOneWidget);
+    });
+
+    testWidgets('it says that changing the digits changes where messages land',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+      await openCard(tester, card);
+
+      // This is the one edit on the screen whose effect is invisible once
+      // made: a wrongly routed purchase does not look wrong, it is simply
+      // filed against another account.
+      expect(
+        find.textContaining('which account future messages land in'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the correction is written to the card that was opened',
+        (tester) async {
+      final first = _card(id: 'card-1', nickname: 'Everyday', last4: '1111');
+      final second = _card(id: 'card-2', nickname: 'Travel Visa', last4: '2222');
+      await pumpScreen(tester, [_account()], cards: [first, second]);
+
+      await openCard(tester, second);
+      await tester.enterText(find.byKey(AccountsScreen.last4Key), '9999');
+      await save(tester);
+
+      // A sheet that wrote to "the card" rather than *this* card would pass
+      // every single-card test in this file and silently re-point the wrong
+      // four digits the moment a user held two.
+      final written = cardRepository.updated.single;
+      expect(written.id, const CardId('card-2'));
+      expect(written.last4, '9999');
+      expect(written.nickname, 'Travel Visa');
+      // And the untouched card is exactly as it was.
+      expect(
+        cardRepository.cards.firstWhere((c) => c.id == const CardId('card-1')),
+        first,
+      );
+    });
+
+    testWidgets('the nickname can be corrected too', (tester) async {
+      final card = _card(id: 'card-1', nickname: 'Trvael Visa', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.enterText(find.byKey(AccountsScreen.nameKey), 'Travel Visa');
+      await save(tester);
+
+      expect(cardRepository.updated.single.nickname, 'Travel Visa');
+      expect(cardRepository.updated.single.last4, '1234');
+    });
+
+    testWidgets('clearing the digits removes them rather than keeping them',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.enterText(find.byKey(AccountsScreen.last4Key), '');
+      await save(tester);
+
+      // `Card.copyWith` reads a null `last4` as "leave it alone", which is the
+      // right default for a partial update and the wrong one here: a blank
+      // field is the user saying they do not know the digits. Through
+      // `copyWith` a wrong suffix could be corrected but never removed, and it
+      // would keep routing messages in the meantime.
+      expect(cardRepository.updated.single.last4, isNull);
+    });
+
+    testWidgets('a card can be moved to the account it now spends from',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(
+        tester,
+        [_account(), _account(id: 'acc-2', name: 'QNB')],
+        cards: [card],
+      );
+
+      await openCard(tester, card);
+      await chooseFromDropdown(tester, AccountsScreen.cardAccountKey, 'QNB');
+      await save(tester);
+
+      // A bank reissuing a card against another account is ordinary, and
+      // nothing derived needs correcting afterwards because a card holds no
+      // balance.
+      expect(cardRepository.updated.single.accountId, const AccountId('acc-2'));
+      expect(accountRepository.updated, isEmpty);
+    });
+
+    testWidgets('an empty nickname is refused rather than stored',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.enterText(find.byKey(AccountsScreen.nameKey), '   ');
+      await save(tester);
+
+      // The second reason cards exist is to name an account on screen; a
+      // nameless one would serve only the first.
+      expect(cardRepository.updated, isEmpty);
+      expect(find.text('Enter a name'), findsOneWidget);
+    });
+  });
+
+  group('deleting a card loses the mapping and nothing else (F7)', () {
+    test('the warning says what stops working, and does not over-warn', () {
+      final warning = cardDeleteWarningFor('1234');
+
+      expect(warning, contains('1234'));
+      expect(warning, contains('no money moves'));
+      // The part that is not obvious: the digits were doing work, and losing
+      // them sends future messages down the remaining resolution steps.
+      expect(warning, contains('set aside for you to review'));
+      // And the part that must not be borrowed from `deleteWarningFor`. A card
+      // owns no transactions and rewrites no envelope; alarming about it would
+      // teach the user to dismiss the dialog that does matter.
+      expect(warning, isNot(contains('cannot be undone')));
+      expect(warning, isNot(contains('envelope')));
+    });
+
+    test('a card recorded without digits promises nothing about digits', () {
+      final warning = cardDeleteWarningFor(null);
+
+      expect(warning, contains('no money moves'));
+      expect(warning, isNot(contains('••••')));
+      expect(cardDeleteWarningFor(''), warning);
+    });
+
+    testWidgets('the confirmation is raised before anything is removed',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.tap(find.text('Delete card'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(AccountsScreen.cardDeleteDialogKey), findsOneWidget);
+      expect(find.text('Delete Travel Visa?'), findsOneWidget);
+      expect(find.text(cardDeleteWarningFor('1234')), findsOneWidget);
+      expect(cardRepository.deleted, isEmpty);
+    });
+
+    testWidgets('cancelling removes nothing', (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.tap(find.text('Delete card'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(cardRepository.deleted, isEmpty);
+      expect(cardRepository.cards, hasLength(1));
+    });
+
+    testWidgets('confirming removes the card and leaves the account standing',
+        (tester) async {
+      final card = _card(id: 'card-1', last4: '1234');
+      await pumpScreen(tester, [_account()], cards: [card]);
+
+      await openCard(tester, card);
+      await tester.tap(find.text('Delete card'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+
+      expect(cardRepository.deleted, [const CardId('card-1')]);
+      // The account is where the money is. `cards.account_id` cascades *from*
+      // the account, never towards it, and a delete that took the account with
+      // the card would take every transaction on it too.
+      expect(accountRepository.deleted, isEmpty);
+      expect(find.text('CIB Current'), findsOneWidget);
+      expect(find.textContaining('Travel Visa'), findsNothing);
+    });
+
+    testWidgets('a suffix shared with another card is still deletable',
+        (tester) async {
+      final mine = _card(id: 'card-1', nickname: 'Everyday', last4: '1234');
+      final other = _card(
+        id: 'card-2',
+        accountId: 'acc-2',
+        nickname: 'Travel Visa',
+        last4: '1234',
+      );
+      await pumpScreen(
+        tester,
+        [_account(), _account(id: 'acc-2', name: 'QNB')],
+        cards: [mine, other],
+      );
+
+      await openCard(tester, mine);
+      await tester.tap(find.text('Delete card'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+
+      // Two cards ending 1234 is an ordinary thing to hold - `cards.last4`
+      // carries no uniqueness constraint and must not. A delete that treated
+      // the sibling as a conflict would refuse a state the rest of the app is
+      // written to handle, and would leave the wrong mapping in place.
+      expect(cardRepository.deleted, [const CardId('card-1')]);
+      expect(cardRepository.cards.single.id, const CardId('card-2'));
+    });
+  });
+
+  group('a credit card is owed as of a day the user chooses (F6)', () {
+    testWidgets('the form offers the day, as the bank form does',
+        (tester) async {
+      await pumpScreen(tester, []);
+      await openAddSheet(tester, AccountsScreen.kindCreditKey);
+
+      expect(find.byKey(AccountsScreen.openingDateKey), findsOneWidget);
+      expect(find.text('Owed as of'), findsOneWidget);
+    });
+
+    testWidgets('a figure read on an earlier day keeps that day, at midnight',
+        (tester) async {
+      await pumpScreen(tester, []);
+      await openAddSheet(tester, AccountsScreen.kindCreditKey);
+
+      await tester.enterText(find.byKey(AccountsScreen.nameKey), 'CIB Titanium');
+      await tester.enterText(find.byKey(AccountsScreen.amountOwedKey), '25000');
+
+      // Last month, so the day exists in every month and is safely before
+      // today's `lastDate`.
+      await tester.tap(find.byKey(AccountsScreen.openingDateKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Previous month'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('15'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      await save(tester);
+
+      final now = DateTime.now();
+      final lastMonth = DateTime(now.year, now.month - 1, 15);
+      final dated = accountRepository.created.single.openingBalanceDate;
+      // Midnight, and deliberately so: the user is stating what was owed at
+      // the start of that day, and `deriveAccountBalance` applies a
+      // transaction dated exactly on the opening date rather than dropping it.
+      // Borrowing today's clock time would swallow that morning's purchases.
+      expect(dated, lastMonth);
+      expect(accountRepository.created.single.openingBalance,
+          Money.egp(-2500000));
     });
   });
 

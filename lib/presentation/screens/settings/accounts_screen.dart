@@ -26,6 +26,15 @@ class AccountsScreen extends ConsumerWidget {
   /// says about the transactions that are about to go with the account.
   static const Key deleteDialogKey = ValueKey<String>('account-delete-confirm');
 
+  /// Key of the confirmation raised before a card is removed. Distinct from
+  /// [deleteDialogKey] because the two lose entirely different things: an
+  /// account takes its transactions with it, a card takes only four digits.
+  static const Key cardDeleteDialogKey = ValueKey<String>('card-delete-confirm');
+
+  /// Key of the tappable card entry under an account, so a test can open one
+  /// card rather than whichever happens to be first.
+  static Key cardKey(CardId id) => ValueKey<String>('card-${id.value}');
+
   /// The three things the add sheet can record. A debit card is not an
   /// account - see [domain.Card] - so it is a genuinely different form and not
   /// a different value in the type dropdown.
@@ -115,11 +124,33 @@ class AccountsScreen extends ConsumerWidget {
                         if (isDefault) 'Default',
                       ].join(' · '),
                     ),
+                    // Each card is its own tap target rather than one
+                    // joined line. Four wrong digits route an imported message
+                    // to the wrong account silently, so correcting them has to
+                    // be reachable from where they are shown - and it cannot
+                    // be the row's own tap, which belongs to the account.
                     if (accountCards.isNotEmpty)
-                      Text(
-                        accountCards
-                            .map((card) => card.displayName)
-                            .join(' · '),
+                      Wrap(
+                        spacing: Spacing.md,
+                        children: [
+                          for (final card in accountCards)
+                            InkWell(
+                              key: AccountsScreen.cardKey(card.id),
+                              onTap: () => _openCardForm(context, card),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: Spacing.xs,
+                                ),
+                                child: Text(
+                                  card.displayName,
+                                  style: TextStyle(
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                   ],
                 ),
@@ -165,6 +196,19 @@ class AccountsScreen extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       builder: (_) => _AccountForm(account: account),
+    );
+  }
+
+  /// Opens the sheet that corrects or removes one card.
+  ///
+  /// A separate sheet from [_openForm] rather than a section inside it,
+  /// because a card is not an account: it has no balance, no class and no
+  /// currency, and the two fields it does have belong to a different row.
+  Future<void> _openCardForm(BuildContext context, domain.Card card) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _CardForm(card: card),
     );
   }
 }
@@ -407,7 +451,11 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
         validator: _requiredAmount,
       ),
       const SizedBox(height: Spacing.md),
-      _openingDateField(),
+      _openingDateField(
+        label: 'Balance as of',
+        helper: 'Anything imported from before this is already inside the '
+            'balance above, so it is not counted again.',
+      ),
     ];
   }
 
@@ -434,6 +482,17 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
         label: 'Owed today',
         helper: 'What you currently owe on the card. Enter 0 if it is clear.',
         validator: _requiredAmount,
+      ),
+      const SizedBox(height: Spacing.md),
+      // The same control the bank form has, for the same reason. A user
+      // entering a card whose statement they read yesterday was previously
+      // forced to date that figure now, which puts yesterday's purchases
+      // *after* an opening balance that already contains them.
+      _openingDateField(
+        label: 'Owed as of',
+        helper: 'The day you read this figure. Anything imported from before '
+            'it is already inside the amount above, so it is not counted '
+            'again.',
       ),
       const SizedBox(height: Spacing.md),
       _digitsField(),
@@ -582,27 +641,7 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     );
   }
 
-  Widget _digitsField() {
-    return TextFormField(
-      key: AccountsScreen.last4Key,
-      controller: _digitsController,
-      keyboardType: TextInputType.number,
-      maxLength: 4,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: const InputDecoration(
-        labelText: 'Last 4 card digits (optional)',
-        border: OutlineInputBorder(),
-        counterText: '',
-        // Says what four digits are worth without promising they identify one
-        // card. They do not: two cards can end the same way, and a message
-        // matching both is flagged rather than guessed - see `CardRepository`.
-        helperText: 'Used to match imported bank messages. Two cards can end '
-            'in the same four digits; a message matching both is set aside '
-            'for you rather than guessed at.',
-        helperMaxLines: 3,
-      ),
-    );
-  }
+  Widget _digitsField() => _digitsFormField(_digitsController);
 
   Widget _currencyField() {
     return DropdownButtonFormField<Currency>(
@@ -653,18 +692,22 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
     );
   }
 
-  Widget _openingDateField() {
+  /// The day the figure above it was read.
+  ///
+  /// Labelled by the caller because the figure differs - a bank account holds
+  /// a balance, a credit card owes one - while the rule behind the day does
+  /// not: both go through [openingBalanceInstant].
+  Widget _openingDateField({required String label, required String helper}) {
     final localizations = MaterialLocalizations.of(context);
 
     return InkWell(
       key: AccountsScreen.openingDateKey,
       onTap: _pickOpeningDay,
       child: InputDecorator(
-        decoration: const InputDecoration(
-          labelText: 'Balance as of',
-          border: OutlineInputBorder(),
-          helperText: 'Anything imported from before this is already inside '
-              'the balance above, so it is not counted again.',
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          helperText: helper,
           helperMaxLines: 3,
         ),
         child: Text(localizations.formatMediumDate(_openingDay)),
@@ -804,10 +847,13 @@ class _AccountFormState extends ConsumerState<_AccountForm> {
           // read as a pool of money and be added to the cash the user budgets
           // from, which is the exact bug the class was added to fix.
           openingBalance: owed?.negated,
-          // No date picker on this form, and it needs none: the figure is what
-          // the card owes as it is typed, so the instant is the submission
-          // itself.
-          openingBalanceDate: DateTime.now(),
+          // The same helper the bank form uses, and deliberately not a second
+          // copy of the rule: today keeps the submission instant so this
+          // morning's imports are not applied on top of a figure that already
+          // contains them, while an earlier day keeps its midnight so that
+          // day's are not swallowed.
+          openingBalanceDate:
+              openingBalanceInstant(_openingDay, DateTime.now()),
         );
   }
 
@@ -1004,6 +1050,296 @@ DateTime openingBalanceInstant(DateTime day, DateTime now) {
   final isToday =
       day.year == now.year && day.month == now.month && day.day == now.day;
   return isToday ? now : DateTime(day.year, day.month, day.day);
+}
+
+/// The "last 4 card digits" field, shared by every form on this screen.
+///
+/// One widget rather than one per form because the helper text is the shared
+/// part: it is the only place the app tells the user that four digits do not
+/// identify one card, and two copies of that sentence would be free to drift
+/// apart while both stayed true-looking.
+Widget _digitsFormField(TextEditingController controller) {
+  return TextFormField(
+    key: AccountsScreen.last4Key,
+    controller: controller,
+    keyboardType: TextInputType.number,
+    maxLength: 4,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+    decoration: const InputDecoration(
+      labelText: 'Last 4 card digits (optional)',
+      border: OutlineInputBorder(),
+      counterText: '',
+      // Says what four digits are worth without promising they identify one
+      // card. They do not: two cards can end the same way, and a message
+      // matching both is flagged rather than guessed - see `CardRepository`.
+      helperText: 'Used to match imported bank messages. Two cards can end '
+          'in the same four digits; a message matching both is set aside '
+          'for you rather than guessed at.',
+      helperMaxLines: 3,
+    ),
+  );
+}
+
+/// Corrects or removes one card.
+///
+/// Editing exists because a mistyped `last4` is not cosmetic. The digits are
+/// what `MessageIngestionService._resolveAccount` matches on, so four wrong
+/// ones route an imported purchase to the wrong account without ever looking
+/// wrong on screen - and until this sheet existed, fixing them meant opening
+/// the database.
+class _CardForm extends ConsumerStatefulWidget {
+  final domain.Card card;
+
+  const _CardForm({required this.card});
+
+  @override
+  ConsumerState<_CardForm> createState() => _CardFormState();
+}
+
+class _CardFormState extends ConsumerState<_CardForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nicknameController;
+  late final TextEditingController _digitsController;
+  late AccountId _accountId;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nicknameController = TextEditingController(text: widget.card.nickname);
+    _digitsController = TextEditingController(text: widget.card.last4 ?? '');
+    _accountId = widget.card.accountId;
+  }
+
+  @override
+  void dispose() {
+    _nicknameController.dispose();
+    _digitsController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accounts =
+        ref.watch(accountsProvider).valueOrNull ?? const <Account>[];
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: Spacing.screenPadding,
+        right: Spacing.screenPadding,
+        top: Spacing.lg,
+        bottom: MediaQuery.of(context).viewInsets.bottom + Spacing.lg,
+      ),
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Edit card', style: theme.textTheme.titleLarge),
+              const SizedBox(height: Spacing.lg),
+
+              // Offered because a card genuinely moves - a bank reissues one
+              // against a different account - and nothing derived has to be
+              // corrected afterwards, since a card holds no balance.
+              DropdownButtonFormField<AccountId>(
+                key: AccountsScreen.cardAccountKey,
+                initialValue: _selectedAccount(accounts),
+                decoration: const InputDecoration(
+                  labelText: 'Spends from',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final account in accounts)
+                    DropdownMenuItem(
+                      value: account.id,
+                      child: Text(account.displayName),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _accountId = value);
+                },
+              ),
+              const SizedBox(height: Spacing.md),
+
+              TextFormField(
+                key: AccountsScreen.nameKey,
+                controller: _nicknameController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Nickname',
+                  hintText: 'Travel Visa',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) => (value == null || value.trim().isEmpty)
+                    ? 'Enter a name'
+                    : null,
+              ),
+              const SizedBox(height: Spacing.md),
+
+              _digitsFormField(_digitsController),
+              const SizedBox(height: Spacing.md),
+
+              // Said plainly, because this is the one edit on this screen whose
+              // effect is invisible once it is made: nothing about a wrongly
+              // routed transaction looks wrong, it is simply filed against
+              // another account.
+              _explanation(
+                theme,
+                'These digits are how an imported message finds this card. '
+                'Changing them changes which account future messages land in. '
+                'Anything already imported stays where it was filed.',
+              ),
+
+              const SizedBox(height: Spacing.lg),
+              FilledButton(
+                key: AccountsScreen.saveKey,
+                onPressed: _saving ? null : _save,
+                child: const Text('Save'),
+              ),
+
+              const SizedBox(height: Spacing.sm),
+              TextButton.icon(
+                onPressed: _saving ? null : _delete,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Delete card'),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.error,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _explanation(ThemeData theme, String text) {
+    return Text(
+      text,
+      style: theme.textTheme.bodySmall
+          ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    );
+  }
+
+  /// The chosen account if it is still on the list, else null.
+  ///
+  /// Null rather than "the first one", unlike the add form: falling back there
+  /// picks a default for a card that has none yet, whereas falling back here
+  /// would quietly re-point an existing card at an unrelated account.
+  AccountId? _selectedAccount(List<Account> accounts) {
+    for (final account in accounts) {
+      if (account.id == _accountId) return _accountId;
+    }
+    return null;
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _saving = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    try {
+      // `widget.card` and not "the card at this index": the sheet was opened
+      // for one card and must write to that one, however many share a nickname
+      // or a suffix.
+      await ref.read(cardActionsProvider).update(
+            widget.card,
+            accountId: _accountId,
+            nickname: _nicknameController.text,
+            last4: _digitsController.text,
+          );
+      navigator.pop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save card: $error')),
+      );
+    }
+  }
+
+  /// Confirms, then removes the card.
+  ///
+  /// No count is taken first, unlike deleting an account: there is nothing to
+  /// count. Transactions reference accounts and never cards, so the question
+  /// this dialog asks has a fixed answer and does not need the store to
+  /// produce it.
+  Future<void> _delete() async {
+    final card = widget.card;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: AccountsScreen.cardDeleteDialogKey,
+        title: Text('Delete ${card.nickname}?'),
+        content: Text(cardDeleteWarningFor(card.last4)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _saving = true);
+    // Re-read across the await above: the old context may not have outlived
+    // the dialog.
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    try {
+      await ref.read(cardActionsProvider).delete(card.id);
+      navigator.pop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not delete card: $error')),
+      );
+    }
+  }
+}
+
+/// What deleting a card ending in [last4] will and will not do.
+///
+/// Deliberately quieter than [deleteWarningFor]. An account takes its
+/// transactions with it and rewrites the envelopes they were budgeted to; a
+/// card holds no balance and owns no transactions, so nothing here is
+/// irreversible in the way that is, and borrowing that warning's alarm would
+/// teach the user to dismiss both.
+///
+/// What it does say is the part that is not obvious: the digits were doing
+/// work. Losing them does not lose a message, it loses the shortcut that
+/// filed one - the remaining steps of `MessageIngestionService._resolveAccount`
+/// still run, and anything they cannot answer is set aside for review rather
+/// than guessed at.
+///
+/// A top-level function for the reason [deleteWarningFor] is one: the wording
+/// is the point, and it should be assertable without pumping a sheet.
+@visibleForTesting
+String cardDeleteWarningFor(String? last4) {
+  const nothingElse = 'The card is removed. It holds no balance and no '
+      'transactions are recorded against it, so no money moves and no figure '
+      'changes.';
+
+  if (last4 == null || last4.isEmpty) return nothingElse;
+
+  return '$nothingElse What goes with it is the link from •••• $last4 to this '
+      'account: an imported message matching those digits will fall through to '
+      'the other ways of identifying an account, and one that none of them '
+      'answers is set aside for you to review.';
 }
 
 class _EmptyState extends StatelessWidget {

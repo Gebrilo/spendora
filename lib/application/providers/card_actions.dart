@@ -57,6 +57,65 @@ class CardActions {
     _ref.invalidate(cardsProvider);
     return card;
   }
+
+  /// Rewrites [card] with the values given.
+  ///
+  /// Correcting [last4] is the reason this exists. A mistyped suffix is not
+  /// cosmetic: `MessageIngestionService._resolveAccount` matches on it, so four
+  /// wrong digits route an imported message to the wrong account silently, and
+  /// until now correcting them meant opening the database.
+  ///
+  /// [accountId] is here because a card genuinely moves - a bank reissues one
+  /// against a different account - and nothing derived needs correcting
+  /// afterwards, since a card holds no balance.
+  ///
+  /// Builds the row rather than calling [Card.copyWith], and that is
+  /// deliberate: `copyWith` reads a null [last4] as "leave it alone", which is
+  /// the right default for a partial update and the wrong one here, where a
+  /// blank field is the user saying they do not know the digits. Through
+  /// `copyWith` a wrong suffix could be corrected but never removed.
+  ///
+  /// [kind] and `createdAt` are carried across untouched. Neither is on the
+  /// form: the kind is decided by whichever form recorded the card, and a
+  /// creation stamp is a fact about the past.
+  Future<Card> update(
+    Card card, {
+    required AccountId accountId,
+    required String nickname,
+    String? last4,
+  }) async {
+    final digits = last4?.trim();
+    final updated = Card(
+      id: card.id,
+      accountId: accountId,
+      nickname: nickname.trim(),
+      last4: digits == null || digits.isEmpty ? null : digits,
+      kind: card.kind,
+      createdAt: card.createdAt,
+    );
+
+    final saved = await _ref.read(cardRepositoryProvider).update(updated);
+    _ref.invalidate(cardsProvider);
+    return saved;
+  }
+
+  /// Removes the card with [id].
+  ///
+  /// Takes nothing with it. Transactions reference accounts, never cards, and
+  /// a card holds no balance, so there is no figure to recompute and no account
+  /// to touch - only `cardsProvider` goes stale. Messages that used to resolve
+  /// through these digits fall through to the remaining steps of
+  /// `MessageIngestionService._resolveAccount`, and are flagged for review if
+  /// none of them answers.
+  ///
+  /// A suffix shared with another card is not a reason to refuse: `cards.last4`
+  /// carries no uniqueness constraint and must not - see
+  /// `CardRepository.findByLast4` - so a sibling ending in the same four digits
+  /// is a legitimate row, not a conflict to resolve here.
+  Future<void> delete(CardId id) async {
+    await _ref.read(cardRepositoryProvider).delete(id);
+    _ref.invalidate(cardsProvider);
+  }
 }
 
 /// Provider for card write operations.
