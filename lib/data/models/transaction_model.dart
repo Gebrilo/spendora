@@ -24,6 +24,13 @@ class TransactionModel {
   final String? notes;
   final String? transferToAccountId;
 
+  /// The movement two rows describe between them, or null when this row is a
+  /// movement all by itself.
+  ///
+  /// Nullable and staying nullable: nearly every row belongs to no group, and
+  /// every row written before v8 has no such column at all.
+  final String? transferGroupId;
+
   /// The balance the bank stated, in minor units, or null when it stated none.
   ///
   /// Nullable all the way down: a credit-card charge reports an available
@@ -50,6 +57,7 @@ class TransactionModel {
     required this.status,
     this.notes,
     this.transferToAccountId,
+    this.transferGroupId,
     this.reportedBalanceMinor,
     required this.createdAt,
     required this.updatedAt,
@@ -72,6 +80,10 @@ class TransactionModel {
       status: map['status'] as String,
       notes: map['notes'] as String?,
       transferToAccountId: map['transfer_to_account_id'] as String?,
+      // `as String?` for the reason below: the column arrived in v8, so it is
+      // absent from the map for any row read out of a database opened before
+      // the upgrade ran, and absent reads as null rather than as an error.
+      transferGroupId: map['transfer_group_id'] as String?,
       // `as int?` rather than a cast through num: the column is INTEGER and
       // absent on any row written before v4, so null is a real value here.
       reportedBalanceMinor: map['reported_balance_minor'] as int?,
@@ -97,6 +109,7 @@ class TransactionModel {
       status: entity.status.name,
       notes: entity.notes,
       transferToAccountId: entity.transferToAccountId?.value,
+      transferGroupId: entity.transferGroupId,
       reportedBalanceMinor: entity.reportedBalance?.minorUnits,
       createdAt: entity.createdAt.toIso8601String(),
       updatedAt: entity.updatedAt.toIso8601String(),
@@ -120,6 +133,10 @@ class TransactionModel {
       'status': status,
       'notes': notes,
       'transfer_to_account_id': transferToAccountId,
+      // Written even when null. `toMap` feeds an INSERT, and a column left out
+      // of one keeps whatever the row already held, so omitting it would make
+      // ungrouping a row impossible.
+      'transfer_group_id': transferGroupId,
       'reported_balance_minor': reportedBalanceMinor,
       'created_at': createdAt,
       'updated_at': updatedAt,
@@ -154,6 +171,8 @@ class TransactionModel {
       transferToAccountId: transferToAccountId != null
           ? AccountId(transferToAccountId!)
           : null,
+      // No wrapping: a group is not an entity and has no id type of its own.
+      transferGroupId: transferGroupId,
       // The row's own currency, not a default: the balance the bank reported
       // is denominated in whatever the transaction was.
       reportedBalance: reportedBalanceMinor == null

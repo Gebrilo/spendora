@@ -49,6 +49,26 @@ class Transaction extends Equatable {
   /// For transfers: destination account
   final AccountId? transferToAccountId;
 
+  /// The movement this row is one description of, when two banks described the
+  /// same movement and something recognised them as the same one.
+  ///
+  /// Null on nearly every row, and that is the normal state: a purchase belongs
+  /// to no group, and a transfer the user entered by hand is already a single
+  /// row that names both ends in [accountId] and [transferToAccountId].
+  ///
+  /// It exists because one real transfer produces *two* SMS - one from the bank
+  /// the money left, one from the bank it reached - and deduplication by
+  /// [sourceReferenceHash] cannot see that they are the same event: the two
+  /// messages have different text, from different senders. Left unlinked they
+  /// are an outflow and an unrelated inflow, and the destination account is
+  /// credited twice. Rows sharing a group id are one movement, and analytics
+  /// must count it once - see `collapseTransferGroups` in
+  /// `application/services/budget/transfer_linker.dart`.
+  ///
+  /// An opaque string rather than a typed id: a group is not an entity, has no
+  /// row of its own, and is only ever compared for equality.
+  final String? transferGroupId;
+
   /// The account balance the bank stated in the message this came from.
   ///
   /// Null whenever the message stated none, which is the common case: a
@@ -82,6 +102,7 @@ class Transaction extends Equatable {
     required this.status,
     this.notes,
     this.transferToAccountId,
+    this.transferGroupId,
     this.reportedBalance,
     required this.createdAt,
     required this.updatedAt,
@@ -279,6 +300,7 @@ class Transaction extends Equatable {
     TransactionStatus? status,
     String? notes,
     AccountId? transferToAccountId,
+    String? transferGroupId,
     Money? reportedBalance,
     DateTime? updatedAt,
   }) {
@@ -297,6 +319,7 @@ class Transaction extends Equatable {
       status: status ?? this.status,
       notes: notes ?? this.notes,
       transferToAccountId: transferToAccountId ?? this.transferToAccountId,
+      transferGroupId: transferGroupId ?? this.transferGroupId,
       reportedBalance: reportedBalance ?? this.reportedBalance,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
@@ -320,6 +343,7 @@ class Transaction extends Equatable {
       status: status,
       notes: notes,
       transferToAccountId: transferToAccountId,
+      transferGroupId: transferGroupId,
       // Rebuilt field by field rather than via copyWith, so a field left out
       // here is silently dropped: clearing a category would have thrown away
       // the balance the bank reported, and with it the account reconciliation
@@ -346,6 +370,7 @@ class Transaction extends Equatable {
         status,
         notes,
         transferToAccountId,
+        transferGroupId,
         reportedBalance,
         createdAt,
         updatedAt,
