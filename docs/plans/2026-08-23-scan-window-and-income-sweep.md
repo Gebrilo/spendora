@@ -1377,3 +1377,22 @@ The user was shown this and chose to leave it, on the grounds that it is honest 
 7. **`source_reference_hash` has no UNIQUE constraint, and the in-flight flag only half-covers it.** Task 5's `_scanInFlight` closes the two-fast-taps race inside one notifier instance. It does **not** close the same duplicate-insert mechanism arriving from the hourly WorkManager sweep, which runs in a separate isolate with its own database connection — `_checkDuplicate` is `findByHash` → later insert, so two concurrent scans over one inbox both miss on every hash and both write.
 
    The flag's doc reads as though it closes that class of bug generally; it closes one instance of it. The real fix is a UNIQUE constraint on `transactions.source_reference_hash` (`database_provider.dart:235` declares it plain, with an ordinary index at `:328`). Pre-existing, narrow, and out of scope — but it is the only thing standing between a background/foreground overlap and duplicate rows in the ledger. Its own task.
+
+---
+
+## The stale sweep tile — attempted, reverted, still open
+
+Found on the device pass. After a rollover, Settings shows *"Not set - spare money stays where it is"* for the rest of the session, while the stored id is correct and the money has banked correctly. A relaunch fixes it. Display only — but it tells the user the opposite of the truth on the one day they would look.
+
+**Cause.** `userPreferencesProvider` is a `FutureProvider` republished only by an explicit `ref.invalidate` from `PreferencesActions`. `BudgetCycleService._repointSweepTarget` writes through the repository directly — it holds no `Ref` — so the provider never hears it and the tile matches a pre-close id against the new period's envelopes.
+
+**The obvious fix does not work, and it is worth writing down why.** `UserPreferencesRepository.watch()` is a broadcast of every write that nothing reads. Wiring the provider to it looks like three lines. Two shapes were tried:
+
+1. **Publish what the event carries** (`ref.state = AsyncData(next)` from a listener). Works, and its tests pass — but it makes correctness depend on every fake broadcasting exactly like production. Several fakes in this suite return `Stream.value(current)`, which emits on subscribe where the real repository is silent; the provider then latches that first value and stops re-reading. It also needs `FutureProviderRef`, deprecated for Riverpod 3.
+2. **Watch for the rebuild and always re-read.** Immune to what the stream carries, but `notification_wiring_test.dart` **hangs** — its fake returns a fresh single-subscription `Stream.value` per `watch()` call, so each rebuild subscribes again and re-emits.
+
+Both were reverted. 19 tests failed on the first shape and the second did not terminate; neither is a safe change to make at the end of a 36-commit branch for a cosmetic defect.
+
+**What a real fix probably looks like:** make the fakes faithful first (broadcast controller, no initial event — `preloaded_preferences_override_test.dart`'s fake was corrected that way here and its correction is kept), *then* wire the provider. Or sidestep the stream entirely and have `currentBudgetPeriodProvider` invalidate preferences when `ensureCurrentPeriod` reports that it re-pointed — which needs `ensureCurrentPeriod` to say so, and puts the invalidation where a `Ref` already exists.
+
+**Kept from the attempt:** the fake in `preloaded_preferences_override_test.dart` now uses a broadcast controller with no initial event, matching production. A fake that speaks when the real one is silent hides exactly this class of bug, and it is worth having fixed whether or not the provider is ever rewired.

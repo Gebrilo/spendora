@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/providers/preferences_providers.dart';
@@ -8,6 +10,14 @@ class _FakeUserPreferencesRepository implements UserPreferencesRepository {
   UserPreferences stored;
   int reads = 0;
 
+  /// A broadcast controller with no initial event, matching
+  /// `UserPreferencesRepositoryImpl`. This used to be `Stream.value(stored)`,
+  /// which emits the moment anything subscribes - production does not, and the
+  /// difference matters now that `userPreferencesProvider` publishes what the
+  /// stream carries. A fake that speaks when the real one is silent hides
+  /// exactly the bug these tests are here to catch.
+  final _controller = StreamController<UserPreferences>.broadcast();
+
   _FakeUserPreferencesRepository(this.stored);
 
   @override
@@ -17,18 +27,29 @@ class _FakeUserPreferencesRepository implements UserPreferencesRepository {
   }
 
   @override
-  Future<UserPreferences> update(UserPreferences preferences) async =>
-      stored = preferences;
+  Future<UserPreferences> update(UserPreferences preferences) async {
+    stored = preferences;
+    _controller.add(preferences);
+    return stored;
+  }
 
   @override
-  Future<void> completeOnboarding() async =>
-      stored = stored.copyWith(onboardingCompleted: true);
+  Future<void> completeOnboarding() async {
+    stored = stored.copyWith(onboardingCompleted: true);
+    _controller.add(stored);
+  }
 
   @override
-  Future<UserPreferences> reset() async => stored = UserPreferences.defaults();
+  Future<UserPreferences> reset() async {
+    stored = UserPreferences.defaults();
+    _controller.add(stored);
+    return stored;
+  }
 
   @override
-  Stream<UserPreferences> watch() => Stream.value(stored);
+  Stream<UserPreferences> watch() => _controller.stream;
+
+  void dispose() => _controller.close();
 }
 
 void main() {
@@ -47,6 +68,7 @@ void main() {
 
   setUp(() {
     repository = _FakeUserPreferencesRepository(UserPreferences.defaults());
+    addTearDown(repository.dispose);
   });
 
   test('the preloaded value is available synchronously, without a read', () {
@@ -91,4 +113,5 @@ void main() {
     final refreshed = await container.read(userPreferencesProvider.future);
     expect(refreshed.onboardingCompleted, isTrue);
   });
+
 }

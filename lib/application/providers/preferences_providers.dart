@@ -15,6 +15,14 @@ final userPreferencesRepositoryProvider =
 });
 
 /// The stored user preferences.
+///
+/// Republished by hand: every setter in [PreferencesActions] invalidates this
+/// after its write. That covers everything the UI drives and nothing else —
+/// see the note on `BudgetCycleService._repointSweepTarget`, which writes
+/// through the repository directly and leaves this provider stale for the rest
+/// of the session. [UserPreferencesRepository.watch] exists and would close
+/// that, but wiring it here is not the small change it appears to be; the
+/// attempt is written up in the plan doc under "The stale sweep tile".
 final userPreferencesProvider = FutureProvider<UserPreferences>((ref) async {
   return ref.watch(userPreferencesRepositoryProvider).get();
 });
