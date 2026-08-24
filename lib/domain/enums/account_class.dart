@@ -6,9 +6,10 @@ import 'account_type.dart';
 /// arithmetic as a current account, so spending on it read as a hole in the
 /// user's cash instead of as debt.
 ///
-/// Pairs with [AccountType], which stays presentational: the type decides what
-/// an account is called and which icon it wears, the class decides which way
-/// its balance signs.
+/// Pairs with [AccountType], which stays presentational by default: the type
+/// decides what an account is called and which icon it wears, and seeds the
+/// class via [defaultFor], but which way a balance signs is this enum's
+/// question.
 ///
 /// ## Sign convention
 ///
@@ -29,10 +30,18 @@ enum AccountClass {
   /// Stored in `accounts.account_class`. Kept separate from [name] so renaming
   /// the Dart constant cannot silently orphan every existing row.
   ///
-  /// These two strings are a permanent contract, not an implementation
-  /// detail: the v8 migration writes `'liability'` as a raw SQL literal, and
-  /// nothing links that literal to this field at compile time in either
-  /// direction. `account_class_test.dart` pins them for that reason.
+  /// These two strings are a permanent contract, not an implementation detail:
+  /// the v8 migration writes `'liability'` as a raw SQL literal, and nothing
+  /// links that literal to this field at compile time in either direction.
+  /// `account_class_test.dart` pins them for that reason.
+  ///
+  /// Do not close that gap by interpolating `AccountClass.liability.wireName`
+  /// into the migration. Migration text is frozen history — it has to keep
+  /// describing what it did on the day it ran — and interpolating live code
+  /// means a later rename silently rewrites it, leaving two installs that
+  /// upgraded at different times disagreeing about what their rows say. The
+  /// raw literal paired with the pinning test is the right arrangement: the
+  /// literal stays frozen, and the test fails loudly if this field drifts.
   final String wireName;
 
   /// The class stored under [wireName], or [asset] if it names none.
@@ -57,11 +66,22 @@ enum AccountClass {
   /// the exact bug this enum was added to fix, reintroduced with no error and
   /// no symptom to notice.
   ///
-  /// So at a persistence boundary, prefer [defaultFor] over a bare call here
-  /// whenever the row's [AccountType] is in hand — `AccountModel.toEntity`
-  /// resolves one a few lines above where it will need this — so that an
-  /// unreadable class on a `creditCard` row still lands on [liability].
-  /// Reserve the bare call for the places that have no type to consult.
+  /// So at a persistence boundary, compose the two rather than choosing
+  /// between them: fall back to [defaultFor] instead of accepting the [asset]
+  /// this method hands back, but let a stored value that parses win. The class
+  /// is settable independently of the type, so a user who moved an account out
+  /// of its default meant it. Reaching straight for `defaultFor(type)` and
+  /// ignoring the column is the mirror-image bug — and it passes the obvious
+  /// credit-card test while quietly overwriting every deliberate choice.
+  ///
+  /// Today that composition guards only a null column: a value that is present
+  /// but unreadable is indistinguishable here from a valid `'asset'`. Closing
+  /// that needs a parse able to answer "no", so expect the boundary to move to
+  /// a nullable form of this method — `tryFromWireName(stored) ??
+  /// defaultFor(type)` — with this total version retired at the same time.
+  /// `AccountModel.toEntity` is where it will be needed; the `type` there is
+  /// resolved inline inside the `Account(...)` call and will have to be
+  /// hoisted into a local first.
   static AccountClass fromWireName(String? wireName) {
     for (final value in values) {
       if (value.wireName == wireName) return value;
