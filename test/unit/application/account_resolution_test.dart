@@ -289,19 +289,23 @@ void main() {
   // Step 1: a registered card's last4.
   // ---------------------------------------------------------------------
   group('a registered card decides, whatever else the message says', () {
-    test('the card wins over the bank name and over the account digits',
-        () async {
-      // Every signal deliberately disagrees. The message is from CIB; there is
-      // a CIB credit card that step 2 would pick; and a CIB current account
-      // carries 7956 in its own `masked_card_digits`, which the old code would
-      // have picked. The registered card says QNB, and the registered card is
-      // the only one of the three that is a statement about *this card*.
+    test('the card wins over the bank name', () async {
+      // The signals deliberately disagree. The message is from CIB and there
+      // is a CIB credit card that step 2 would pick; the registered card says
+      // QNB, and the registered card is the one statement about *this card*,
+      // where the bank name is only a statement about the institution.
+      //
+      // No `masked_card_digits` here, and that is a decision rather than an
+      // omission: digits on a *different* account are not a weaker rival for
+      // the card to beat, they are a second answer to "which account", and two
+      // answers is the contradiction under 'the two records of a card suffix
+      // are one set of candidates'. The precedence being pinned here is over
+      // the bank name only.
       activeAccounts = [
         account(
           id: 'acc-cib-current',
           name: 'CIB Current',
           institution: 'CIB',
-          maskedCardDigits: '7956',
         ),
         account(
           id: 'acc-cib-credit',
@@ -446,35 +450,6 @@ void main() {
       expect(created.status, TransactionStatus.confirmed);
     });
 
-    test('a registered card supersedes digits recorded on another account',
-        () async {
-      // Both stores answer, and they disagree. `cards` is the deliberate,
-      // multi-card record; `masked_card_digits` is one nullable column on an
-      // account that predates it. The newer, explicit statement wins.
-      activeAccounts = [
-        account(
-          id: 'acc-old',
-          name: 'Old Current',
-          institution: 'CIB',
-          maskedCardDigits: '1234',
-        ),
-        account(id: 'acc-new', name: 'New Current', institution: 'CIB'),
-      ];
-      cardRepo.cards = [
-        card(
-          id: 'card-new',
-          accountId: 'acc-new',
-          last4: '1234',
-          kind: CardKind.debit,
-        ),
-      ];
-
-      final created = await ingest(debitCardSms);
-
-      expect(created.accountId, const AccountId('acc-new'));
-      expect(created.status, TransactionStatus.confirmed);
-    });
-
     test('two accounts sharing masked digits resolve to neither', () async {
       // The same rule as two cards sharing a suffix, and for the same reason:
       // the column has never been unique either.
@@ -488,6 +463,171 @@ void main() {
 
       expect(created.accountId, const AccountId('acc-default'));
       expect(created.status, TransactionStatus.needsReview);
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Step 1 and 1b are one step: the two stores are counted together.
+  // ---------------------------------------------------------------------
+  group('the two records of a card suffix are one set of candidates', () {
+    test('a card and an account carrying the same suffix resolve to neither',
+        () async {
+      // The hole this group exists to close. `cards` used to be consulted
+      // first and `masked_card_digits` only when it came back empty, so this
+      // shape - a debit card registered as a `cards` row ending 1234, and a
+      // credit-card account carrying 1234 in its own column - resolved
+      // straight to the debit account with full confidence. The second answer
+      // was never looked at, so the two-match rule never saw it.
+      //
+      // It was unreachable until the account and card creation forms shipped.
+      // A user can now enter both, and two accounts answering to one suffix is
+      // the contradiction the rule is about, whichever table each answer came
+      // from.
+      activeAccounts = [
+        account(id: 'acc-default', name: 'Default Current', institution: 'CIB'),
+        account(id: 'acc-debit', name: 'CIB Current', institution: 'CIB'),
+        account(
+          id: 'acc-credit',
+          name: 'CIB Credit',
+          institution: 'CIB',
+          type: AccountType.creditCard,
+          accountClass: AccountClass.liability,
+          maskedCardDigits: '1234',
+        ),
+      ];
+      cardRepo.cards = [
+        card(
+          id: 'card-debit',
+          accountId: 'acc-debit',
+          last4: '1234',
+          kind: CardKind.debit,
+        ),
+      ];
+
+      final created = await ingest(debitCardSms);
+
+      expect(created.accountId, const AccountId('acc-default'),
+          reason: 'parked on the default account, which is all it is');
+      expect(created.status, TransactionStatus.needsReview);
+    });
+
+    test('the collision is refused whichever store the message would suit',
+        () async {
+      // The mirror of the test above, with a credit-card charge instead of a
+      // debit purchase. Neither the kind of card recorded nor the kind of
+      // message that arrived may break the tie: a rule that let a charge fall
+      // to the credit-card side would be picking a winner by the very
+      // reasoning - "this one looks more likely" - the two-match rule exists
+      // to forbid.
+      activeAccounts = [
+        account(id: 'acc-default', name: 'Default Current', institution: 'CIB'),
+        account(id: 'acc-debit', name: 'CIB Current', institution: 'CIB'),
+        account(
+          id: 'acc-credit',
+          name: 'CIB Credit',
+          institution: 'CIB',
+          type: AccountType.creditCard,
+          accountClass: AccountClass.liability,
+          maskedCardDigits: '7956',
+        ),
+      ];
+      cardRepo.cards = [
+        card(
+          id: 'card-debit',
+          accountId: 'acc-debit',
+          last4: '7956',
+          kind: CardKind.debit,
+        ),
+      ];
+
+      final created = await ingest(creditCardSms);
+
+      expect(created.accountId, const AccountId('acc-default'));
+      expect(created.status, TransactionStatus.needsReview);
+    });
+
+    test('both stores naming one account are one candidate, not two',
+        () async {
+      // The dedupe the merge turns on. A user who registered a card *and*
+      // filled in the account's masked digits has said one thing twice, and
+      // counting records rather than accounts would turn their tidiest data
+      // entry into a permanent review item.
+      activeAccounts = [
+        account(id: 'acc-default', name: 'Default Current', institution: 'CIB'),
+        account(
+          id: 'acc-mine',
+          name: 'CIB Current',
+          institution: 'CIB',
+          maskedCardDigits: '1234',
+        ),
+      ];
+      cardRepo.cards = [
+        card(
+          id: 'card-mine',
+          accountId: 'acc-mine',
+          last4: '1234',
+          kind: CardKind.debit,
+        ),
+      ];
+
+      final created = await ingest(debitCardSms);
+
+      expect(created.accountId, const AccountId('acc-mine'));
+      expect(created.status, TransactionStatus.confirmed);
+    });
+
+    test('two cards on one account plus its own digits are still one answer',
+        () async {
+      // Every way of saying the same thing at once. Three records, one
+      // account, no ambiguity - because the question is which account, and all
+      // three give the same answer.
+      activeAccounts = [
+        account(id: 'acc-default', name: 'Default Current', institution: 'CIB'),
+        account(
+          id: 'acc-mine',
+          name: 'CIB Current',
+          institution: 'CIB',
+          maskedCardDigits: '1234',
+        ),
+      ];
+      cardRepo.cards = [
+        card(id: 'card-1', accountId: 'acc-mine', last4: '1234',
+            kind: CardKind.debit),
+        card(id: 'card-2', accountId: 'acc-mine', last4: '1234',
+            kind: CardKind.debit),
+      ];
+
+      final created = await ingest(debitCardSms);
+
+      expect(created.accountId, const AccountId('acc-mine'));
+      expect(created.status, TransactionStatus.confirmed);
+    });
+
+    test('a card on a closed account cannot contest an account that answers',
+        () async {
+      // The exclusions survive the merge. An inactive account is not one of
+      // the answers a suffix could have at any step, so a card pointing at one
+      // must not be counted as the second match that refuses the first -
+      // closing an old account would otherwise stop resolution working for the
+      // account that replaced it.
+      activeAccounts = [
+        account(id: 'acc-default', name: 'Default Current', institution: 'CIB'),
+        account(
+          id: 'acc-live',
+          name: 'CIB Current',
+          institution: 'CIB',
+          maskedCardDigits: '1234',
+        ),
+      ];
+      cardRepo.cards = [
+        card(id: 'card-closed', accountId: 'acc-closed', last4: '1234',
+            kind: CardKind.debit),
+      ];
+
+      final created = await ingest(debitCardSms);
+
+      expect(created.accountId, const AccountId('acc-live'));
+      expect(created.status, TransactionStatus.confirmed);
     });
   });
 

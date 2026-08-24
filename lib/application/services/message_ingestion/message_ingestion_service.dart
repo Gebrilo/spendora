@@ -404,17 +404,17 @@ class MessageIngestionService {
   ///
   /// Five steps, tried in order, and the order is the design:
   ///
-  /// 1. a registered card whose `last4` matches the suffix -> that card's
-  ///    account;
-  /// 2. failing that, the account's own [Account.maskedCardDigits] -> that
-  ///    account;
-  /// 3. failing that, an account whose institution is the message's bank *and*
+  /// 1. the card suffix, read against **both** records of which account a card
+  ///    belongs to - `cards.last4` and the account's own
+  ///    [Account.maskedCardDigits] - as one set of candidates;
+  /// 2. failing that, an account whose institution is the message's bank *and*
   ///    whose class is the one the message implies;
-  /// 4. failing that, the single active account of the implied class;
-  /// 5. failing all of it, the default account with the row flagged
+  /// 3. failing that, the single active account of the implied class;
+  /// 4. failing all of it, the default account with the row flagged
   ///    [TransactionStatus.needsReview].
   ///
-  /// Step 5 is the substance of the change. A message nobody can place is a
+  /// Step 4 is the substance of the change. A message nobody can place is a
+
   /// question, and the app now asks it instead of answering it wrongly. The
   /// row still has to be stored somewhere - it is the thing the user reviews -
   /// and the default account is where the rest of the app already puts a
@@ -427,12 +427,12 @@ class MessageIngestionService {
   /// user `masked_card_digits` is the *only* record of which account a card
   /// suffix belongs to. Superseding it outright would take working resolution
   /// away from exactly the people the release is meant to help, and hand them
-  /// a review queue instead. It is therefore kept - below `cards`, because a
-  /// card row is the deliberate, multi-card statement and the column is one
-  /// nullable field on an account that predates the idea, and above the bank
-  /// name, because both are statements about *this card* where an institution
-  /// match is only a statement about the bank.
+  /// a review queue instead. It is therefore kept, and kept *beside* `cards`
+  /// rather than beneath it: both are statements about **this card**, where an
+  /// institution match is only a statement about the bank, so both belong in
+  /// step 1 and neither may overrule the other.
   ///
+
   /// ## Ambiguity is never broken by picking one
   ///
   /// Neither `cards.last4` nor `masked_card_digits` is unique, and neither
@@ -440,10 +440,30 @@ class MessageIngestionService {
   /// to hold, and a `UNIQUE` index would fail to build on exactly the
   /// databases that already have one - see `cardsLast4Index`. So a suffix
   /// matching two *different accounts* is treated as unresolvable and goes
-  /// straight to step 5. Taking the first row, or preferring one by kind or by
+  /// straight to step 4. Taking the first row, or preferring one by kind or by
   /// age, would reintroduce this method's original bug through the table added
   /// to fix it.
   ///
+  /// The two stores are therefore merged into one candidate set *before* that
+  /// count is taken, which is the correction this rule most recently needed.
+  /// Consulting `masked_card_digits` only when `cards` came back empty left a
+  /// hole that the account and card creation forms have now made reachable: a
+  /// debit card registered as a `cards` row ending 1234 and a credit-card
+  /// account carrying 1234 in `masked_card_digits` are two accounts answering
+  /// to one suffix, and the second was never looked at. The message resolved to
+  /// the debit account with full confidence - the same silent posting to the
+  /// wrong account this method exists to prevent, reached this time by
+  /// consulting the two records in sequence rather than together.
+  ///
+  /// Merging is per *account*, not per record. A card row and a
+  /// `masked_card_digits` column naming the **same** account are one candidate,
+  /// as are two cards on one account: the question is which account, and two
+  /// records agreeing on the answer have not made it ambiguous. What is gone is
+  /// the old tie-break between them, because there is no longer a tie to break
+  /// - two records naming two accounts is the contradiction below, not a
+  /// contest for `cards` to win.
+  ///
+
   /// Note the asymmetry with a suffix that matches *nothing*: that is a gap
   /// the later steps may fill, because a message naming a card we have not
   /// been told about says nothing about which account it is not. Two matches
@@ -457,17 +477,9 @@ class MessageIngestionService {
 
     final suffix = parsed.cardSuffix?.trim();
     if (suffix != null && suffix.isNotEmpty) {
-      final byCard = await _accountsWithCardEnding(suffix, accounts);
-      if (byCard.length > 1) return unresolved;
-      if (byCard.length == 1) return _AccountResolution.resolved(byCard.single);
-
-      final byDigits = accounts
-          .where((account) => account.maskedCardDigits == suffix)
-          .toList();
-      if (byDigits.length > 1) return unresolved;
-      if (byDigits.length == 1) {
-        return _AccountResolution.resolved(byDigits.single);
-      }
+      final named = await _accountsNamedBySuffix(suffix, accounts);
+      if (named.length > 1) return unresolved;
+      if (named.length == 1) return _AccountResolution.resolved(named.single);
     }
 
     final implied = _impliedAccountClass(parsed);
@@ -498,6 +510,36 @@ class MessageIngestionService {
     }
 
     return unresolved;
+  }
+
+  /// Every distinct active account that either record says a card ending in
+  /// [suffix] belongs to.
+  ///
+  /// One set from two stores, because the count taken over it is what decides
+  /// between "this is the account" and "this is a question for the user", and a
+  /// count that has only seen half the evidence answers the wrong question. See
+  /// [_resolveAccount] on why the two are peers.
+  ///
+  /// Keyed by account id throughout, so the same account arriving from both
+  /// stores - or twice from `cards` - is one candidate. Order is `cards` first
+  /// and then the column, which only settles which of two identical [Account]
+  /// values is returned; it cannot change the count, and so cannot change any
+  /// decision made from it.
+  Future<List<Account>> _accountsNamedBySuffix(
+    String suffix,
+    List<Account> accounts,
+  ) async {
+    final named = <AccountId, Account>{
+      for (final account in await _accountsWithCardEnding(suffix, accounts))
+        account.id: account,
+    };
+    for (final account in accounts) {
+      // Exact equality, as it has always been. [accounts] is the active list,
+      // so an account matched here is active by construction - the same
+      // exclusion `_accountsWithCardEnding` applies to a card's account.
+      if (account.maskedCardDigits == suffix) named[account.id] = account;
+    }
+    return named.values.toList();
   }
 
   /// The distinct active accounts holding a card that ends in [suffix].
