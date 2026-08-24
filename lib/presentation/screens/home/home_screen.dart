@@ -8,6 +8,7 @@ import '../../../core/theme/colors.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../domain/entities/account.dart';
+import '../../../domain/enums/account_class.dart';
 import '../../../domain/enums/currency.dart';
 import '../../../domain/value_objects/entity_id.dart';
 import '../../../domain/value_objects/money.dart';
@@ -39,9 +40,12 @@ class HomeScreen extends ConsumerWidget {
     // different kinds of fact. Before this split a card was simply another page
     // in the pager, so a card owing E£2,000 showed a headline balance of
     // −E£2,000 in the slot that means "money you can spend".
+    // `== asset`, not `!isLiability`: this pager is "money you can spend", and
+    // a class nobody has classified yet must not walk into it by default. See
+    // `deriveNetPosition`, which states the same rule the same way.
     final cashAccounts = [
       for (final account in accounts)
-        if (!account.accountClass.isLiability) account,
+        if (account.accountClass == AccountClass.asset) account,
     ];
     // Filtered to EGP as well as to liabilities, so the rows below the totals
     // are exactly the cards the totals were summed over. `deriveNetPosition`

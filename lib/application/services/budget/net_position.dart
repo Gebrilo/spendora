@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 
 import '../../../domain/entities/account.dart';
+import '../../../domain/enums/account_class.dart';
 import '../../../domain/enums/currency.dart';
 import '../../../domain/value_objects/money.dart';
 
@@ -250,7 +251,16 @@ NetPosition? deriveNetPosition({
   var headroomMinor = 0;
 
   for (final account in summable) {
-    if (!account.accountClass.isLiability) {
+    // `== asset`, not `!isLiability`. The two agree on every value the enum
+    // has today and part company on the next one: `!isLiability` *admits* an
+    // unclassified third class into `totalCash`, which is the figure the user
+    // reads as money they have and the cycle sweep pays real money out of.
+    // Stated positively, a new class contributes to nothing until somebody
+    // decides where it belongs. Same rule, same wording, as
+    // `unallocated_money.dart` and the cash pager in `home_screen.dart` - and
+    // it is what the doc block above has said all along: `totalCash` is the sum
+    // over `class = asset`.
+    if (account.accountClass == AccountClass.asset) {
       cashMinor += account.currentBalance.minorUnits;
       continue;
     }
