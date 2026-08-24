@@ -1,5 +1,6 @@
 import '../../../domain/entities/account.dart';
 import '../../../domain/entities/envelope.dart';
+import '../../../domain/enums/account_class.dart';
 import '../../../domain/enums/currency.dart';
 import '../../../domain/value_objects/money.dart';
 
@@ -105,16 +106,15 @@ import '../../../domain/value_objects/money.dart';
 /// purchase on credit leaves it at −1,000. That is *debt*, not a hole in the
 /// user's cash: the current account still holds every pound it held this
 /// morning, and the envelopes still have every pound they were funded with.
-/// Summing the card in reported otherwise, and the arithmetic above is exactly
-/// why it went unnoticed - the account side dropped by 1,000 with no envelope
-/// moving to match, so the pool absorbed the whole of it and looked like an
-/// ordinary uncategorised purchase:
+/// Summing the card in said otherwise. The arithmetic above is exactly why that
+/// went unnoticed: the account side dropped by 1,000 with no envelope moving to
+/// match, so the pool absorbed the whole of it and looked like an ordinary
+/// uncategorised purchase.
 ///
-/// | | cash | card | pool |
+/// | | cash | card: 1,000 spent on credit | pool |
 /// |---|---|---|---|
-/// | before | 55,000 | 0 | **55,000** |
-/// | after a 1,000 credit purchase, card summed | 55,000 | −1,000 | **54,000** — 1,000 the user still holds |
-/// | after a 1,000 credit purchase, card skipped | 55,000 | −1,000 | **55,000** |
+/// | card summed | 55,000 | −1,000 | **54,000** — 1,000 the user still holds |
+/// | card skipped | 55,000 | −1,000 | **55,000** |
 ///
 /// The mirror of that is the other half of the card, and it is skipped for the
 /// same reason: available credit is the bank's money, lent on request and owed
@@ -125,6 +125,24 @@ import '../../../domain/value_objects/money.dart';
 /// The class decides, not the sign. A card paid off past zero holds a positive
 /// balance and would sum as neatly as any current account, but getting at that
 /// money means asking the bank to return it, not spending it.
+///
+/// Nor does the *type* decide, and that is not a distinction without a
+/// difference. [AccountClass] is settable independently of [AccountType],
+/// deliberately, so a `bank`-typed account can be classed a liability: an
+/// overdraft. A filter written as `type != creditCard` passes every test a
+/// credit card can be written for and folds an overdrawn current account's debt
+/// straight back into the pool the sweep pays out. `unallocated_money_test`
+/// pins an overdraft against exactly that substitution.
+///
+/// The test is `== AccountClass.asset` rather than "not a liability", and the
+/// two differ only on the day a third class is added. `!isLiability` would
+/// admit that class into the cash total by default - into a figure
+/// `BudgetCycleService._closeCycle` pays out as real money - on nothing more
+/// than nobody having remembered to come back here. `== asset` leaves it out
+/// until somebody decides it belongs, understating the pool until then. That
+/// is the direction this codebase has already chosen:
+/// [AccountClass.tryFromWireName] refuses to be total precisely so that not
+/// "every unreadable row would then quietly become a pool of cash".
 ///
 /// The card is not otherwise ignored: `Account.outstandingBalance` reports what
 /// is owed on it, and repaying it moves the pool the moment the payment leaves
@@ -160,11 +178,21 @@ import '../../../domain/value_objects/money.dart';
 /// would tell the cycle sweep there was nothing to bank. Callers must show
 /// nothing, or say the figure is unknown; never fall back to zero.
 ///
-/// "No account to sum" means no *asset* account in EGP, not an empty
-/// [activeAccounts]. A user holding nothing but a credit card is in exactly the
-/// position of a user holding nothing at all: the app has no evidence of what
-/// they have. Answering `−outstanding` there would be the original bug at full
-/// strength, and answering zero would claim knowledge of an empty wallet.
+/// "No account to sum" means no *asset* account in EGP, and both halves of that
+/// carry weight - an empty [activeAccounts] is only one of the three ways to
+/// arrive here.
+///
+/// A user holding nothing but a credit card is in exactly the position of a
+/// user holding nothing at all: the app has no evidence of what they have.
+/// Answering `−outstanding` there would be the original bug at full strength,
+/// and answering zero would claim knowledge of an empty wallet.
+///
+/// A user holding nothing but a USD account is in that position too, which is
+/// why the currency filter runs *before* the emptiness test rather than inside
+/// the sum. Filtering inside it answers `E£0.00 − envelopes` for a funded
+/// foreign account - zero cash asserted about somebody who has told us they
+/// hold money, and "nothing to bank" told to the sweep. `deriveNetPosition`
+/// orders its two steps the same way, for the same reason.
 ///
 /// ## What the caller must pass
 ///
@@ -217,7 +245,7 @@ Money? deriveUnallocatedMoney({
   // is not summed is not evidence of what the user holds either. See "Credit
   // cards are not money you can budget" and "Null rather than zero".
   final assets = activeAccounts
-      .where((account) => !account.accountClass.isLiability)
+      .where((account) => account.accountClass == AccountClass.asset)
       .where((account) => account.currency == Currency.egp)
       .toList();
   if (assets.isEmpty) return null;

@@ -52,16 +52,23 @@ final _now = DateTime(2026, 8, 26);
 /// message has ever quoted one. A pool computed from opening balances would
 /// ignore every transaction the user had ever made, and with the two fixtures
 /// equal no test here would notice.
+///
+/// [type] defaults to whatever [accountClass] implies, so the ordinary cases
+/// read without it - but it is settable *independently*, and that is the point.
+/// The two agreeing by construction would make an overdraft unconstructible and
+/// leave `type != creditCard` passing as a substitute for the class filter.
 Account _account(String id, int balanceMinor, {
   Currency currency = Currency.egp,
   bool isActive = true,
   int openingMinor = 0,
   AccountClass accountClass = AccountClass.asset,
+  AccountType? type,
 }) {
   return Account(
     id: AccountId(id),
     name: id,
-    type: accountClass.isLiability ? AccountType.creditCard : AccountType.bank,
+    type: type ??
+        (accountClass.isLiability ? AccountType.creditCard : AccountType.bank),
     currentBalance: Money.fromMinor(balanceMinor, currency),
     accountClass: accountClass,
     openingBalance: Money.fromMinor(openingMinor, currency),
@@ -234,6 +241,48 @@ void main() {
               -100000,
               accountClass: AccountClass.liability,
             ),
+          ],
+          periodEnvelopes: const [],
+        ),
+        isNull,
+      );
+    });
+
+    test('an overdrawn current account is skipped too', () {
+      // The class decides, not the type. An overdraft is a `bank` account
+      // classed as a liability - a state the domain explicitly supports, since
+      // the class is settable independently - and its balance is money owed to
+      // the bank exactly as a card's is. A filter written against
+      // `AccountType.creditCard` instead would let this one back into the pool
+      // the cycle sweep pays out, passing every credit-card test on the way.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('cib', 2000000),
+            _account(
+              'cib-overdraft',
+              -100000,
+              accountClass: AccountClass.liability,
+              type: AccountType.bank,
+            ),
+          ],
+          periodEnvelopes: const [],
+        ),
+        Money.egp(2000000),
+      );
+    });
+
+    test('with nothing on file in EGP the answer is not known', () {
+      // The currency filter has to run *before* the emptiness test, not inside
+      // the sum: filtering inside it would answer E£0.00 here, zero cash
+      // asserted about a user who has told us they hold 500 dollars, and
+      // "nothing to bank" told to the sweep. An account that cannot be summed
+      // is not evidence of what its owner holds - the same rule as an empty
+      // list, and `deriveNetPosition` pins the same one.
+      expect(
+        deriveUnallocatedMoney(
+          activeAccounts: [
+            _account('hsbc-usd', 50000, currency: Currency.usd),
           ],
           periodEnvelopes: const [],
         ),

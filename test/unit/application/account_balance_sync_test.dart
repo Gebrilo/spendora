@@ -447,16 +447,23 @@ void main() {
     });
 
     test('a transaction exactly on the opening date is applied', () {
-      // The opposite of the anchor's tie rule, deliberately. An anchor is an
-      // event with a minute-precision timestamp, so a row sharing it is
-      // plausibly the very movement the quote already reflects. An opening
-      // date is a day off a date picker - midnight - so a row landing on it
-      // exactly is not a second sighting of anything, and `Account`'s own
+      // The opposite of the anchor's tie rule, deliberately. `Account`'s own
       // wording is that only transactions *before* the date are inside the
-      // figure. The safety trade also runs the other way: a skipped tie under
-      // an anchor is corrected by the next quoted balance, whereas nothing
-      // ever revisits the opening balance, so a wrongly skipped row here would
-      // be wrong for the life of the account.
+      // figure, and the two dates are different kinds of thing: an anchor is an
+      // event with a minute-precision timestamp, so a row sharing it is
+      // plausibly the very movement the quote already reflects, whereas an
+      // opening date is a day off a date picker - midnight - so a row landing
+      // on it exactly is not a second sighting of anything.
+      //
+      // Not a reason, though it reads like one: that a skipped row is the safer
+      // error because nothing ever revisits the opening balance. It is not.
+      // `deriveAccountBalance` recomputes the whole total from the rows on
+      // every call, so what repairs a derivation error is a later quoted
+      // balance - and an anchor overwrites the running total wholesale,
+      // repairing a wrongly applied row exactly as completely as a wrongly
+      // skipped one. Absent a later quote both persist. The consideration is
+      // symmetric and picks no side; the assertion below rests on the two
+      // arguments above, which do hold.
       final balance = deriveAccountBalance(
         account: _account(
           id: _bankId,
