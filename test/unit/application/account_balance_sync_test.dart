@@ -40,12 +40,17 @@ Account _account({
   int? currentMinor,
   Currency currency = Currency.egp,
   DateTime? openingDate,
+  AccountType type = AccountType.bank,
+  AccountClass accountClass = AccountClass.asset,
+  int? limitMinor,
 }) {
   return Account(
     id: id,
     name: id.value,
-    type: AccountType.bank,
-    accountClass: AccountClass.asset,
+    type: type,
+    accountClass: accountClass,
+    creditLimit:
+        limitMinor == null ? null : Money.fromMinor(limitMinor, currency),
     // Defaults to the opening balance, which is what `Account.create` does for
     // an account nothing has happened to yet.
     currentBalance: Money.fromMinor(currentMinor ?? openingMinor, currency),
@@ -56,6 +61,27 @@ Account _account({
     currency: currency,
     createdAt: _createdAt,
     updatedAt: _createdAt,
+  );
+}
+
+/// A credit card, opened already owing [owingMinor].
+///
+/// The opening balance is *negated* here, which is the whole convention under
+/// test: a liability holds negative money, so owing E25,000 opens at
+/// -2,500,000. [type] and [accountClass] stay independently settable through
+/// [_account], so nothing below passes merely because credit cards happen to
+/// be the one type that defaults to a liability.
+Account _creditCard({
+  required AccountId id,
+  required int owingMinor,
+  int? limitMinor,
+}) {
+  return _account(
+    id: id,
+    openingMinor: -owingMinor,
+    type: AccountType.creditCard,
+    accountClass: AccountClass.liability,
+    limitMinor: limitMinor,
   );
 }
 
@@ -401,6 +427,186 @@ void main() {
       );
 
       expect(balance, Money.egp(120000));
+    });
+  });
+
+  group('deriveAccountBalance when the bank quotes a balance on a card', () {
+    // C1. `_newestReportedBalance` filtered on account id and currency and
+    // never asked what *class* the account was, so any row on a credit card
+    // carrying a `reportedBalance` was adopted wholesale under the asset sign
+    // convention. A card owing 2,500,000 took the quoted +450,000 as its
+    // balance, `outstandingBalance` clamped the debt to zero, `availableCredit`
+    // reported the entire limit, and because the anchor overrides everything
+    // before it nothing later recovered. Silent, and wrong by the whole debt.
+    const cardId = AccountId('acc-card');
+
+    test('the quoted balance is refused and the debt survives', () {
+      final card = _creditCard(id: cardId, owingMinor: 2500000);
+      final balance = deriveAccountBalance(
+        account: card,
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 19),
+            accountId: cardId,
+            // The bank said "balance". On a card that word names at least
+            // three different figures - outstanding, available headroom, or a
+            // wallet product's own money - and the message says which nowhere,
+            // so it anchors nothing.
+            reportedBalanceMinor: 450000,
+          ),
+        ],
+      );
+
+      // Opening -2,500,000, less the 50,000 charged: still debt, and now more
+      // of it. Adopting the anchor reads +450,000.
+      expect(balance, Money.egp(-2550000));
+      expect(balance, isNot(Money.egp(450000)),
+          reason: 'the quoted figure is asset-signed and this account is not '
+              'an asset');
+    });
+
+    test('and the projections the user reads stay honest', () {
+      // The figures the defect actually surfaced in. `outstandingBalance` is
+      // `max(0, -balance)`, so a positive balance does not shrink the debt, it
+      // erases it - and `availableCredit` then offers the whole limit.
+      final card = _creditCard(
+        id: cardId,
+        owingMinor: 2500000,
+        limitMinor: 5000000,
+      );
+      final settled = card.copyWith(
+        currentBalance: deriveAccountBalance(
+          account: card,
+          transactions: [
+            _tx(
+              type: TransactionType.purchase,
+              amountMinor: 50000,
+              date: DateTime(2026, 8, 19),
+              accountId: cardId,
+              reportedBalanceMinor: 450000,
+            ),
+          ],
+        ),
+      );
+
+      expect(settled.outstandingBalance, Money.egp(2550000),
+          reason: 'anchoring on the quote clamps this to zero');
+      expect(settled.availableCredit, Money.egp(2450000),
+          reason: 'anchoring on the quote reports the full 5,000,000 limit');
+    });
+
+    test('the movements are still applied - only the anchor is refused', () {
+      // Refusing the anchor must not also drop the row. The charge is real
+      // money owed whatever its message quoted alongside it.
+      final withQuote = deriveAccountBalance(
+        account: _creditCard(id: cardId, owingMinor: 0),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 19),
+            accountId: cardId,
+            reportedBalanceMinor: 450000,
+          ),
+        ],
+      );
+      final withoutQuote = deriveAccountBalance(
+        account: _creditCard(id: cardId, owingMinor: 0),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 19),
+            accountId: cardId,
+          ),
+        ],
+      );
+
+      expect(withQuote, Money.egp(-50000));
+      expect(withQuote, withoutQuote,
+          reason: 'a quoted balance on a card changes nothing at all, rather '
+              'than changing the balance');
+    });
+
+    test('a newer quote does not resurrect the rule', () {
+      // The anchor is normally "newest wins". On a liability there is no
+      // newest, because there is no anchor: three quoted rows and the sum
+      // still runs from the opening balance through every one of them.
+      final balance = deriveAccountBalance(
+        account: _creditCard(id: cardId, owingMinor: 100000),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 10000,
+            date: DateTime(2026, 8, 10),
+            accountId: cardId,
+            reportedBalanceMinor: 100000,
+          ),
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 20000,
+            date: DateTime(2026, 8, 20),
+            accountId: cardId,
+            reportedBalanceMinor: 900000,
+          ),
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 30000,
+            date: DateTime(2026, 8, 25),
+            accountId: cardId,
+            reportedBalanceMinor: 800000,
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(-160000));
+    });
+
+    test(
+        'an asset account is still anchored, so the guard is a class rule and '
+        'not a switch', () {
+      // The control. Same shape of ledger, same quoted figure; the only
+      // difference is the class, and the anchor is honoured here. A guard that
+      // simply stopped anchoring would pass every test above and fail this.
+      final balance = deriveAccountBalance(
+        account: _account(id: _bankId, openingMinor: 2500000),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 19),
+            reportedBalanceMinor: 450000,
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(450000));
+    });
+
+    test('the debt reaches the account row through the service too', () async {
+      // Through `AccountBalanceSync.sync` rather than the bare derivation, so
+      // the figure asserted is the one that would be written to
+      // `accounts.current_balance_minor` and read by Home.
+      final card = _creditCard(id: cardId, owingMinor: 2500000);
+      final accounts = _FakeAccountRepository([card]);
+      final sync = AccountBalanceSync(
+        accountRepository: accounts,
+        transactionRepository: _FakeTransactionRepository([
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 19),
+            accountId: cardId,
+            reportedBalanceMinor: 450000,
+          ),
+        ]),
+      );
+
+      await sync.sync(cardId);
+
+      expect(accounts.writes, [('acc-card', -2550000)]);
     });
   });
 

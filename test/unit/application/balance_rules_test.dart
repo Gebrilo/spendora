@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spendora/application/services/budget/account_balance_sync.dart';
 import 'package:spendora/application/services/budget/net_position.dart';
@@ -40,7 +42,7 @@ import 'package:spendora/domain/value_objects/money.dart';
 /// applying the change twice.
 ///
 /// **What they also prove, and are mostly here for:** that the plausible wrong
-/// implementation fails. Four substitutions pass a naive reading of the rules
+/// implementation fails. Five substitutions pass a naive reading of the rules
 /// and are pinned against by name below:
 ///
 /// * filtering on `type == creditCard` instead of `accountClass == liability`,
@@ -50,7 +52,11 @@ import 'package:spendora/domain/value_objects/money.dart';
 ///   card discriminates;
 /// * counting a card payment as spending;
 /// * applying an edited transaction's new amount on top of a balance that
-///   already includes its old one.
+///   already includes its old one;
+/// * anchoring a card's balance on a figure a bank message called a "balance",
+///   which is asset-signed and erases the whole debt - the rules table had no
+///   row for "the bank quotes a balance on a card" at all, and neither did any
+///   test.
 ///
 /// The fixtures below are built so that each of those discriminating cases is
 /// *constructible*: [_account] takes type and class as independent knobs and
@@ -136,6 +142,7 @@ Transaction _tx({
   DateTime? date,
   TransactionStatus status = TransactionStatus.confirmed,
   Currency currency = Currency.egp,
+  int? reportedBalanceMinor,
 }) {
   final when = date ?? _day(_sequence);
   return Transaction(
@@ -147,6 +154,13 @@ Transaction _tx({
     source: TransactionSource.manual,
     status: status,
     transferToAccountId: to,
+    // The figure the bank stated in the message this row came from, when it
+    // stated one. Settable independently of everything else, because the row
+    // that discriminates the anchor rule is an ordinary purchase that happens
+    // to carry a quote.
+    reportedBalance: reportedBalanceMinor == null
+        ? null
+        : Money.fromMinor(reportedBalanceMinor, currency),
     createdAt: when,
     updatedAt: when,
   );
@@ -496,6 +510,98 @@ void main() {
 
       await _expectNoIncomeOrSpending([downwards]);
       await _expectNoIncomeOrSpending([upwards]);
+    });
+
+    test('the bank quotes a balance on a card, and no figure moves at all',
+        () async {
+      // The row this table was missing, and C1 with it. `deriveAccountBalance`
+      // starts from an *anchor* - the newest row on the account whose message
+      // quoted a balance - and the anchor overrides everything before it. The
+      // anchor test never asked what class the account was, so a quote on a
+      // card was adopted under the asset sign convention: a card owing
+      // E£25,000 (stored -2,500,000) took +450,000 as its balance,
+      // `outstandingBalance` clamped the debt to zero, `availableCredit`
+      // offered the whole limit back, and `totalCreditDebt` lost the lot.
+      //
+      // A quoted figure on a card cannot be reinterpreted instead of refused.
+      // `CibPatterns.balancePattern` matches "balance" / "bal" / "available
+      // balance", and on a card that phrase is at least three different
+      // quantities - the outstanding statement balance, the remaining
+      // headroom, or a card-shaped wallet's own money - which disagree by the
+      // whole size of the debt and are separated by nothing in the text. The
+      // card figure that *is* interpretable already arrives by another route:
+      // `availableLimitPattern` is deliberately kept apart from
+      // `balancePattern` and reaches ingestion as metadata, which
+      // `_impliedAccountClass` reads as evidence of a liability - the same
+      // method that reads a quoted balance as evidence of an *asset*.
+      final card =
+          _creditCard(_qnbCard, institution: 'QNB', limitMinor: 5000000);
+      final current =
+          _account(_cibCurrent, institution: 'CIB', openingMinor: 1000000);
+
+      final owed = _tx(
+        type: TransactionType.purchase,
+        amountMinor: 2500000, // E£25,000 already on the card
+        on: _qnbCard,
+      );
+      final quoted = _tx(
+        type: TransactionType.purchase,
+        amountMinor: 50000, // E£500 more, in a message quoting a "balance"
+        on: _qnbCard,
+        reportedBalanceMinor: 450000,
+      );
+      final ledger = [owed, quoted];
+
+      final settled = _settled(card, ledger);
+      expect(settled.currentBalance, Money.egp(-2550000),
+          reason: 'the quote anchors nothing; the two charges do');
+      expect(settled.currentBalance, isNot(Money.egp(450000)));
+      expect(settled.outstandingBalance, Money.egp(2550000),
+          reason: 'anchoring on the quote clamps the debt to zero');
+      expect(settled.availableCredit, Money.egp(2450000),
+          reason: 'anchoring on the quote hands back the whole limit');
+
+      // And the totals the dashboard reports off those projections.
+      final position = deriveNetPosition(
+        activeAccounts: [_settled(current, ledger), settled],
+      );
+      expect(position!.totalCreditDebt, Money.egp(2550000));
+      expect(position.totalAvailableCredit, Money.egp(2450000));
+      expect(position.totalCash, Money.egp(1000000),
+          reason: 'a quoted balance on a card is not cash under any reading');
+
+      // Insights is untouched either way: a quote is not a movement. The two
+      // charges are, and they are the only spending here.
+      final summary = await _summary(ledger);
+      expect(summary.totalIncome, Money.zeroEgp);
+      expect(summary.totalExpenses, Money.egp(2550000));
+    });
+
+    test('the same quote on an asset account still anchors, as it always did',
+        () async {
+      // The control that keeps the rule above a *class* rule rather than a
+      // quiet retreat from anchoring. Same figure, same shape of ledger, an
+      // asset account: the bank still wins for everything up to the moment it
+      // spoke, and the balance is the quote and not the sum.
+      final current =
+          _account(_cibCurrent, institution: 'CIB', openingMinor: 1000000);
+      final ledger = [
+        _tx(
+          type: TransactionType.purchase,
+          amountMinor: 2500000,
+          on: _cibCurrent,
+        ),
+        _tx(
+          type: TransactionType.purchase,
+          amountMinor: 50000,
+          on: _cibCurrent,
+          reportedBalanceMinor: 450000,
+        ),
+      ];
+
+      expect(_balance(current, ledger), Money.egp(450000));
+      expect(_settled(current, ledger).outstandingBalance, isNull,
+          reason: 'an asset projects no debt whatever its balance says');
     });
   });
 
@@ -893,6 +999,63 @@ void main() {
       expect(over.outstandingBalance! > over.creditLimit!, isTrue);
       expect(over.outstandingBalance! - over.creditLimit!, Money.egp(1000000));
       expect(exactly.outstandingBalance! > exactly.creditLimit!, isFalse);
+    });
+  });
+
+  group('one rule for what counts as cash', () {
+    // I1, and finding R3 before it. Three places decide which accounts make up
+    // the money the user is told they have, and they disagreed in wording:
+    // `unallocated_money.dart` asked `== AccountClass.asset`, while
+    // `net_position.dart` and the cash pager in `home_screen.dart` asked
+    // `!isLiability`.
+    //
+    // The two agree on every value `AccountClass` has today and part company
+    // on the next one. `!isLiability` *admits* an unclassified third class into
+    // a cash total that the cycle sweep pays real money out of; `== asset`
+    // excludes it until somebody decides where it belongs. R3 adjudicated that
+    // once already, and `net_position.dart`'s own doc block has said
+    // `totalCash = sum of currentBalance where class = asset` throughout - so
+    // the file producing the user-facing "money you have" figure carried the
+    // exact doc/code disagreement R3 was written about.
+    //
+    // Pinned at the source level, and it has to be. `AccountClass` is a Dart
+    // enum with exactly two constants, so the discriminating account - one of
+    // a third class - is *unconstructible*, and no behavioural test can tell
+    // the two spellings apart. Reading the rule out of the files is the only
+    // assertion available; a behavioural one here would be theatre.
+    const sites = <String, String>{
+      'lib/application/services/budget/unallocated_money.dart':
+          'account.accountClass == AccountClass.asset',
+      'lib/application/services/budget/net_position.dart':
+          'account.accountClass == AccountClass.asset',
+      'lib/presentation/screens/home/home_screen.dart':
+          'account.accountClass == AccountClass.asset',
+    };
+
+    for (final entry in sites.entries) {
+      test('${entry.key.split('/').last} states it positively', () {
+        final source =
+            File(entry.key).readAsStringSync().replaceAll('\r\n', '\n');
+
+        expect(source, contains(entry.value),
+            reason: '${entry.key} decides what counts as cash and must say so '
+                'as `== AccountClass.asset`.');
+        expect(
+          source,
+          isNot(contains('!account.accountClass.isLiability')),
+          reason: '`!isLiability` admits a future third class into a cash '
+              'total by default. State the rule positively - see R3, and the '
+              'doc block in net_position.dart.',
+        );
+      });
+    }
+
+    test('and the enum still has exactly the two classes this assumes', () {
+      // What makes the source-level tests above necessary rather than lazy. If
+      // this ever fails, a third class exists, the discriminating account is
+      // constructible, and these should become real behavioural tests
+      // asserting that an account of that class joins no cash total.
+      expect(AccountClass.values, [AccountClass.asset, AccountClass.liability]);
     });
   });
 }

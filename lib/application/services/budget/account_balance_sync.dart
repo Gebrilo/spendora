@@ -1,6 +1,6 @@
 import '../../../domain/entities/account.dart';
 import '../../../domain/entities/transaction.dart';
-import '../../../domain/enums/currency.dart';
+import '../../../domain/enums/account_class.dart';
 import '../../../domain/enums/transaction_status.dart';
 import '../../../domain/repositories/account_repository.dart';
 import '../../../domain/repositories/transaction_repository.dart';
@@ -112,6 +112,12 @@ class AccountBalanceSync {
 /// adds is everything *since* - so a hand-entered purchase, or an import from a
 /// message that quoted no balance, moves the figure instead of being invisible.
 ///
+/// **Only an asset account is anchored.** A balance quoted on a credit card is
+/// refused outright and the sum runs from the opening balance instead, because
+/// a liability stores its balance negated and a quoted figure does not say
+/// which of a card's several "balances" it names. See
+/// [_newestReportedBalance], which is where that rule and its reasoning live.
+///
 /// A transaction sharing the anchor's exact timestamp is treated as already
 /// included rather than applied on top. Bank SMS timestamps are minute-
 /// precision, so ties are real; counting one twice would overstate the balance
@@ -213,7 +219,7 @@ Money deriveAccountBalance({
       .where((tx) => opening == null || !tx.transactionDate.isBefore(opening))
       .toList();
 
-  final anchor = _newestReportedBalance(live, account.id, account.currency);
+  final anchor = _newestReportedBalance(live, account);
 
   var minorUnits = anchor == null
       ? account.openingBalance.minorUnits
@@ -229,26 +235,83 @@ Money deriveAccountBalance({
   return Money.fromMinor(minorUnits, account.currency);
 }
 
-/// The newest transaction *on* [accountId] that quoted a balance, or null.
+/// The newest transaction on [account] that quoted a balance this account can
+/// be anchored on, or null.
 ///
 /// Deliberately restricted to rows whose own `accountId` matches: a transfer
 /// into this account is a row belonging to another one, and the balance its
 /// message quoted is that other account's, not this one's.
 ///
-/// Restricted to balances quoted in [currency] for the same reason: a figure in
-/// another currency is not this account's balance, and adopting it as the anchor
-/// would replace the whole balance with a number in the wrong unit - the worst
-/// available outcome, because the anchor overrides every movement before it.
+/// Restricted to balances quoted in the account's currency for the same reason:
+/// a figure in another currency is not this account's balance, and adopting it
+/// as the anchor would replace the whole balance with a number in the wrong
+/// unit - the worst available outcome, because the anchor overrides every
+/// movement before it.
+///
+/// ## Only an asset account is anchored at all
+///
+/// The class test comes first, and it is the one this function was missing.
+/// [Account.currentBalance] is signed from the holder's point of view, so on a
+/// liability the stored figure is *negative*: owing E£25,000 is -2,500,000.
+/// A `reportedBalance` is a figure a bank message called a balance, and it is
+/// stored exactly as the message stated it - unsigned, asset-shaped. Adopting
+/// one on a card writes +450,000 where -2,500,000 belonged, and because
+/// `outstandingBalance` is `max(0, -balance)` the debt does not merely shrink,
+/// it clamps to zero: the card reports nothing owed and its whole limit
+/// available, and `deriveNetPosition` drops the debt out of `totalCreditDebt`.
+/// The anchor overrides everything before it, so no later row recovers it.
+///
+/// ### Why the figure cannot be reinterpreted instead of refused
+///
+/// The tempting repair is to negate it, or to read it as
+/// `limit - availableCredit`, rather than to throw it away. Neither is sound,
+/// because the word the message used does not say which quantity it names.
+/// `CibPatterns.balancePattern` matches "balance", "bal", "available balance".
+/// On a card that phrase is at least three different figures - the outstanding
+/// statement balance (debt, so `-figure`), the available balance in the sense
+/// of remaining headroom (so `-(limit - figure)`, and only computable when a
+/// current limit is on record), and the ordinary asset balance of a prepaid or
+/// wallet product that is card-shaped but holds the user's own money (so
+/// `+figure`). The three disagree by the whole size of the debt, the message
+/// carries no token that separates them, and picking one silently corrupts the
+/// other two. There is no reading that is safe to guess.
+///
+/// A card figure that *is* interpretable already arrives by another route, and
+/// that is the load-bearing half of this argument rather than a consolation.
+/// `CibPatterns.availableLimitPattern` is kept apart from `balancePattern`
+/// precisely so "Card available limit is EGP 77276.86" is never stored as a
+/// balance; it reaches ingestion as `availableLimitMetadataKey`, which
+/// `MessageIngestionService._impliedAccountClass` reads as *evidence the
+/// account is a liability*. That same method reads `balanceAfter != null` as
+/// evidence the account is an **asset**. So ingestion has already decided that
+/// a quoted balance is an asset-shaped signal, and a `reportedBalance` sitting
+/// on a liability account is by construction the case nothing labelled: a
+/// resolution that picked the wrong account, or a figure transplanted onto this
+/// one by a reclassification. In both readings the figure describes some other
+/// account, which is the case the `accountId` test above already refuses.
+///
+/// Refusing costs the account its anchor and nothing else. The movements still
+/// apply, the sum falls back to [Account.openingBalance] plus every row after
+/// it, and the figure is understated-but-derivable rather than confidently
+/// wrong - the same trade this function already makes for a balance quoted in
+/// a currency it cannot convert.
+///
+/// Written as `!= AccountClass.asset` rather than `isLiability` on purpose: a
+/// third class added later is not an asset, its sign convention would be
+/// whatever that class decides, and it must not inherit the asset reading by
+/// default. Same rule, same direction, as the cash totals in `net_position.dart`
+/// and `unallocated_money.dart`.
 Transaction? _newestReportedBalance(
   List<Transaction> transactions,
-  AccountId accountId,
-  Currency currency,
+  Account account,
 ) {
+  if (account.accountClass != AccountClass.asset) return null;
+
   Transaction? newest;
   for (final tx in transactions) {
-    if (tx.accountId != accountId) continue;
+    if (tx.accountId != account.id) continue;
     if (tx.reportedBalance == null) continue;
-    if (tx.reportedBalance!.currency != currency) continue;
+    if (tx.reportedBalance!.currency != account.currency) continue;
     if (newest == null || tx.transactionDate.isAfter(newest.transactionDate)) {
       newest = tx;
     }
