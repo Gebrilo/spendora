@@ -44,12 +44,17 @@ enum AccountClass {
   /// literal stays frozen, and the test fails loudly if this field drifts.
   final String wireName;
 
-  /// The class stored under [wireName], or [asset] if it names none.
+  /// The class stored under [wireName], or null if it names none.
   ///
-  /// Falls back rather than throwing because `accounts.account_class` is read
-  /// straight out of SQLite, where a value this build does not know can still
-  /// turn up: a hand-edited row, a corrupted one, a restored backup, or a
-  /// value written by a newer build sharing the same schema version. None of
+  /// Nullable rather than total, and answering "no" is the whole value: it is
+  /// what lets a persistence boundary tell a stored `'asset'` apart from a
+  /// value it cannot read. A total version returning [asset] cannot, and every
+  /// unreadable row would then quietly become a pool of cash.
+  ///
+  /// Returns null rather than throwing because `accounts.account_class` is
+  /// read straight out of SQLite, where a value this build does not know can
+  /// still turn up: a hand-edited row, a corrupted one, a restored backup, or
+  /// a value written by a newer build sharing the same schema version. None of
   /// those should throw on every account read.
   ///
   /// (Not, note, the reverse-migration case. A database written by a newer
@@ -57,36 +62,34 @@ enum AccountClass {
   /// `DatabaseProvider` registers no `onDowngrade`, so sqflite throws while
   /// opening, before a row is read.)
   ///
-  /// ## The fallback is not a safe default
+  /// ## Null is not a safe default, so compose rather than choose
   ///
   /// `EnvelopeKind.fromName` falls back to `spending`, and guessing wrong
-  /// there only over-alerts — visibly, in front of the user. This fallback is
-  /// the opposite. An unreadable `'liability'` silently reclassifies a card as
-  /// an asset and folds its negative balance back into the cash pool, which is
-  /// the exact bug this enum was added to fix, reintroduced with no error and
-  /// no symptom to notice.
+  /// there only over-alerts — visibly, in front of the user. Guessing wrong
+  /// here is the opposite. An unreadable `'liability'` treated as an asset
+  /// folds a card's negative balance back into the cash pool, which is the
+  /// exact bug this enum was added to fix, reintroduced with no error and no
+  /// symptom to notice. That asymmetry is why this method refuses to guess and
+  /// hands the decision to the caller.
   ///
-  /// So at a persistence boundary, compose the two rather than choosing
-  /// between them: fall back to [defaultFor] instead of accepting the [asset]
-  /// this method hands back, but let a stored value that parses win. The class
-  /// is settable independently of the type, so a user who moved an account out
-  /// of its default meant it. Reaching straight for `defaultFor(type)` and
-  /// ignoring the column is the mirror-image bug — and it passes the obvious
-  /// credit-card test while quietly overwriting every deliberate choice.
+  /// The caller's answer is a composition, not a choice between the two
+  /// sources — `AccountModel.toEntity` reads:
   ///
-  /// Today that composition guards only a null column: a value that is present
-  /// but unreadable is indistinguishable here from a valid `'asset'`. Closing
-  /// that needs a parse able to answer "no", so expect the boundary to move to
-  /// a nullable form of this method — `tryFromWireName(stored) ??
-  /// defaultFor(type)` — with this total version retired at the same time.
-  /// `AccountModel.toEntity` is where it will be needed; the `type` there is
-  /// resolved inline inside the `Account(...)` call and will have to be
-  /// hoisted into a local first.
-  static AccountClass fromWireName(String? wireName) {
+  /// ```dart
+  /// AccountClass.tryFromWireName(stored) ?? AccountClass.defaultFor(type)
+  /// ```
+  ///
+  /// A stored value that parses wins, because the class is settable
+  /// independently of the type and a user who moved an account out of its
+  /// default meant it. Only null-or-unreadable falls through to [defaultFor].
+  /// Reaching straight for `defaultFor(type)` and ignoring the column is the
+  /// mirror-image bug — it passes the obvious credit-card test while quietly
+  /// overwriting every deliberate choice.
+  static AccountClass? tryFromWireName(String? wireName) {
     for (final value in values) {
       if (value.wireName == wireName) return value;
     }
-    return asset;
+    return null;
   }
 
   /// The class an account of [type] gets when nothing else says otherwise.

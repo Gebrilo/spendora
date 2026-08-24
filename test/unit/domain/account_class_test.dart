@@ -11,15 +11,18 @@ void main() {
       expect(AccountClass.liability.wireName, 'liability');
     });
 
-    test('every class round-trips through fromWireName', () {
+    test('every class round-trips through tryFromWireName', () {
       for (final value in AccountClass.values) {
-        expect(AccountClass.fromWireName(value.wireName), value);
+        expect(AccountClass.tryFromWireName(value.wireName), value);
       }
     });
 
-    test('an unknown name falls back to asset rather than throwing', () {
-      // A hand-edited or corrupted row must not throw on every account read.
-      expect(AccountClass.fromWireName('something-else'), AccountClass.asset);
+    test('an unknown name answers null rather than throwing or guessing', () {
+      // A hand-edited or corrupted row must not throw on every account read -
+      // but nor may it be silently read as an asset, which is why this is null
+      // and not a fallback. The boundary composes it with `defaultFor`.
+      expect(AccountClass.tryFromWireName('something-else'), isNull);
+      expect(AccountClass.tryFromWireName(null), isNull);
     });
 
     test('a credit card is the only type that defaults to liability', () {
