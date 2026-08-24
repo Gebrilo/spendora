@@ -38,6 +38,7 @@ Account _account({
   required int openingMinor,
   int? currentMinor,
   Currency currency = Currency.egp,
+  DateTime? openingDate,
 }) {
   return Account(
     id: id,
@@ -47,6 +48,9 @@ Account _account({
     // an account nothing has happened to yet.
     currentBalance: Money.fromMinor(currentMinor ?? openingMinor, currency),
     openingBalance: Money.fromMinor(openingMinor, currency),
+    // Null by default, which is what every account created before v8 has on
+    // record and what the derivation must keep treating as "apply everything".
+    openingBalanceDate: openingDate,
     currency: currency,
     createdAt: _createdAt,
     updatedAt: _createdAt,
@@ -395,6 +399,144 @@ void main() {
       );
 
       expect(balance, Money.egp(120000));
+    });
+  });
+
+  group('deriveAccountBalance from an opening balance with a date', () {
+    test('a transaction before the opening date is not applied', () {
+      // The user typed what the account held on 24 August. A purchase from
+      // July is already inside that figure; applying it would double-count -
+      // the case they hit the moment a backfill scan reads months of old SMS.
+      final balance = deriveAccountBalance(
+        account: _account(
+          id: _bankId,
+          openingMinor: 1850000,
+          openingDate: DateTime(2026, 8, 24),
+        ),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 7, 10),
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(1850000));
+    });
+
+    test('a transaction after the opening date is applied', () {
+      final balance = deriveAccountBalance(
+        account: _account(
+          id: _bankId,
+          openingMinor: 1850000,
+          openingDate: DateTime(2026, 8, 24),
+        ),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 25),
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(1800000));
+    });
+
+    test('a transaction exactly on the opening date is applied', () {
+      // The opposite of the anchor's tie rule, deliberately. An anchor is an
+      // event with a minute-precision timestamp, so a row sharing it is
+      // plausibly the very movement the quote already reflects. An opening
+      // date is a day off a date picker - midnight - so a row landing on it
+      // exactly is not a second sighting of anything, and `Account`'s own
+      // wording is that only transactions *before* the date are inside the
+      // figure. The safety trade also runs the other way: a skipped tie under
+      // an anchor is corrected by the next quoted balance, whereas nothing
+      // ever revisits the opening balance, so a wrongly skipped row here would
+      // be wrong for the life of the account.
+      final balance = deriveAccountBalance(
+        account: _account(
+          id: _bankId,
+          openingMinor: 1850000,
+          openingDate: DateTime(2026, 8, 24),
+        ),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2026, 8, 24),
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(1800000));
+    });
+
+    test('a null opening date applies everything, as it did before v8', () {
+      // Every account on record before the column existed has null here, and
+      // upgrading must not move a balance the user already trusts.
+      final balance = deriveAccountBalance(
+        account: _account(id: _bankId, openingMinor: 1850000),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 50000,
+            date: DateTime(2020, 1, 1),
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(1800000));
+    });
+
+    test('an anchor still overrides the opening date', () {
+      // A balance the bank actually quoted beats the user's typed figure, and
+      // beats the date guard with it: the quote is authoritative as of its own
+      // timestamp regardless of when the account was opened in the app.
+      final balance = deriveAccountBalance(
+        account: _account(
+          id: _bankId,
+          openingMinor: 1850000,
+          openingDate: DateTime(2026, 8, 24),
+        ),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 10000,
+            date: DateTime(2026, 8, 26),
+            reportedBalanceMinor: 900000,
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(900000));
+    });
+
+    test('a balance quoted before the opening date cannot become the anchor',
+        () {
+      // Why the date filter runs before the anchor is chosen. This row is a
+      // stale figure from before the user told us what the account held; let
+      // it anchor and it would replace the balance they just typed with a
+      // month-old one - the worst outcome available, because the anchor
+      // overrides everything before it.
+      final balance = deriveAccountBalance(
+        account: _account(
+          id: _bankId,
+          openingMinor: 1850000,
+          openingDate: DateTime(2026, 8, 24),
+        ),
+        transactions: [
+          _tx(
+            type: TransactionType.purchase,
+            amountMinor: 10000,
+            date: DateTime(2026, 7, 10),
+            reportedBalanceMinor: 300000,
+          ),
+        ],
+      );
+
+      expect(balance, Money.egp(1850000));
     });
   });
 

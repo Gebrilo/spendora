@@ -118,6 +118,33 @@ class AccountBalanceSync {
 /// until the next quoted balance arrived, whereas skipping one understates it
 /// and is corrected by that same message.
 ///
+/// ## What the opening balance already covers
+///
+/// [Account.openingBalanceDate] says which day [Account.openingBalance]
+/// describes, and transactions dated before it are dropped rather than applied:
+/// the figure the user typed already accounts for them. Without that, a user
+/// who types today's balance and then lets a backfill scan read months of old
+/// SMS watches the app subtract spending they had already paid for - every old
+/// purchase counted twice, once inside the typed figure and once on top of it.
+///
+/// Dropped *before* the anchor is chosen, which is the load-bearing part. A
+/// pre-opening message that quoted a balance is a stale figure from before the
+/// user told us anything; letting it anchor would replace the balance they just
+/// typed with a month-old one, and the anchor overrides everything before it, so
+/// nothing later in the sum could recover from that.
+///
+/// A transaction dated exactly on the opening date is applied, unlike the
+/// anchor tie above. An anchor is an event with a minute-precision timestamp,
+/// so a row sharing it may well be the movement the quote already reflects; an
+/// opening date is a day off a date picker, so a row landing on its midnight is
+/// not a second sighting of anything. The trade runs the other way too: a tie
+/// skipped under an anchor is corrected by the next quoted balance, whereas
+/// nothing ever revisits the opening balance.
+///
+/// A null date means "beginning of time" and applies everything, which is what
+/// every account created before v8 has on record - upgrading moves no balance
+/// the user already trusts.
+///
 /// ## Which rows count, and with which sign
 ///
 /// * Ignored transactions are excluded entirely. The user has said the row is
@@ -145,9 +172,18 @@ Money deriveAccountBalance({
   required Account account,
   required List<Transaction> transactions,
 }) {
+  // Transactions predating the opening balance are already inside it. Applied
+  // again they would double-count - the case a user hits the moment they let a
+  // backfill scan read months of SMS after typing today's balance.
+  //
+  // Filtered before the anchor is chosen, so a stale pre-opening quoted balance
+  // cannot become the anchor and overwrite the figure the user just typed.
+  final opening = account.openingBalanceDate;
+
   final live = transactions
       .where((tx) => tx.status != TransactionStatus.ignored)
       .where((tx) => tx.amount.currency == account.currency)
+      .where((tx) => opening == null || !tx.transactionDate.isBefore(opening))
       .toList();
 
   final anchor = _newestReportedBalance(live, account.id, account.currency);
