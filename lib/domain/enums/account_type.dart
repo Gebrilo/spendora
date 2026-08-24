@@ -1,4 +1,8 @@
 /// Types of financial accounts supported by the application.
+///
+/// Presentation only: a type carries the name and icon an account is shown
+/// with. Which way its balance signs is `AccountClass`'s question, not this
+/// one — see `AccountClass.defaultFor` for how the two are paired.
 enum AccountType {
   /// Traditional bank account (checking/current)
   bank('Bank Account', 'account_balance'),

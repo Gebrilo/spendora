@@ -1,4 +1,5 @@
 /// Barrel file for all domain enums.
+export 'account_class.dart';
 export 'account_type.dart';
 export 'currency.dart';
 export 'envelope_kind.dart';
