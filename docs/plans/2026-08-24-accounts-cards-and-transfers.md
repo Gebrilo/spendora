@@ -905,8 +905,16 @@ git commit -m "Post a card charge to the card that made it"
 ## Task 9: Link the two sides of one transfer
 
 **Files:**
+- Modify: `lib/domain/entities/transaction.dart` — add `final String? transferGroupId`
+- Modify: `lib/data/models/transaction_model.dart` — map `transfer_group_id` both ways
 - Create: `lib/application/services/budget/transfer_linker.dart`
 - Test: `test/unit/application/transfer_linker_test.dart`
+
+**Gap closed here (found during execution):** Task 3 adds the `transfer_group_id`
+*column*, but nothing carried it into the entity or the model. Without those two
+edits the column is write-only and the linker has nothing to read. `TransactionModel`
+already maps `transfer_to_account_id` at lines 74/99/122/154 — follow that exact
+shape, including the nullable `AccountId` wrapping pattern.
 
 **Step 1: Write the failing test**
 
@@ -931,8 +939,18 @@ git commit -m "Recognise one transfer described by two banks"
 ## Task 10: Account and card creation UI
 
 **Files:**
+- Modify: `lib/application/providers/account_actions.dart` — **do this first**
 - Modify: `lib/presentation/screens/settings/accounts_screen.dart`
 - Test: `test/widget/presentation/screens/accounts_credit_test.dart`
+
+**Gap closed here (found during execution):** `AccountActions.create` currently
+takes only `name`, `type`, `institution`, `maskedCardDigits`, `openingBalance`.
+The screen cannot pass a credit limit, an account class or an opening-balance
+date through a signature that has no parameters for them, so the actions layer
+must widen *before* the form is touched. `update` needs `creditLimit` and
+`accountClass` too — both are correctable — but must continue to leave
+`openingBalance` and `openingBalanceDate` alone, matching the existing
+deliberate omission documented on `Account.openingBalance`.
 
 Asset/liability toggle; credit limit and opening outstanding shown only for liabilities; opening balance date defaulting to today; **the opening-balance field stops saying "(optional)"** — Cause A of the original bug.
 
