@@ -1059,6 +1059,21 @@ git commit -m "Prove that paying a card is not spending again"
 
 ---
 
+## Findings carried forward (raised by code review during execution)
+
+Open items that belong to a later task. Each was found by a reviewer, verified, and
+deliberately deferred rather than dropped.
+
+| # | Finding | Owner |
+|---|---|---|
+| F1 | An **over-limit** card (`owed > limit`) yields a negative `availableCredit`, which drags `totalAvailableCredit` down and can make it negative. Spec-faithful reading of `Σ availableCredit where limit is known`, but untested and arguably should clamp. | Task 14 |
+| F2 | The **FX-only** account list now returns `null` from `deriveUnallocatedMoney` (currency filter moved before the emptiness test). Deliberate and correct, but **no test pins it** — a future restructure could silently revert it. | Task 14 |
+| F3 | `outstandingBalance` sits beside `openingBalance`/`currentBalance` with the same suffix but an **inverted sign**. Risk #1 in this plan is sign confusion. Rename deferred (churns committed code); the non-null-iff-liability invariant must be documented instead. Note that Task 7 independently named its aggregate `totalCreditDebt` — "balance" did not survive contact. | deferred |
+| F4 | `AccountActions.update` exposes no `accountClass` parameter, so there is **no production path to correct an account's class** — contradicting the rationale written into `copyWith`'s own doc. | Task 10 |
+| F5 | `dart format` is **unsafe in this repo**: it reformats ~160 lines of pre-existing code because the checked-in style predates the current SDK. Do not run it. | all |
+
+---
+
 ## Task 14: The remaining required cases
 
 **Files:**
