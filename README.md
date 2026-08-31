@@ -5,7 +5,7 @@ A local-only, privacy-first personal finance application using the envelope budg
 ## Features
 
 - **Envelope Budgeting** - Allocate money to spending categories
-- **Bank Message Parsing** - Automatically parse CIB bank messages
+- **Bank Message Parsing** - Automatically parse bank transaction messages
 - **Offline First** - Works without internet connection
 - **Encrypted Storage** - All data encrypted at rest
 - **No Account Required** - Start using immediately
@@ -37,10 +37,7 @@ See [Architecture](docs/architecture.md) for details.
 
 ## Supported Banks
 
-Currently supported:
-- **CIB** (Commercial International Bank Egypt)
-
-The architecture supports adding more banks without modifying the core budgeting engine.
+Spendora is designed to parse transaction messages from any bank. The parser is built around a pluggable bank-adapter architecture, so new banks can be added without modifying the core budgeting engine.
 
 ## Getting Started
 
