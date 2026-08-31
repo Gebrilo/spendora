@@ -2,7 +2,7 @@
 
 ## Overview
 
-Spendora is a local-only, offline-first personal finance application using the envelope budgeting system. Primary bank support: CIB Egypt. Primary currency: EGP.
+Spendora is a local-only, offline-first personal finance application using the envelope budgeting system. It parses transaction messages from any bank through a pluggable adapter architecture. Primary currency: EGP.
 
 ## Architecture Decisions
 
@@ -39,7 +39,7 @@ Spendora is a local-only, offline-first personal finance application using the e
 ```
 RawFinancialMessage
        ↓
-   BankParser (CIB)
+   BankParser (pluggable bank adapters)
        ↓
   ParsedTransaction
        ↓
@@ -83,9 +83,9 @@ lib/
 test/
 ├── unit/
 │   ├── domain/         # Money tests
-│   └── application/    # CIB parser tests
+│   └── application/    # Bank parser tests
 └── fixtures/
-    └── cib/            # Anonymized test fixtures
+    └── bank/           # Anonymized test fixtures
 ```
 
 ## Implementation Phases
@@ -124,22 +124,22 @@ test/
 - [x] Bottom navigation with FAB
 - [x] Quick add transaction sheet
 
-### Phase 4 - CIB Parser ✓ COMPLETE
+### Phase 4 - Bank Message Parser ✓ COMPLETE
 - [x] BankMessageParser abstraction
 - [x] MessageParserRegistry
 - [x] RawFinancialMessage entity
 - [x] ParsedTransaction entity
-- [x] CIB message classifier
-- [x] CIB purchase parser
-- [x] CIB ATM parser
-- [x] CIB transfer parser
-- [x] CIB income/salary parser
-- [x] CIB refund parser
-- [x] CIB fee parser
+- [x] Bank message classifier
+- [x] Purchase parser
+- [x] ATM parser
+- [x] Transfer parser
+- [x] Income/salary parser
+- [x] Refund parser
+- [x] Fee parser
 - [x] Promotional message filter
 - [x] Duplicate detection (hash-based)
 - [x] Parser test fixtures
-- [x] CIB pattern definitions
+- [x] Bank pattern definitions
 
 ### Phase 5 - Smart Categorization ✓ COMPLETE
 - [x] MerchantNormalizer
@@ -190,7 +190,7 @@ test/
 
 ### Phase 10 - Quality ✓ COMPLETE
 - [x] Unit tests for Money
-- [x] Unit tests for CIB parser
+- [x] Unit tests for bank message parser
 - [x] Widget tests (MoneyText, EnvelopeCard, TransactionTile)
 - [x] Integration tests (message parsing, categorization)
 - [x] Test utilities and factories (TestData, wrapWithMaterial)
@@ -230,8 +230,8 @@ test/
 
 ### Tests
 - `test/unit/domain/money_test.dart`
-- `test/unit/application/cib_parser_test.dart`
-- `test/fixtures/cib/` - Test fixtures for CIB messages
+- `test/unit/application/bank_parser_test.dart`
+- `test/fixtures/bank/` - Test fixtures for bank messages
 - `test/test_utils/test_helpers.dart` - Test utilities and factories
 - `test/widget/presentation/widgets/money_text_test.dart`
 - `test/widget/presentation/widgets/envelope_card_test.dart`
@@ -271,7 +271,7 @@ test/
 
 ## Future Enhancements
 
-- Additional bank parsers (beyond CIB)
+- Additional bank parsers
 - Budget templates and presets
 - Data export (CSV, JSON)
 - Recurring transaction detection

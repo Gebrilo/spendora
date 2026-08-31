@@ -55,7 +55,7 @@ sequenceDiagram
     participant SMS as SMS/Share Intent
     participant Source as MessageSource
     participant Registry as ParserRegistry
-    participant Parser as BankParser (CIB)
+    participant Parser as BankParser (pluggable adapters)
     participant Cat as CategorizationEngine
     participant Repo as TransactionRepository
     participant DB as Database
@@ -92,7 +92,7 @@ sequenceDiagram
 | Service | Description |
 |---------|-------------|
 | `MessageParserRegistry` | Routes messages to appropriate bank parsers |
-| `CibMessageParser` | Parses CIB bank message formats |
+| `BankMessageParser` | Parses bank message formats (pluggable per-bank adapters) |
 | `CategorizationEngine` | Auto-categorizes transactions |
 | `MerchantNormalizer` | Normalizes merchant names |
 

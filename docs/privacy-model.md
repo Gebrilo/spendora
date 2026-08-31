@@ -92,7 +92,7 @@ FileManager.setExcludedFromBackup(true)
 ### Android
 
 1. SMS is read locally (when permitted)
-2. Message is classified (CIB vs other, financial vs promotional)
+2. Message is classified (financial vs promotional)
 3. Financial data is extracted (amount, merchant, date)
 4. Structured transaction is created
 5. **Original SMS text is NOT stored**
